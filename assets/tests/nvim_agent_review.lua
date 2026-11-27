@@ -1,6 +1,7 @@
 -- nvim --headless -u NONE -i NONE -n -l assets/tests/nvim_agent_review.lua
 local fn = vim.fn
 local plugin = fn.fnamemodify('dot_config/nvim/local/agent-review/lua/agent-review.lua', ':p')
+local spec = vim.iter(dofile('dot_config/nvim/lua/pbogut/plugins/local.lua')):find(function(p) return p[1] == 'agent-review' end)
 local tmp = fn.tempname()
 vim.env.XDG_STATE_HOME = tmp .. '/state'
 local root = tmp .. '/project'
@@ -310,6 +311,75 @@ for _, mode in ipairs({ 'live', 'empty', 'missing' }) do
     assert(not table.concat(picker):find(' · ', 1, true))
   end
 end
+
+-- Exercise the configured mapping in both modes, including unsaved buffer text.
+local ask_map = vim.iter(spec.keys):find(function(map) return map[1] == '<space>oa' end)
+vim.keymap.set(ask_map.mode, ask_map[1], ask_map[2])
+local function open_ask(selection)
+  if selection then vim.cmd.normal({ selection, bang = true }) end
+  vim.cmd.normal(' oa')
+  assert(vim.api.nvim_win_get_config(0).title[1][1] == ' Ask agent ')
+end
+local function write_question()
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'What does this do?' })
+  vim.cmd.write()
+end
+review.setup({ send_mode = 'build', feedback_mode = 'plan', send_begin = 'Message only' })
+vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'left café right', 'line 2', 'line 3', 'line 4', 'line 5' })
+local pending = saved().draft
+local function expect_ask(keys, quote)
+  local count = #saved().history
+  choose(2)
+  acknowledge, switch = nil, nil
+  open_ask(keys)
+  write_question()
+  wait(function() return acknowledge or switch end)
+  assert(not switch and picker_title == 'Ask agent' and prompt.id == picker[2]:match('(ses%S+)$'))
+  assert(prompt.text == quote .. '\n\nWhat does this do?', prompt.text)
+  acknowledge(true)
+  wait(function() return #saved().history == count + 1 end)
+  assert(saved().history[1].kind == 'ask' and vim.deep_equal(saved().draft, pending))
+end
+expect_ask('gg0wv3l', 'file:1-1\n    café')
+expect_ask('G0V4k', 'file:1-5\n    left café right\n    line 2\n    line 3\n    line 4\n    line 5')
+expect_ask('2G0' .. vim.keycode('<C-v>') .. '2jl', 'file:2-4\n    li\n    li\n    li')
+vim.cmd.normal({ '4G', bang = true })
+expect_ask(nil, 'file:4-4\n    line 4')
+
+local after_asks = saved()
+picker, switch, acknowledge = nil, nil, nil
+open_ask()
+vim.cmd('normal q')
+open_ask()
+vim.cmd.write() -- Empty question.
+open_ask()
+assert(not picker and not switch and not acknowledge)
+choose(0)
+write_question()
+wait(function() return picker end)
+assert(not switch and not acknowledge and vim.deep_equal(saved(), after_asks))
+
+review.setup({ ask_mode = 'reader', ask_begin = 'Header', ask_end = 'Footer' })
+choose(1)
+open_ask()
+write_question()
+wait(function() return switch end)
+assert(switch.agent == 'reader' and not acknowledge)
+switch.reply(true)
+wait(function() return acknowledge end)
+local wrapped = 'Header\n\nfile:4-4\n    line 4\n\nWhat does this do?\n\nFooter'
+assert(prompt.text == wrapped)
+acknowledge(true)
+wait(function() return saved().history[1].message == wrapped end)
+choose(1, 1)
+expect_switch('ReviewResend', 'reader', saved().history[1].session.id)
+switch.reply(true)
+wait(function() return acknowledge end)
+assert(prompt.text == wrapped)
+failed = false
+acknowledge(false)
+wait(function() return failed end)
+assert(#saved().history == #after_asks.history + 1 and vim.deep_equal(saved().draft, pending))
 
 local errors = {}
 vim.notify = function(msg, level)

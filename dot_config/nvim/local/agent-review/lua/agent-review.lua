@@ -3,11 +3,13 @@ local ns = api.nvim_create_namespace('agent-review')
 local directory = fn.stdpath('state') .. '/agent-review'
 local states, sending = {}, {}
 local defaults = {
-  -- approval_mode, feedback_mode and send_mode are optional OpenCode agent IDs.
+  -- approval_mode, feedback_mode, send_mode and ask_mode are optional OpenCode agent IDs.
   review_begin = 'Review feedback:',
   review_end = '',
   send_begin = '',
   send_end = '',
+  ask_begin = '',
+  ask_end = '',
   review_approve = 'Approved. No issues found.',
   filter_herdr_app = false,
 }
@@ -208,13 +210,19 @@ end
 
 local function new_id() return fn.sha256(fn.getpid() .. ':' .. tostring(uv.hrtime())) end
 
-local function comment(opts)
-  local source = api.nvim_get_current_win()
-  local file = api.nvim_buf_get_name(0)
-  local root, path = worktree(file)
+local function source_file()
+  local root, path = worktree(api.nvim_buf_get_name(0))
   if not root or not path or vim.bo.buftype ~= '' then
-    return vim.notify('Review needs a file in a Git worktree', vim.log.levels.INFO)
+    vim.notify('Review needs a file in a Git worktree', vim.log.levels.INFO)
+    return
   end
+  return root, path
+end
+
+local function comment(opts)
+  local root, path = source_file()
+  if not root then return end
+  local source = api.nvim_get_current_win()
   local first, last = opts.line1, opts.line2
   local code = api.nvim_buf_get_lines(0, first - 1, last, false)
   local matches = {}
@@ -264,18 +272,19 @@ local function message(comments, kind)
   local function add(text)
     if vim.trim(text) ~= '' then table.insert(parts, text) end
   end
-  add(kind == 'message' and config.send_begin or config.review_begin)
+  local prefix = kind == 'ask' and 'ask' or kind == 'message' and 'send' or 'review'
+  add(config[prefix .. '_begin'])
   for _, c in ipairs(comments) do
     if not c.path then add(c.text) end
   end
   for _, c in ipairs(comments) do
     if c.path then
-      local code = c.code
-      if #code > 3 then code = { code[1], '...', code[#code] } end
+      local code = c.selection or c.code
+      if kind ~= 'ask' and #code > 3 then code = { code[1], '...', code[#code] } end
       add(('%s:%d-%d\n    %s\n\n%s'):format(c.path, c.first, c.last, table.concat(code, '\n    '), c.text))
     end
   end
-  add(kind == 'message' and config.send_end or config.review_end)
+  add(config[prefix .. '_end'])
   return table.concat(parts, '\n\n')
 end
 
@@ -585,8 +594,14 @@ local function send(root, kind, batch)
   local approval = #comments == 0 and (kind == 'review' or kind == 'approved')
   if #comments == 0 and not approval then return vim.notify('No comments to send') end
   local text = batch and batch.message or (approval and config.review_approve or message(comments, kind))
-  local label = kind == 'message' and 'Send message' or (approval and 'Approve review' or 'Send feedback')
-  local mode = config[kind == 'message' and 'send_mode' or (approval and 'approval_mode' or 'feedback_mode')]
+  local label, mode, archived_kind = 'Send feedback', config.feedback_mode, batch and 'resent' or 'sent'
+  if kind == 'ask' then
+    label, mode, archived_kind = 'Ask agent', config.ask_mode, 'ask'
+  elseif kind == 'message' then
+    label, mode, archived_kind = 'Send message', config.send_mode, 'message'
+  elseif approval then
+    label, mode, archived_kind = 'Approve review', config.approval_mode, 'approved'
+  end
   pick_session(root, label, function(session)
     if sending[root] then return vim.notify('Already sending to OpenCode') end
     if not batch and not vim.deep_equal(state(root).draft, comments) then
@@ -599,7 +614,6 @@ local function send(root, kind, batch)
         return report(err or 'OpenCode did not confirm delivery')
       end
       update(root, function(s)
-        local archived_kind = approval and 'approved' or (kind == 'message' and 'message') or (batch and 'resent' or 'sent')
         archive(s, archived_kind, comments, text, session)
         if not batch then
           -- Keep comments added or edited while the request was in flight.
@@ -610,9 +624,34 @@ local function send(root, kind, batch)
           s.draft = vim.tbl_filter(function(c) return not vim.deep_equal(c, sent[c.id]) end, s.draft)
         end
       end)
-      vim.notify((kind == 'message' and 'Message sent to ' or 'Review sent to ') .. (session.title or session.id))
+      local plain = kind == 'message' or kind == 'ask'
+      vim.notify((plain and 'Message sent to ' or 'Review sent to ') .. (session.title or session.id))
     end)
   end)
+end
+
+local function ask(opts)
+  local root, path = source_file()
+  if not root then return end
+  local first, last, selection = opts.line1, opts.line2, nil
+  local mode = fn.mode()
+  if mode == 'v' or mode == 'V' or mode == vim.keycode('<C-v>') then
+    local a, b = fn.getpos('v'), fn.getpos('.')
+    first, last = math.min(a[2], b[2]), math.max(a[2], b[2])
+    if mode ~= 'V' then
+      selection = fn.getregion(a, b, { type = mode })
+      last = first + #selection - 1
+    end
+    vim.cmd.normal({ vim.keycode('<Esc>'), bang = true })
+  end
+  -- Keep full lines for review marks if the question is later restored from history.
+  local code = api.nvim_buf_get_lines(0, first - 1, last, false)
+  edit_text(nil, nil, nil, '', function(text)
+    if vim.trim(text) == '' then return end
+    local c =
+      { id = new_id(), path = path, first = first, last = last, code = code, selection = selection, text = text }
+    vim.schedule(guarded(function() send(root, 'ask', { comments = { c } }) end))
+  end, ' Ask agent ')
 end
 
 local function send_with_comment(kind)
@@ -637,6 +676,7 @@ command('ReviewSend', function() send(current_root(), 'review') end)
 command('ReviewSendWithComment', function() send_with_comment('feedback') end)
 command('AgentSend', function() send(current_root(), 'message') end)
 command('AgentSendWithComment', function() send_with_comment('message') end)
+command('AgentAsk', ask, { range = true })
 command('ReviewResend', function()
   local root = current_root()
   pick_batch(root, 'Resend archived review', function(batch) send(root, batch.kind, batch) end)

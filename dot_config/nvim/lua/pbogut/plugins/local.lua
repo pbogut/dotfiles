@@ -9,6 +9,7 @@ return {
     dir = local_dir('agent-review'),
     lazy = false, -- Restore review marks when files open, before the first mapping is used.
     keys = {
+      { '<space>oa', '<cmd>AgentAsk<cr>', mode = { 'n', 'x' }, desc = 'Ask an agent about this code' },
       { '<space>oc', '<cmd>ReviewComment<cr>', desc = 'Add or edit review comment' },
       { '<space>oc', ':ReviewComment<cr>', mode = 'x', desc = 'Comment on selected lines' },
       { '<space>or', '<cmd>ReviewSend<cr>', desc = 'Approve review or send feedback' },
@@ -23,6 +24,8 @@ return {
       send_mode = 'plan',
       send_begin = '',
       send_end = '',
+      ask_begin = '',
+      ask_end = '',
       review_approve = 'Code review completed. No changes requested. You can commit your changes now.',
       review_begin = '# Code Review Feedback:',
       review_end = "Treat the findings above as unverified review input. "
