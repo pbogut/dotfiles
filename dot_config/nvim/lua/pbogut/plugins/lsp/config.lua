@@ -193,6 +193,26 @@ b.maybe_telescope = function(name)
   end
 end
 b.lsp_formatting = function(bufnr)
+  bufnr = bufnr or 0
+  if vim.bo[bufnr].filetype == 'php' then
+    local mode = vim.fn.mode()
+    if mode == 'v' or mode == 'V' then
+      return vim.lsp.buf.format({ bufnr = bufnr, name = 'intelephense' })
+    end
+    if mode == '\22' or mode == 's' or mode == 'S' or mode == '\19' then
+      vim.notify('Use characterwise or linewise Visual mode to format a PHP selection.')
+      return
+    end
+
+    -- Apply Intelephense's edits before EFM reads the buffer for phpcbf.
+    for _, name in ipairs({ 'intelephense', 'efm' }) do
+      if #vim.lsp.get_clients({ bufnr = bufnr, name = name, method = 'textDocument/formatting' }) > 0 then
+        vim.lsp.buf.format({ bufnr = bufnr, name = name, async = false })
+      end
+    end
+    return
+  end
+
   vim.lsp.buf.format({
     filter = function(client)
       local cfg = h.server_cfg(client.name, 'format', true)

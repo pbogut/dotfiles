@@ -24,9 +24,11 @@ local cfg = {
       rootMarkers = { 'stylua.toml', '.stylua.toml' },
     },
     phpcbf = {
-      formatCommand = exec('phpcbf', '-'),
+      -- PHPCBF 3 returns 1 for stdin; 4 can return 2 with valid fixes and remaining violations.
+      formatCommand = exec('phpcbf', '-') .. ' || [ $? -le 2 ]',
       formatStdin = true,
-      rootMarkers = { '.phpcs.xml', 'phpcs.xml', '.phpcs.xml.dist', 'phpcs.xml.dist', 'composer.json' },
+      requireMarker = true,
+      rootMarkers = { '.phpcs.xml', 'phpcs.xml', '.phpcs.xml.dist', 'phpcs.xml.dist' },
     },
     shfmt = {
       formatCommand = exec('shfmt', '-ci', '-sr', '-i', '4', '-'),
