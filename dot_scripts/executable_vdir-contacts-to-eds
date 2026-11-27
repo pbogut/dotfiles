@@ -1,0 +1,101 @@
+#!/usr/bin/python3
+import fcntl
+import hashlib
+import os
+import sys
+from pathlib import Path
+
+import gi
+
+gi.require_version("EBook", "1.2")
+gi.require_version("EBookContacts", "1.2")
+gi.require_version("EDataServer", "1.2")
+from gi.repository import EBook, EBookContacts, EDataServer, GLib
+
+
+VDIR = Path.home() / "Davdir/nextcloud/contacts/contacts"
+BOOK_UID = "vdirsyncer-nextcloud-contacts"
+DIGEST = "X-VDIRSYNCER-SHA256"
+
+
+def attribute(contact, name):
+    attr = contact.get_attribute(name)
+    return attr.get_value() if attr else None
+
+
+def read_vdir():
+    contacts = {}
+    for path in VDIR.iterdir():
+        if path.suffix.lower() != ".vcf":
+            continue
+        text = path.read_text(encoding="utf-8-sig").strip()
+        lines = text.upper().splitlines()
+        if not (
+            lines[:1] == ["BEGIN:VCARD"]
+            and lines[-1:] == ["END:VCARD"]
+            and lines.count("BEGIN:VCARD") == lines.count("END:VCARD") == 1
+        ):
+            raise ValueError(f"{path}: expected one complete vCard")
+        contact = EBookContacts.Contact.new_from_vcard(text)
+        uid = attribute(contact, "UID")
+        if not uid or uid in contacts:
+            raise ValueError(f"{path}: missing or duplicate vCard UID")
+
+        # EDS rewrites fields such as REV and PHOTO on import.
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        contact.remove_attributes(None, DIGEST)
+        marker = EBookContacts.VCardAttribute.new(None, DIGEST)
+        marker.add_value(digest)
+        contact.append_attribute(marker)
+        contacts[uid] = contact
+    return contacts
+
+
+def open_book():
+    registry = EDataServer.SourceRegistry.new_sync()
+    source = registry.ref_source(BOOK_UID)
+    if source is None:
+        source = EDataServer.Source.new_with_uid(BOOK_UID)
+        source.set_display_name("vdirsyncer")
+        source.set_parent("local-stub")
+        source.get_extension(EDataServer.SOURCE_EXTENSION_ADDRESS_BOOK).set_backend_name("local")
+        registry.commit_source_sync(source)
+        source = registry.ref_source(BOOK_UID)
+    return EBook.BookClient.connect_sync(source, 5)
+
+
+def sync():
+    contacts = read_vdir()
+    book = open_book()
+    query = EBookContacts.BookQuery.field_exists(EBookContacts.ContactField.UID)
+    _, stored = book.get_contacts_sync(query.to_string())
+    existing = {attribute(card, "UID"): attribute(card, DIGEST) for card in stored}
+    added = []
+    changed = []
+    for uid, card in contacts.items():
+        if uid not in existing:
+            added.append(card)
+        elif not existing[uid]:
+            raise ValueError(f"Address book contains an unmanaged contact with UID {uid}")
+        elif existing[uid] != attribute(card, DIGEST):
+            changed.append(card)
+    removed = [uid for uid, digest in existing.items() if digest and uid not in contacts]
+
+    if added:
+        book.add_contacts_sync(added, 0)
+    if changed:
+        book.modify_contacts_sync(changed, 0)
+    if removed:
+        book.remove_contacts_sync(removed, 0)
+    print(f"vdirsyncer address book: {len(added)} added, {len(changed)} updated, {len(removed)} removed")
+
+
+if __name__ == "__main__":
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+    os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={runtime}/bus")
+    try:
+        with (runtime / "vdir-contacts-to-eds.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            sync()
+    except (GLib.Error, OSError, ValueError) as error:
+        sys.exit(f"vdir-contacts-to-eds: {error}")

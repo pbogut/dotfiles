@@ -75,7 +75,7 @@ if [[ $action == "help" ]]; then
   echo -e "  status    \tshow cron enable/disable status"
   echo -e "  inbox     \tsync email inbox only"
   echo -e "  mail      \tsync full email"
-  echo -e "  calendar  \tsync calendars"
+  echo -e "  calendar  \tsync calendars and contacts"
   echo -e "  "
   echo -e "Options:"
   echo -e "  --help    \tdisplay this help message"
@@ -167,12 +167,16 @@ if [[ $action == "mail" ]] || [[ $action == "all" ]]; then
   exit
 fi
 
-# sync calendars
+sync_calendar() {
+  "$@" vdirsyncer sync && "$HOME/.scripts/vdir-contacts-to-eds"
+}
+
+# sync calendars and contacts
 if [[ $action == "calendar" ]] || [[ $action == "all" ]]; then
   if [[ $quiet == "yes" ]]; then
-    run calendar "$trickle vdirsyncer sync > /dev/null 2>&1"
+    run calendar "sync_calendar $trickle > /dev/null 2>&1"
   else
-    run calendar "$trickle vdirsyncer sync 2>&1"
+    run calendar "sync_calendar $trickle 2>&1"
   fi
   exit
 fi

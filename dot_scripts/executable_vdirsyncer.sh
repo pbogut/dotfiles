@@ -5,6 +5,8 @@
 # date:   25/01/2019
 #=================================================
 
-echo "start $(date) $(date '+%s')" >> /tmp/_vdircron
-/usr/bin/vdirsyncer sync >> /tmp/_vdircron 2>&1
-echo "end $(date) $(date '+%s')" >> /tmp/_vdircron
+{
+	echo "start $(date) $(date '+%s')"
+	"$HOME/.scripts/network-sync" calendar
+	echo "end $(date) $(date '+%s')"
+} >>/tmp/_vdircron 2>&1
