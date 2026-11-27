@@ -26,14 +26,16 @@ return {
       send_end = '',
       ask_begin = '',
       ask_end = '',
-      review_approve = 'Code review completed. No changes requested. You can commit your changes now.',
+      review_approve = 'Code review completed. No changes requested. You can commit your changes now.\n'
+        .. 'Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed.',
       review_begin = '# Code Review Feedback:',
-      review_end = "Treat the findings above as unverified review input. "
-        .. "Inspect every finding against the actual code; do not assume feedback is correct. "
-        .. "For each finding, give a clear verdict (Confirmed / Partly / Not a bug / Intended) with concise code evidence. "
-        .. "Say whether it was introduced by the current changes, was pre-existing, or reflects deliberate scope.\n\n"
-        .. "Review only the incoming findings. Do not independently review the rest of the diff or search for issues that were not submitted.\n\n"
-        .. "Do not change any code until we have discussed the verdicts and validated findings.",
+      review_end = 'Treat the findings above as unverified review input. '
+        .. 'Inspect every finding against the actual code; do not assume feedback is correct. '
+        .. 'For each finding, give a clear verdict (Confirmed / Partly / Not a bug / Intended) with concise code evidence. '
+        .. 'Use relative paths when citing code locations, for example `my/file:123-456`.\n\n'
+        .. 'Say whether it was introduced by the current changes, was pre-existing, or reflects deliberate scope.\n\n'
+        .. 'Review only the incoming findings. Do not independently review the rest of the diff or search for issues that were not submitted.\n\n'
+        .. 'Do not change any code until we have discussed the verdicts and validated findings.',
     },
   },
   {
