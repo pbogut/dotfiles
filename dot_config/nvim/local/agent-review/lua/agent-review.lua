@@ -3,13 +3,15 @@ local ns = api.nvim_create_namespace('agent-review')
 local directory = fn.stdpath('state') .. '/agent-review'
 local states, sending = {}, {}
 local defaults = {
-  -- approval_mode, feedback_mode, send_mode and ask_mode are optional OpenCode agent IDs.
+  -- *_mode options are optional OpenCode agent IDs; oneshot_model overrides the default model.
   review_begin = 'Review feedback:',
   review_end = '',
   send_begin = '',
   send_end = '',
   ask_begin = '',
   ask_end = '',
+  oneshot_begin = '',
+  oneshot_end = '',
   review_approve = 'Approved. No issues found.',
   filter_herdr_app = false,
 }
@@ -272,7 +274,8 @@ local function message(comments, kind)
   local function add(text)
     if vim.trim(text) ~= '' then table.insert(parts, text) end
   end
-  local prefix = kind == 'ask' and 'ask' or kind == 'message' and 'send' or 'review'
+  local full_selection = kind == 'ask' or kind == 'oneshot'
+  local prefix = full_selection and kind or kind == 'message' and 'send' or 'review'
   add(config[prefix .. '_begin'])
   for _, c in ipairs(comments) do
     if not c.path then add(c.text) end
@@ -280,7 +283,7 @@ local function message(comments, kind)
   for _, c in ipairs(comments) do
     if c.path then
       local code = c.selection or c.code
-      if kind ~= 'ask' and #code > 3 then code = { code[1], '...', code[#code] } end
+      if not full_selection and #code > 3 then code = { code[1], '...', code[#code] } end
       add(('%s:%d-%d\n    %s\n\n%s'):format(c.path, c.first, c.last, table.concat(code, '\n    '), c.text))
     end
   end
@@ -630,9 +633,77 @@ local function send(root, kind, batch)
   end)
 end
 
-local function ask(opts)
+local spinner_ns = api.nvim_create_namespace('agent-review-oneshot')
+local spinner = { '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏' }
+local frame_ms = 120
+local spinner_timers = {}
+
+-- Each run owns a range that follows edits. Only draw the lines Neovim is repainting.
+api.nvim_set_decoration_provider(spinner_ns, {
+  on_win = function(_, _, buf) return spinner_timers[buf] ~= nil end,
+  on_range = function(_, _, buf, first, _, last, end_col)
+    if end_col == 0 then last = last - 1 end
+    if last < first then return end
+    local ranges = api.nvim_buf_get_extmarks(buf, spinner_ns, { first, 0 }, { last, -1 }, {
+      overlap = true,
+      details = true,
+    })
+    local frame = spinner[math.floor(uv.now() / frame_ms) % #spinner + 1]
+    local opts = { virt_text = { { frame .. ' ', 'DiagnosticHint' } }, virt_text_pos = 'overlay', ephemeral = true }
+    for _, mark in ipairs(ranges) do
+      local stop = math.min(last, mark[4].end_row - (mark[4].end_col == 0 and 1 or 0))
+      for row = math.max(first, mark[2]), stop do
+        api.nvim_buf_set_extmark(buf, spinner_ns, row, 0, opts)
+      end
+      first = math.max(first, stop + 1) -- Overlapping runs share one spinner on each line.
+    end
+  end,
+})
+
+local function show_oneshot_spinner(buf, first, last)
+  if not api.nvim_buf_is_loaded(buf) or first > api.nvim_buf_line_count(buf) then return end
+  local mark = api.nvim_buf_set_extmark(buf, spinner_ns, first - 1, 0, {
+    end_row = math.min(last, api.nvim_buf_line_count(buf)),
+    end_col = 0,
+    invalidate = true,
+    undo_restore = false,
+  })
+  local function redraw()
+    if api.nvim_buf_is_loaded(buf) then api.nvim__redraw({ buf = buf, valid = false }) end
+  end
+  if not spinner_timers[buf] then spinner_timers[buf] = fn.timer_start(frame_ms, redraw, { ['repeat'] = -1 }) end
+  redraw()
+  return function()
+    if api.nvim_buf_is_loaded(buf) then
+      api.nvim_buf_del_extmark(buf, spinner_ns, mark)
+      redraw()
+      if #api.nvim_buf_get_extmarks(buf, spinner_ns, 0, -1, { limit = 1 }) > 0 then return end
+    end
+    if spinner_timers[buf] then fn.timer_stop(spinner_timers[buf]) end
+    spinner_timers[buf] = nil
+  end
+end
+
+local function run_oneshot(root, buf, comment)
+  local cmd = { 'opencode', 'run', '--archived' }
+  if config.oneshot_mode and config.oneshot_mode ~= '' then vim.list_extend(cmd, { '--agent', config.oneshot_mode }) end
+  if config.oneshot_model and config.oneshot_model ~= '' then
+    vim.list_extend(cmd, { '--model', config.oneshot_model })
+  end
+  local prompt = message({ comment }, 'oneshot')
+  local hide_spinner = show_oneshot_spinner(buf, comment.first, comment.last)
+  run(cmd, { cwd = root, text = true, stdin = prompt }, function(_, err)
+    if hide_spinner then hide_spinner() end
+    if err then return report('OneShot failed' .. (err ~= '' and ': ' .. err or '')) end
+    if api.nvim_buf_is_loaded(buf) and not vim.bo[buf].modified then vim.cmd('checktime ' .. buf) end
+    vim.notify('OneShot finished')
+  end)
+end
+
+local function prompt_about_code(opts, kind)
   local root, path = source_file()
   if not root then return end
+  local buf = api.nvim_get_current_buf()
   local first, last, selection = opts.line1, opts.line2, nil
   local mode = fn.mode()
   if mode == 'v' or mode == 'V' or mode == vim.keycode('<C-v>') then
@@ -650,8 +721,11 @@ local function ask(opts)
     if vim.trim(text) == '' then return end
     local c =
       { id = new_id(), path = path, first = first, last = last, code = code, selection = selection, text = text }
-    vim.schedule(guarded(function() send(root, 'ask', { comments = { c } }) end))
-  end, ' Ask agent ')
+    vim.schedule(guarded(function()
+      if kind == 'oneshot' then return run_oneshot(root, buf, c) end
+      send(root, 'ask', { comments = { c } })
+    end))
+  end, kind == 'oneshot' and ' OneShot ' or ' Ask agent ')
 end
 
 local function send_with_comment(kind)
@@ -676,7 +750,8 @@ command('ReviewSend', function() send(current_root(), 'review') end)
 command('ReviewSendWithComment', function() send_with_comment('feedback') end)
 command('AgentSend', function() send(current_root(), 'message') end)
 command('AgentSendWithComment', function() send_with_comment('message') end)
-command('AgentAsk', ask, { range = true })
+command('AgentAsk', function(opts) prompt_about_code(opts, 'ask') end, { range = true })
+command('AgentOneShot', function(opts) prompt_about_code(opts, 'oneshot') end, { range = true })
 command('ReviewResend', function()
   local root = current_root()
   pick_batch(root, 'Resend archived review', function(batch) send(root, batch.kind, batch) end)

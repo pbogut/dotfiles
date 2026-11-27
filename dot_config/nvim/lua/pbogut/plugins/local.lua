@@ -10,6 +10,7 @@ return {
     lazy = false, -- Restore review marks when files open, before the first mapping is used.
     keys = {
       { '<space>oa', '<cmd>AgentAsk<cr>', mode = { 'n', 'x' }, desc = 'Ask an agent about this code' },
+      { '<space>oo', '<cmd>AgentOneShot<cr>', mode = { 'n', 'x' }, desc = 'Run OneShot on this code' },
       { '<space>oc', '<cmd>ReviewComment<cr>', desc = 'Add or edit review comment' },
       { '<space>oc', ':ReviewComment<cr>', mode = 'x', desc = 'Comment on selected lines' },
       { '<space>or', '<cmd>ReviewSend<cr>', desc = 'Approve review or send feedback' },
@@ -26,6 +27,10 @@ return {
       send_end = '',
       ask_begin = '',
       ask_end = '',
+      oneshot_begin = '',
+      oneshot_end = '',
+      oneshot_mode = 'build',
+      oneshot_model = 'openai/gpt-6.2-sol#low',
       review_approve = 'Code review completed. No changes requested. You can commit your changes now.\n'
         .. 'Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed.',
       review_begin = '# Code Review Feedback:',

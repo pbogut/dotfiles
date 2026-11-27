@@ -381,6 +381,94 @@ acknowledge(false)
 wait(function() return failed end)
 assert(#saved().history == #after_asks.history + 1 and vim.deep_equal(saved().draft, pending))
 
+-- OneShot uses the Ask editor but submits directly to a fresh archived run.
+local oneshot_map = vim.iter(spec.keys):find(function(map) return map[1] == '<space>oo' end)
+vim.keymap.set(oneshot_map.mode, oneshot_map[1], oneshot_map[2])
+local function open_oneshot()
+  vim.cmd.normal(' oo')
+  assert(vim.api.nvim_win_get_config(0).title[1][1] == ' OneShot ')
+end
+local before_oneshot, previous_system = saved(), vim.system
+local function screen_cell(row, offset)
+  local start = fn.screenpos(vim.api.nvim_get_current_win(), row, 1)
+  return fn.screenstring(start.row, start.col + offset)
+end
+local function spinner_on(row)
+  local glyph = screen_cell(row, 0)
+  local code = fn.char2nr(glyph)
+  if code >= 0x2800 and code <= 0x28ff then
+    assert(screen_cell(row, 1) == ' ', 'Expected a space after the spinner')
+    return glyph
+  end
+end
+local calls, args, opts, complete = 0, nil, nil, nil
+vim.system = function(cmd, options, cb)
+  calls, args, opts, complete = calls + 1, cmd, options, cb
+end
+review.setup({ oneshot_mode = 'build' }) -- Exercise the run with no model override.
+open_oneshot()
+vim.cmd('normal q')
+open_oneshot()
+vim.cmd.write() -- Empty prompt.
+open_oneshot()
+write_question()
+wait(function() return complete end)
+assert(calls == 1 and vim.deep_equal(args, { 'opencode', 'run', '--archived', '--agent', 'build' }), vim.inspect(args))
+assert(opts.cwd == root and opts.stdin == 'file:4-4\n    line 4\n\nWhat does this do?')
+vim.cmd('redraw!')
+local first_frame = assert(spinner_on(4))
+assert(screen_cell(4, 2) == 'n', 'The overlay must not shift the text of "line 4"')
+assert(not spinner_on(3) and not spinner_on(5))
+local tick = vim.b.changedtick
+wait(function()
+  local frame = spinner_on(4)
+  return frame and frame ~= first_frame
+end)
+assert(vim.b.changedtick == tick, 'Animation must not edit the buffer')
+failed = false
+complete({ code = 1, stderr = 'offline' })
+wait(function() return failed end)
+assert(vim.bo.modified and vim.deep_equal(saved(), before_oneshot))
+vim.cmd('redraw!')
+assert(screen_cell(4, 0) == 'l' and screen_cell(4, 1) == 'i')
+
+review.setup({ oneshot_begin = 'Start', oneshot_end = 'End', oneshot_model = 'provider/model#variant' })
+complete = nil
+vim.cmd.normal({ 'ggV4j', bang = true })
+open_oneshot()
+write_question()
+wait(function() return complete end)
+assert(calls == 2 and vim.deep_equal(args, { 'opencode', 'run', '--archived', '--model', 'provider/model#variant' }))
+assert(opts.stdin == 'Start\n\nfile:1-5\n    left café right\n    line 2\n    line 3\n    line 4\n    line 5\n\nWhat does this do?\n\nEnd')
+vim.cmd('redraw!')
+local frame = assert(spinner_on(1))
+for row = 2, 5 do
+  assert(spinner_on(row) == frame, 'Missing synchronized spinner on line ' .. row)
+end
+vim.api.nvim_buf_set_lines(0, 0, 0, false, { 'outside selection' })
+vim.cmd('redraw!')
+assert(not spinner_on(1) and spinner_on(2) and spinner_on(6))
+local finish_first = complete
+complete = nil
+open_oneshot()
+write_question()
+wait(function() return complete end)
+failed = false
+complete({ code = 1, stderr = 'offline' })
+wait(function() return failed end)
+vim.cmd('redraw!')
+assert(spinner_on(6), 'The first OneShot is still running')
+vim.cmd.write()
+fn.writefile({ 'Updated by OneShot', 'line 2', 'line 3', 'line 4', 'line 5' }, root .. '/file')
+finish_first({ code = 0, stdout = '', stderr = '' })
+wait(function() return fn.getline(1) == 'Updated by OneShot' end)
+assert(vim.deep_equal(saved(), before_oneshot))
+vim.cmd('redraw!')
+for row = 1, 5 do
+  assert(screen_cell(row, 0) == fn.getline(row):sub(1, 1))
+end
+vim.system = previous_system
+
 local errors = {}
 vim.notify = function(msg, level)
   if level == vim.log.levels.ERROR then table.insert(errors, msg) end
