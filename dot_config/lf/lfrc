@@ -142,6 +142,11 @@ cmd go_anywhere ${{
   fi
 }}
 
+cmd copy_to_system_clip ${{
+    perl -MURI::file -e 'printf "%s\r\n", URI::file->new($_) for @ARGV' "${(@f)fx}" |
+        wl-copy --type text/uri-list
+}}
+
 map gw cd ~/Work
 map gd cd ~/Documents
 map gD cd ~/Downloads
@@ -153,5 +158,6 @@ map gm go_media
 map g3 go_3dmodels
 map gf go_faktury
 map gs cd ~/Pictures/screenshots
+map Y copy_to_system_clip
 
 map <enter> open
