@@ -472,6 +472,9 @@ test("snoozing a worktree preserves its home folder, sibling, filter preferences
 
   app.state.overlays.push({ props: { folderFilter: ["snoozed"], folderHints: { snoozed: "f" } } });
   find(app.popup().render(app.cx), "filter-snoozed").attrs.on_click[0]();
+  const snoozedRow = find(app.view.render(app.cx), "space-task");
+  assert.equal(snoozedRow.attrs.tooltip[0], "Snoozed until you unsnooze it");
+  assert.equal(metadata.snoozeTip, snoozedRow.attrs.tooltip[0], "The picker gets the same row tooltip");
   const reopened = await sidebar(spaces, app.storage, shared);
   assert.equal(reopened.view.folderFor(task), "snoozed");
   assert.deepEqual(Array.from(shared.get("pbogut.folders.hidden")), ["other"]);
@@ -526,6 +529,10 @@ test("timed and manual returns keep their bell until the actual space is focused
   assert.equal(saved(), deadline);
   app.view.render(app.cx);
   assert.equal(app.view.nextWake, deadline);
+  const snoozed = app.view.ordered().find(row => row.w.id === task.id);
+  for (const row of [app.view.row(snoozed, {}), app.view.compact(snoozed, {})]) {
+    assert.equal(row.attrs.tooltip[0], "Wakes 2027-01-01 00:45");
+  }
   app.state.now = deadline - 1;
   assert.equal(find(app.view.render(app.cx), "space-task"), undefined);
   app.state.now = deadline;
@@ -533,7 +540,8 @@ test("timed and manual returns keep their bell until the actual space is focused
   app.view.checkNew({ ...app.cx, notify() { redraw = true; } });
   assert.equal(redraw, true);
   app.shared.set("pbogut.sidebar.hints", { mode: "spaces", selected: task.id, hints: {} });
-  assert.ok(find(app.view.render(app.cx), "space-task"));
+  assert.equal(find(app.view.render(app.cx), "space-task").attrs.tooltip, undefined);
+  assert.equal(app.shared.get("pbogut.spaces.rows").find(row => row.id === task.id).snoozeTip, undefined);
   assert.equal(saved(), "returned", "Highlighting a row is not a visit");
   assert.equal(app.state.commands.some(c => c.command === "space.select"), false);
   const reopened = await sidebar([main, task], app.storage, app.shared);

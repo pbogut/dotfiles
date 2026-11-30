@@ -619,7 +619,9 @@ worktree moves; its tabs keep running and its usual folder assignment stays in
 place.
 
 The shared folder filter hides `snoozed` by default. Show it with Ctrl+G, then
-`f`, to browse snoozed worktrees. Hover over a space name to see its wake time.
+`f`, to browse snoozed worktrees. A clock marks snoozed spaces in the sidebar,
+compact rail, and Spaces picker. Hover anywhere on the row to see its local
+wake date and time, or “Snoozed until you unsnooze it” for an indefinite snooze.
 To wake a space early, choose **Unsnooze now** or drag it back to its usual
 folder. If `snoozed` is empty, use the empty-folder toggle to show its drop target.
 

@@ -29,7 +29,7 @@ async function picker() {
     for (const [key, value] of Object.entries(values)) this.setExport(key, value);
   }, { context });
   const modules = {
-    "./snooze.js": mock({ returnBell: element }),
+    "./snooze.js": mock({ returnBell: element, snoozeClock: element }),
     "gpui-kit": mock({ View: class {}, div: element, svg: element }),
     "gpui-base": mock({
       v_flex: element, h_flex: element, InputState: { new: () => input }, Input: { new: element },

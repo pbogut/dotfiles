@@ -38,6 +38,14 @@ export const returnBell = (t, size) =>
     .accessibility_label("Back from snooze")
     .child(svg("mods/pbogut-spaces/bell.svg").size(size).text_color(t.done));
 
+export const snoozeClock = (t, size) =>
+  svg("mods/pbogut-spaces/clock.svg").size(size).flex_none().text_color(t.muted);
+
+export function snoozeTooltip(until) {
+  if (until === null) return "Snoozed until you unsnooze it";
+  return Number.isFinite(until) ? `Wakes ${localTime(until)}` : null;
+}
+
 const pad = (value) => String(value).padStart(2, "0");
 export function localTime(timestamp) {
   const d = new Date(timestamp);

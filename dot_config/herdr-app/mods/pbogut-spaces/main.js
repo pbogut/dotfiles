@@ -39,8 +39,8 @@ import {
 } from "./folders.js";
 import SpaceMenu, { FolderFilter } from "./menu.js";
 import {
-  RETURNED, SnoozePicker, isSnoozed, localTime, openSnoozePicker, refreshSnoozes,
-  returnBell, setSnooze, snoozes,
+  RETURNED, SnoozePicker, isSnoozed, openSnoozePicker, refreshSnoozes,
+  returnBell, setSnooze, snoozeClock, snoozeTooltip, snoozes,
 } from "./snooze.js";
 import SpacePicker from "./picker.js";
 import { configuredName, machinePaths, projectDefinition, readDefinition } from "./definition.js";
@@ -1109,6 +1109,7 @@ export default class Spaces extends View {
           name: this.name(w),
           folder,
           ...(snooze === RETURNED ? { returned: true } : {}),
+          ...(isSnoozed(snooze) ? { snoozeTip: snoozeTooltip(snooze) } : {}),
           tree,
           icon: this.icon(w, tree, t),
           branch: g?.branch ?? "",
@@ -1122,7 +1123,7 @@ export default class Spaces extends View {
   }
 
   // The full Git branch remains available on hover; only its display is shortened.
-  gitTail(g, t) {
+  gitTail(g, t, showBranchTooltip) {
     const raw = g.branch ?? "(detached)";
     const branch = raw.replace(/^\d{4}-\d{2}-\d{2}-(?=.)/, "");
     return h_flex()
@@ -1139,7 +1140,13 @@ export default class Spaces extends View {
       .when(g.behind > 0, (el) =>
         el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)),
       )
-      .child(div().min_w(0).truncate().tooltip(raw).child(branch));
+      .child(
+        div()
+          .min_w(0)
+          .truncate()
+          .when(showBranchTooltip, (el) => el.tooltip(raw))
+          .child(branch),
+      );
   }
 
   isSelected(w) {
@@ -1147,6 +1154,7 @@ export default class Spaces extends View {
   }
 
   row({ w, i, g, tree, snooze }, t) {
+    const tip = snoozeTooltip(snooze);
     const on = this.isSelected(w);
     const name = this.name(w);
     const icon = this.icon(w, tree, t);
@@ -1154,6 +1162,7 @@ export default class Spaces extends View {
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
+      .when(tip, (el) => el.tooltip(tip))
       .px(8)
       .h(rowHeight({ tree }))
       .flex_none()
@@ -1233,12 +1242,13 @@ export default class Spaces extends View {
               .flex_initial()
               .min_w(SIDE_MIN)
               .truncate()
-              .tooltip(Number.isFinite(snooze) ? `Snoozed until ${localTime(snooze)}` : w.folder || w.name)
+              .when(!tip, (el) => el.tooltip(w.folder || w.name))
               .text_color(t.foreground)
               .child(name),
           )
+          .when(tip, (el) => el.child(snoozeClock(t, 13)))
           .when(snooze === RETURNED, (el) => el.child(returnBell(t, 13)))
-          .child(g ? this.gitTail(g, t) : div().flex_1()),
+          .child(g ? this.gitTail(g, t, !tip) : div().flex_1()),
       )
       .when(Boolean(this.hintState?.hints[w.id]), (el) =>
         el.child(this.hintBadge(w.id, tree ? 30 : 8, t)),
@@ -1270,6 +1280,7 @@ export default class Spaces extends View {
   }
 
   compact({ w, i, snooze }, t) {
+    const tip = snoozeTooltip(snooze);
     return railCell(
       h_flex()
         .id(`space-${w.id}`)
@@ -1289,11 +1300,12 @@ export default class Spaces extends View {
             .child(String(i + 1)),
         )
         .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status)))
+        .when(tip, (el) => el.child(div().absolute().left(0).top(0).child(snoozeClock(t, 10))))
         .when(snooze === RETURNED, (el) =>
           el.child(div().absolute().left(0).top(0).child(returnBell(t, 10))),
         )
         .when(Boolean(this.hintState?.hints[w.id]), (el) => el.child(this.hintBadge(w.id, 4, t))),
-    );
+    ).when(tip, (el) => el.tooltip(tip));
   }
 
   render(cx) {

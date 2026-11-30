@@ -8,7 +8,7 @@ import {
   VirtualListScrollHandle,
 } from "gpui-base";
 import { closeOverlay, run, settings, shared, spaces, theme } from "herdr";
-import { returnBell } from "./snooze.js";
+import { returnBell, snoozeClock } from "./snooze.js";
 
 export default class SpacePicker {
   constructor(props, cx) {
@@ -151,6 +151,7 @@ export default class SpacePicker {
                         .justify_center()
                         .rounded(7)
                         .cursor_pointer()
+                        .when(row.snoozeTip, (el) => el.tooltip(row.snoozeTip))
                         .when(range.start + offset === this.at, (el) => el.bg(t.selected))
                         .when(range.start + offset !== this.at, (el) =>
                           el.hover((style) => style.bg(t.hover)),
@@ -185,6 +186,7 @@ export default class SpacePicker {
                                 .when(row.w.active, (el) => el.font_semibold())
                                 .child(row.name),
                             )
+                            .when(row.snoozeTip, (el) => el.child(snoozeClock(t, 13)))
                             .when(row.returned, (el) => el.child(returnBell(t, 13)))
                             .when(row.ahead > 0, (el) =>
                               el.child(
@@ -203,7 +205,7 @@ export default class SpacePicker {
                                   .truncate()
                                   .text_size(11)
                                   .text_color(t.branch ?? t.dim)
-                                  .tooltip(row.branch)
+                                  .when(!row.snoozeTip, (el) => el.tooltip(row.branch))
                                   .child(row.branch.replace(/^\d{4}-\d{2}-\d{2}-(?=.)/, "")),
                               ),
                             ),
