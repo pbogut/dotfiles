@@ -1,6 +1,7 @@
 import { div, svg } from "gpui-kit";
-import { Input, InputState, v_flex } from "gpui-base";
+import { v_flex } from "gpui-base";
 import { closeOverlay, openOverlay, setShared, shared, spaces, theme } from "herdr";
+import SnoozeCalendar from "./snooze-calendar.js";
 
 // null is an indefinite snooze, a timestamp is a scheduled wake, and a
 // returned space keeps its bell until the user visits it.
@@ -52,22 +53,13 @@ export function localTime(timestamp) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function parseLocalTime(text) {
-  const match = /^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)$/.exec(text);
-  if (!match) return NaN;
-  const [year, month, day, hour, minute] = match.slice(1).map(Number);
-  const timestamp = new Date(year, month - 1, day, hour, minute).getTime();
-  // Reject normalized dates like February 30 and local times skipped by DST.
-  return localTime(timestamp) === text ? timestamp : NaN;
-}
-
-export function openSnoozePicker(id, key) {
+export function openSnoozePicker(id, key, custom = false) {
   openOverlay({
     mod: "pbogut-spaces",
     kind: "dialog",
     width: 400,
-    height: 240,
-    props: { snooze: { id, key } },
+    height: custom ? 406 : 240,
+    props: { snooze: { id, key }, custom },
   });
 }
 
@@ -81,6 +73,14 @@ export class SnoozePicker {
     const tomorrow = new Date();
     tomorrow.setDate(tomorrow.getDate() + 1);
     this.morning = tomorrow.setHours(9, 0, 0, 0);
+    if (props.custom) {
+      this.custom = new SnoozeCalendar(localTime(this.morning).slice(0, 10), 9, 0);
+      // Tab otherwise moves native focus out of the dialog.
+      cx.bind_keys([
+        { keystroke: "tab", action: "snooze-next-field", context: "SnoozeCalendar" },
+        { keystroke: "shift-tab", action: "snooze-prev-field", context: "SnoozeCalendar" },
+      ]);
+    }
     this.options = [
       "Until I unsnooze it",
       "In 1 hour",
@@ -91,7 +91,7 @@ export class SnoozePicker {
 
   save(until, cx) {
     if (until !== null && !(until > Date.now())) {
-      this.error = "Enter a valid future date and time.";
+      this.error = "Choose a valid future date and time.";
       cx.notify();
       return;
     }
@@ -101,17 +101,11 @@ export class SnoozePicker {
 
   choose(index, cx) {
     if (index === 3) {
-      this.input = InputState.new({ value: localTime(this.morning) });
-      this.input.on("submit", (_event, cx) => this.submit(cx));
-      this.input.focus();
-      cx.notify();
+      closeOverlay(this.overlay);
+      openSnoozePicker(this.target.id, this.target.key, true);
       return;
     }
     this.save([null, Date.now() + 60 * 60 * 1000, this.morning][index], cx);
-  }
-
-  submit(cx) {
-    this.save(parseLocalTime(this.input.value().trim()), cx);
   }
 
   render() {
@@ -125,10 +119,18 @@ export class SnoozePicker {
       .bg(t.popover)
       .text_color(t.foreground)
       .text_size(13)
+      .when(this.custom, (el) =>
+        el.key_context("SnoozeCalendar")
+          .on_action("snooze-next-field", (_event, cx) => this.cycleField(1, cx))
+          .on_action("snooze-prev-field", (_event, cx) => this.cycleField(-1, cx)),
+      )
       .on_key_down((event, cx) => {
         if (event.key === "escape") closeOverlay(this.overlay);
-        else if (this.input) return;
-        else if (event.key === "enter") this.choose(this.at, cx);
+        else if (this.custom) {
+          if (event.key === "enter") this.save(this.custom.timestamp(), cx);
+          else if (this.custom.navigate(event.keystroke ?? event.key)) this.error = null;
+          else return;
+        } else if (event.key === "enter") this.choose(this.at, cx);
         else if (event.key === "down" || event.keystroke === "ctrl-j")
           this.at = (this.at + 1) % this.options.length;
         else if (event.key === "up" || event.keystroke === "ctrl-k")
@@ -138,10 +140,16 @@ export class SnoozePicker {
         cx.notify();
       })
       .child(div().px(8).py(4).font_semibold().child("Snooze until"));
-    if (this.input) {
+    if (this.custom) {
       return panel
-        .child(div().px(8).text_color(t.muted).child("Local date and time · YYYY-MM-DD HH:mm"))
-        .child(Input.new(this.input).h(36).px(8).rounded(6).border(1).border_color(t.accent))
+        .child(this.custom.render(t, (cx) => {
+          this.error = null;
+          cx.notify();
+        }))
+        .child(
+          div().text_size(11).text_color(t.muted)
+            .child("Tab: date / hour / minute · Arrows: adjust · Enter: snooze"),
+        )
         .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
         .child(
           div()
@@ -151,7 +159,7 @@ export class SnoozePicker {
             .rounded(6)
             .cursor_pointer()
             .bg(t.selected)
-            .on_click((_event, cx) => this.submit(cx))
+            .on_click((_event, cx) => this.save(this.custom.timestamp(), cx))
             .child("Snooze"),
         );
     }
@@ -169,5 +177,11 @@ export class SnoozePicker {
           .child(label),
       ),
     );
+  }
+
+  cycleField(step, cx) {
+    this.custom.cycleField(step);
+    cx.stop_propagation();
+    cx.notify();
   }
 }

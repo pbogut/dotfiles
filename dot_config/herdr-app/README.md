@@ -613,10 +613,13 @@ to reveal a destination with no spaces. Drops stay within the source machine;
 dragging between space rows reorders only within their existing folder.
 
 Right-click a space and choose **Snooze…**, or drag it onto `snoozed`. Press
-Enter to snooze indefinitely, or pick an hour from now, tomorrow at 09:00, or a
-local date and time in `YYYY-MM-DD HH:mm` format. Esc cancels. Only that
-worktree moves; its tabs keep running and its usual folder assignment stays in
-place.
+Enter to snooze indefinitely, or pick an hour from now, tomorrow at 09:00, or
+**Pick a date and time…**. In the calendar, click a day, adjust the local hour
+and minute with `−` and `+`, then click **Snooze**. With the keyboard, use the
+arrows to choose the day and Page Up/Down to change months. Tab or Shift+Tab
+cycles through date, hour, and minute. Up/Down adjusts the time, Enter saves,
+and Esc cancels. Only that worktree moves; its tabs keep running and its usual
+folder assignment stays in place.
 
 The shared folder filter hides `snoozed` by default. Show it with Ctrl+G, then
 `f`, to browse snoozed worktrees. A clock marks snoozed spaces in the sidebar,

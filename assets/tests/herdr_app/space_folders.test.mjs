@@ -113,10 +113,15 @@ async function sidebar(spaces, storage = new Map(), shared = new Map()) {
   const mods = {
     "./picker.js": mock({ default: class {} }),
     "gpui-kit": mock({ View: class {}, div: element, svg: element }),
-    "gpui-base": mock({ v_flex: element, h_flex: element, Input: { new: element },
-      InputState: { new: ({ value }) => ({
-        value: () => value, set_value: text => { value = text; }, on() {}, focus() {},
-      }) }, ScrollHandle: { new: () => ({
+    "gpui-base": mock({ v_flex: element, h_flex: element,
+      CalendarState: { new() {
+        let day;
+        return {
+          value: () => day, set_value: value => { day = value; },
+          year: () => Number(day.slice(0, 4)), month: () => Number(day.slice(5, 7)),
+          month_days: () => [[[day]]],
+        };
+      } }, ScrollHandle: { new: () => ({
       scroll_to_item: index => state.scrolled.push(index),
     }) } }),
     herdr: mock({
@@ -138,6 +143,7 @@ async function sidebar(spaces, storage = new Map(), shared = new Map()) {
     }),
   };
   const source = new URL("../../../dot_config/herdr-app/mods/pbogut-spaces/main.js", import.meta.url);
+  mods["./snooze-calendar.js"] = new vm.SourceTextModule(await readFile(new URL("snooze-calendar.js", source), "utf8"), { context });
   mods["./snooze.js"] = new vm.SourceTextModule(await readFile(new URL("snooze.js", source), "utf8"), { context });
   mods["./definition.js"] = new vm.SourceTextModule(await readFile(new URL("definition.js", source), "utf8"), { context });
   const folders = new vm.SourceTextModule(await readFile(new URL("folders.js", source), "utf8"), { context });
@@ -147,7 +153,7 @@ async function sidebar(spaces, storage = new Map(), shared = new Map()) {
   const main = new vm.SourceTextModule(await readFile(source, "utf8"), { context });
   await main.link(name => name === "./folders.js" ? folders : name === "./menu.js" ? menu : mods[name]);
   await main.evaluate();
-  const cx = { spawn: callback => tasks.push(callback(cx)), notify() {}, stop_propagation() {},
+  const cx = { spawn: callback => tasks.push(callback(cx)), notify() {}, stop_propagation() {}, bind_keys() {},
     focus_handle: () => ({ focus() {} }), timer: { every() {} } };
   const view = new main.namespace.default();
   view.init({}, cx);
@@ -509,21 +515,25 @@ test("timed and manual returns keep their bell until the actual space is focused
     app.view.assignFolder(task, "snoozed", app.cx);
     const dialog = app.popup().popup;
     dialog.choose(index, app.cx);
-    return dialog;
+    return index === 3 ? app.popup().popup : dialog;
   };
   const saved = () => app.shared.get("pbogut.spaces.snoozes")?.[key];
   choose(2);
   assert.equal(saved(), new Date(2027, 0, 1, 9).getTime(), "Tomorrow uses local calendar time");
   const custom = choose(3);
-  for (const text of ["2027-02-30 12:00", "2027-01-02 24:30", "2026-12-31 22:00", ""]) {
-    custom.input.set_value(text);
-    custom.submit(app.cx);
-    assert.match(custom.error, /valid future/);
-    assert.equal(saved(), new Date(2027, 0, 1, 9).getTime(), "Invalid entries preserve the snooze");
-  }
-  custom.input.set_value("2027-02-28 19:05");
-  custom.submit(app.cx);
-  assert.equal(saved(), new Date(2027, 1, 28, 19, 5).getTime());
+  const click = id => find(custom.render(), id).attrs.on_click[0](null, app.cx);
+  const press = key => custom.render().attrs.on_key_down[0]({ key }, app.cx);
+  press("left");
+  press("enter");
+  assert.match(custom.error, /valid future/);
+  assert.equal(saved(), new Date(2027, 0, 1, 9).getTime(), "A past time preserves the existing snooze");
+  click("month-next"); // Dec 31 -> Jan 31
+  click("month-next"); // Jan 31 -> Feb 28
+  click("day-2027-02-28");
+  click("hour-more");
+  click("minute-less");
+  click("snooze-save");
+  assert.equal(saved(), new Date(2027, 1, 28, 10, 59).getTime());
   choose(1);
   const deadline = start + 3600000;
   assert.equal(saved(), deadline);
