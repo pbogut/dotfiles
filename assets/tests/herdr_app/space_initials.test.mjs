@@ -44,7 +44,7 @@ async function fixture(spaces, exec, readTextFile = async () => null, marked = O
   const modules = {
     "./picker.js": mock({ default: class {} }),
     "gpui-kit": mock({ View: class {}, div: element, svg: element }),
-    "gpui-base": mock({ v_flex: element, h_flex: element, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } }),
+    "gpui-base": mock({ v_flex: element, h_flex: element, Input: {}, InputState: {}, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } }),
     herdr: mock({
       spaces: () => spaces, panes: () => state.panes, machines: () => [],
       window: () => ({ active: true }), layout: () => ({}),
@@ -59,6 +59,7 @@ async function fixture(spaces, exec, readTextFile = async () => null, marked = O
     }),
   };
   modules["./definition.js"] = new vm.SourceTextModule(await readFile(new URL("definition.js", source), "utf8"), { context });
+  modules["./snooze.js"] = new vm.SourceTextModule(await readFile(new URL("snooze.js", source), "utf8"), { context });
   const folders = new vm.SourceTextModule(await readFile(new URL("folders.js", source), "utf8"), { context });
   await folders.link(() => {});
   const menu = new vm.SourceTextModule(await readFile(new URL("menu.js", source), "utf8"), { context });

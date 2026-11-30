@@ -15,16 +15,7 @@ import {
   setShared,
 } from "herdr";
 import { ASSIGNMENTS } from "./folders.js";
-
-const SNOOZES = "pbogut.spaces.snoozes";
-export const isSnoozed = (key) => Object.hasOwn(shared(SNOOZES) ?? {}, key);
-
-export function setSnoozed(key, snooze) {
-  const entries = { ...(shared(SNOOZES) ?? {}) };
-  if (snooze) entries[key] = null; // No wake-up time.
-  else delete entries[key];
-  setShared(SNOOZES, entries);
-}
+import { RETURNED, isSnoozed, openSnoozePicker, setSnooze, snoozes } from "./snooze.js";
 
 export class FolderFilter {
   constructor(props, cx) {
@@ -170,9 +161,9 @@ export default class SpaceMenu {
       ...(this.git === "linked"
         ? [["Remove worktree", "worktree", { space: id, action: "remove" }, "git-branch"]]
         : []),
-      isSnoozed(snoozeKey)
+      isSnoozed(snoozes()[snoozeKey])
         ? ["Unsnooze now", "unsnooze", {}, "folder"]
-        : ["Snooze", "snooze", {}, "folder"],
+        : ["Snooze…", "snooze", {}, "folder"],
       ["Close", "space.close", { id }, "x"],
     ];
   }
@@ -186,8 +177,10 @@ export default class SpaceMenu {
       delete assignments[this.target.folderKey];
       setShared(ASSIGNMENTS, assignments);
     } else if (item[1] === "snooze" || item[1] === "unsnooze") {
-      if (spaces().some((s) => s.id === this.target.id))
-        setSnoozed(this.target.snoozeKey, item[1] === "snooze");
+      const { id, snoozeKey } = this.target;
+      if (!spaces().some((s) => s.id === id)) return;
+      if (item[1] === "snooze") openSnoozePicker(id, snoozeKey);
+      else setSnooze(snoozeKey, RETURNED);
     } else if (item[1] === "worktree") {
       openOverlay({
         mod: "worktree",

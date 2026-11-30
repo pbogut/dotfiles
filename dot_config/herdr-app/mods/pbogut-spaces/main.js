@@ -37,7 +37,11 @@ import {
   matchFolder,
   orderFolders,
 } from "./folders.js";
-import SpaceMenu, { FolderFilter, isSnoozed, setSnoozed } from "./menu.js";
+import SpaceMenu, { FolderFilter } from "./menu.js";
+import {
+  RETURNED, SnoozePicker, isSnoozed, localTime, openSnoozePicker, refreshSnoozes,
+  returnBell, setSnooze, snoozes,
+} from "./snooze.js";
 import SpacePicker from "./picker.js";
 import { configuredName, machinePaths, projectDefinition, readDefinition } from "./definition.js";
 
@@ -121,6 +125,10 @@ export default class Spaces extends View {
     }
     if (props()?.spaceMenu) {
       this.popup = new SpaceMenu(props(), cx);
+      return;
+    }
+    if (props()?.snooze) {
+      this.popup = new SnoozePicker(props(), cx);
       return;
     }
     if (props()?.overlay) {
@@ -224,7 +232,7 @@ export default class Spaces extends View {
   }
 
   folderFor(space) {
-    if (isSnoozed(snoozeKey(space))) return SNOOZED;
+    if (isSnoozed(snoozes()[snoozeKey(space)])) return SNOOZED;
     return this.homeFolder(space);
   }
 
@@ -246,11 +254,11 @@ export default class Spaces extends View {
   assignFolder(space, folder, cx) {
     const snooze = snoozeKey(space);
     if (folder === SNOOZED) {
-      setSnoozed(snooze, true);
+      openSnoozePicker(space.id, snooze);
       return;
     }
-    if (isSnoozed(snooze) && this.homeFolder(space) === folder) {
-      setSnoozed(snooze, false);
+    if (isSnoozed(snoozes()[snooze]) && this.homeFolder(space) === folder) {
+      setSnooze(snooze, RETURNED);
       return;
     }
     const project = isProject(space);
@@ -286,7 +294,7 @@ export default class Spaces extends View {
         )
           return;
         setShared(ASSIGNMENTS, { ...(shared(ASSIGNMENTS) ?? {}), [key]: folder });
-        if (isSnoozed(snooze)) setSnoozed(snooze, false);
+        if (isSnoozed(snoozes()[snooze])) setSnooze(snooze, RETURNED);
         this.foldersFolded.delete(JSON.stringify([space.machine ?? null, folder]));
         localStorage.setItem("pbogut.folders.folded", JSON.stringify([...this.foldersFolded]));
         cx.notify();
@@ -306,7 +314,8 @@ export default class Spaces extends View {
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
     const due = this.due(now, sp, panes());
     if (due.size) this.refreshGit(due, cx);
-    if (sp.some((s) => !this.shown.has(s.id)) || this.orderingDue(now)) cx.notify();
+    if (now >= this.nextWake || sp.some((s) => !this.shown.has(s.id)) || this.orderingDue(now))
+      cx.notify();
   }
 
   // Every space needs its Git root for folder matching. Only marked projects
@@ -642,10 +651,14 @@ export default class Spaces extends View {
       where(w, ps) in this.git ||
       Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
+    const entries = snoozes();
+    const viewed = window()?.active && sp.find((w) => w.active);
+    this.nextWake = refreshSnoozes(entries, Date.now(), viewed && snoozeKey(viewed));
     const list = sp.map((w, i) => {
       const g = this.git[where(w, ps)] ?? null;
-      const folder = this.folderFor(w);
-      return { w, i, g, folder, group: g && JSON.stringify([g.repo, folder]) };
+      const snooze = entries[snoozeKey(w)];
+      const folder = isSnoozed(snooze) ? SNOOZED : this.homeFolder(w);
+      return { w, i, g, folder, snooze, group: g && JSON.stringify([g.repo, folder]) };
     });
     const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.group));
     const nested = (r) => r.g?.linked && mains.has(r.group);
@@ -1091,10 +1104,11 @@ export default class Spaces extends View {
     const snapshot = [null, ...remote].flatMap((machine) =>
       rows
         .filter((r) => (r.w.machine ?? null) === machine)
-        .map(({ w, g, tree, folder }) => ({
+        .map(({ w, g, tree, folder, snooze }) => ({
           id: w.id,
           name: this.name(w),
           folder,
+          ...(snooze === RETURNED ? { returned: true } : {}),
           tree,
           icon: this.icon(w, tree, t),
           branch: g?.branch ?? "",
@@ -1132,7 +1146,7 @@ export default class Spaces extends View {
     return this.hintState ? this.hintState.selected === w.id : w.active;
   }
 
-  row({ w, i, g, tree }, t) {
+  row({ w, i, g, tree, snooze }, t) {
     const on = this.isSelected(w);
     const name = this.name(w);
     const icon = this.icon(w, tree, t);
@@ -1219,10 +1233,11 @@ export default class Spaces extends View {
               .flex_initial()
               .min_w(SIDE_MIN)
               .truncate()
-              .tooltip(w.folder || w.name)
+              .tooltip(Number.isFinite(snooze) ? `Snoozed until ${localTime(snooze)}` : w.folder || w.name)
               .text_color(t.foreground)
               .child(name),
           )
+          .when(snooze === RETURNED, (el) => el.child(returnBell(t, 13)))
           .child(g ? this.gitTail(g, t) : div().flex_1()),
       )
       .when(Boolean(this.hintState?.hints[w.id]), (el) =>
@@ -1254,7 +1269,7 @@ export default class Spaces extends View {
       .child(hints[id].toUpperCase());
   }
 
-  compact({ w, i }, t) {
+  compact({ w, i, snooze }, t) {
     return railCell(
       h_flex()
         .id(`space-${w.id}`)
@@ -1274,6 +1289,9 @@ export default class Spaces extends View {
             .child(String(i + 1)),
         )
         .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status)))
+        .when(snooze === RETURNED, (el) =>
+          el.child(div().absolute().left(0).top(0).child(returnBell(t, 10))),
+        )
         .when(Boolean(this.hintState?.hints[w.id]), (el) => el.child(this.hintBadge(w.id, 4, t))),
     );
   }

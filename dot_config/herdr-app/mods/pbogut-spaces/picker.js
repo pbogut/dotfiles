@@ -8,6 +8,7 @@ import {
   VirtualListScrollHandle,
 } from "gpui-base";
 import { closeOverlay, run, settings, shared, spaces, theme } from "herdr";
+import { returnBell } from "./snooze.js";
 
 export default class SpacePicker {
   constructor(props, cx) {
@@ -184,6 +185,7 @@ export default class SpacePicker {
                                 .when(row.w.active, (el) => el.font_semibold())
                                 .child(row.name),
                             )
+                            .when(row.returned, (el) => el.child(returnBell(t, 13)))
                             .when(row.ahead > 0, (el) =>
                               el.child(
                                 div().flex_none().text_color(t.ansi2).child(`↑${row.ahead}`),

@@ -98,7 +98,13 @@ async function sidebar(spaces, storage = new Map(), shared = new Map()) {
   const tasks = [], moves = [];
   const state = { config: JSON.stringify(config), remote: [], scrolled: [], notices: [], overlays: [], commands: [], props: {},
     exec: async () => ({ code: 1, stdout: "", stderr: "not a git repository" }) };
-  const context = vm.createContext({ Date, localStorage: {
+  state.now = Date.now();
+  state.windowActive = true;
+  class Clock extends Date {
+    constructor(...args) { super(...(args.length ? args : [state.now])); }
+    static now() { return state.now; }
+  }
+  const context = vm.createContext({ Date: Clock, localStorage: {
     getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value),
   } });
   const mock = values => new vm.SyntheticModule(Object.keys(values), function () {
@@ -107,12 +113,15 @@ async function sidebar(spaces, storage = new Map(), shared = new Map()) {
   const mods = {
     "./picker.js": mock({ default: class {} }),
     "gpui-kit": mock({ View: class {}, div: element, svg: element }),
-    "gpui-base": mock({ v_flex: element, h_flex: element, ScrollHandle: { new: () => ({
+    "gpui-base": mock({ v_flex: element, h_flex: element, Input: { new: element },
+      InputState: { new: ({ value }) => ({
+        value: () => value, set_value: text => { value = text; }, on() {}, focus() {},
+      }) }, ScrollHandle: { new: () => ({
       scroll_to_item: index => state.scrolled.push(index),
     }) } }),
     herdr: mock({
       spaces: () => spaces, panes: () => [], machines: () => [{ name: null, layout: "ready" }, ...state.remote.map(m => ({ ...m, layout: "ready" }))],
-      window: () => ({ active: true }), layout: () => ({}), theme: () => ({}),
+      window: () => ({ active: state.windowActive }), layout: () => ({}), theme: () => ({}),
       run(command, args) {
         state.commands.push({ command, args });
         if (command !== "space.move") return;
@@ -129,6 +138,7 @@ async function sidebar(spaces, storage = new Map(), shared = new Map()) {
     }),
   };
   const source = new URL("../../../dot_config/herdr-app/mods/pbogut-spaces/main.js", import.meta.url);
+  mods["./snooze.js"] = new vm.SourceTextModule(await readFile(new URL("snooze.js", source), "utf8"), { context });
   mods["./definition.js"] = new vm.SourceTextModule(await readFile(new URL("definition.js", source), "utf8"), { context });
   const folders = new vm.SourceTextModule(await readFile(new URL("folders.js", source), "utf8"), { context });
   await folders.link(() => {});
@@ -397,7 +407,7 @@ test("Use matching rules resets all local worktrees while retaining remote assig
   const popup = app.popup();
   await app.flush();
   assert.deepEqual(Array.from(popup.popup.items(), item => item[0]), [
-    "Use matching rules", "Rename", "New worktree", "Open worktree", "Remove worktree", "Snooze", "Close",
+    "Use matching rules", "Rename", "New worktree", "Open worktree", "Remove worktree", "Snooze…", "Close",
   ]);
   popup.render(app.cx).attrs.on_key_down[0]({ key: "enter" }, app.cx);
   assert.deepEqual(spaces.map(s => app.view.folderFor(s)), ["work", "work", "personal"]);
@@ -446,7 +456,12 @@ test("snoozing a worktree preserves its home folder, sibling, filter preferences
     menu.choose(index);
   };
   assert.deepEqual(Array.from(shared.get("pbogut.folders.hidden")), ["other", "snoozed"]);
-  choose(task, "Snooze");
+  choose(task, "Snooze…");
+  const press = (view, key) => view.render(app.cx).attrs.on_key_down[0]({ key }, app.cx);
+  press(app.popup(), "escape");
+  assert.equal(app.view.folderFor(task), "personal");
+  choose(task, "Snooze…");
+  press(app.popup(), "enter");
   let tree = app.view.render(app.cx);
   assert.ok(find(tree, "space-main"));
   assert.equal(find(tree, "space-task"), undefined);
@@ -464,8 +479,11 @@ test("snoozing a worktree preserves its home folder, sibling, filter preferences
   assert.equal(app.view.folderFor(task), "personal");
   app.view.showEmptyFolders = true;
   tree = app.view.render(app.cx);
+  assert.equal(shared.get("pbogut.spaces.rows").find(row => row.id === task.id).returned, true);
   find(tree, "space-task").attrs["on_mouse_down:left"]();
   find(tree, 'folder-[null,"snoozed"]').attrs["on_mouse_up:left"](null, app.cx);
+  assert.equal(app.view.folderFor(task), "personal", "Dropping waits for a snooze choice");
+  press(app.popup(), "enter");
   assert.equal(app.view.folderFor(main), "personal");
   assert.equal(app.view.folderFor(task), "snoozed");
   tree = app.view.render(app.cx);
@@ -475,6 +493,62 @@ test("snoozing a worktree preserves its home folder, sibling, filter preferences
   assert.equal(app.state.commands.some(c => c.command === "space.select"), false);
   assert.deepEqual(shared.get(ASSIGNMENTS), { [assignmentKey(null, "/repo/.git")]: "personal" });
   await app.flush();
+});
+
+test("timed and manual returns keep their bell until the actual space is focused", async () => {
+  const main = { id: "main", name: "Main", active: true };
+  const task = { id: "task", name: "Task" };
+  const app = await sidebar([main, task]);
+  const key = spaceAssignmentKey(null, task.id);
+  const start = new Date(2026, 11, 31, 23, 45).getTime();
+  app.state.now = start;
+  const choose = index => {
+    app.view.assignFolder(task, "snoozed", app.cx);
+    const dialog = app.popup().popup;
+    dialog.choose(index, app.cx);
+    return dialog;
+  };
+  const saved = () => app.shared.get("pbogut.spaces.snoozes")?.[key];
+  choose(2);
+  assert.equal(saved(), new Date(2027, 0, 1, 9).getTime(), "Tomorrow uses local calendar time");
+  const custom = choose(3);
+  for (const text of ["2027-02-30 12:00", "2027-01-02 24:30", "2026-12-31 22:00", ""]) {
+    custom.input.set_value(text);
+    custom.submit(app.cx);
+    assert.match(custom.error, /valid future/);
+    assert.equal(saved(), new Date(2027, 0, 1, 9).getTime(), "Invalid entries preserve the snooze");
+  }
+  custom.input.set_value("2027-02-28 19:05");
+  custom.submit(app.cx);
+  assert.equal(saved(), new Date(2027, 1, 28, 19, 5).getTime());
+  choose(1);
+  const deadline = start + 3600000;
+  assert.equal(saved(), deadline);
+  app.view.render(app.cx);
+  assert.equal(app.view.nextWake, deadline);
+  app.state.now = deadline - 1;
+  assert.equal(find(app.view.render(app.cx), "space-task"), undefined);
+  app.state.now = deadline;
+  let redraw = false;
+  app.view.checkNew({ ...app.cx, notify() { redraw = true; } });
+  assert.equal(redraw, true);
+  app.shared.set("pbogut.sidebar.hints", { mode: "spaces", selected: task.id, hints: {} });
+  assert.ok(find(app.view.render(app.cx), "space-task"));
+  assert.equal(saved(), "returned", "Highlighting a row is not a visit");
+  assert.equal(app.state.commands.some(c => c.command === "space.select"), false);
+  const reopened = await sidebar([main, task], app.storage, app.shared);
+  reopened.view.render(reopened.cx);
+  assert.equal(saved(), "returned");
+  reopened.state.windowActive = false;
+  main.active = false;
+  task.active = true;
+  reopened.view.render(reopened.cx);
+  assert.equal(saved(), "returned", "Background selection is not a visit");
+  reopened.state.windowActive = true;
+  reopened.view.render(reopened.cx);
+  assert.equal(saved(), undefined);
+  assert.equal(app.shared.get("pbogut.spaces.rows").find(row => row.id === task.id).returned, undefined);
+  await Promise.all([app.flush(), reopened.flush()]);
 });
 
 test("dragging ordinary spaces and marked projects in the same repository uses separate assignments", async () => {

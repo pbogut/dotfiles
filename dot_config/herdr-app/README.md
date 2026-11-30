@@ -612,13 +612,21 @@ The header highlights when it can accept the drop. Use the empty-folder toggle
 to reveal a destination with no spaces. Drops stay within the source machine;
 dragging between space rows reorders only within their existing folder.
 
-Right-click a space and choose **Snooze** to move just that worktree or space
-into `snoozed`. Its tabs keep running and its usual folder assignment stays in
-place. The shared folder filter hides `snoozed` by default. Show it with
-Ctrl+G, then `f`, to browse snoozed worktrees. Choose **Unsnooze now** to
-return one to its usual folder without switching to it. You can also drag a
-space onto `snoozed` or back onto its usual folder. If `snoozed` is empty,
-use the empty-folder toggle to show its drop target.
+Right-click a space and choose **Snooze…**, or drag it onto `snoozed`. Press
+Enter to snooze indefinitely, or pick an hour from now, tomorrow at 09:00, or a
+local date and time in `YYYY-MM-DD HH:mm` format. Esc cancels. Only that
+worktree moves; its tabs keep running and its usual folder assignment stays in
+place.
+
+The shared folder filter hides `snoozed` by default. Show it with Ctrl+G, then
+`f`, to browse snoozed worktrees. Hover over a space name to see its wake time.
+To wake a space early, choose **Unsnooze now** or drag it back to its usual
+folder. If `snoozed` is empty, use the empty-folder toggle to show its drop target.
+
+When a snooze ends, the space returns to its usual folder without taking focus.
+A bell beside its name stays until you focus the space. Restarting Herdr keeps
+the schedule and any unread bells; a snooze that expired while Herdr was closed
+returns on launch.
 
 Manual assignments override path rules, including an explicit move to `other`.
 Herdr's shared state keeps them under `pbogut.folders.assignments`.
