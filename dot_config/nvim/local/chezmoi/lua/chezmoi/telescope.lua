@@ -20,7 +20,15 @@ M.chezmoi_files = function()
     hidden_find[#hidden_find + 1] = 'find ' .. e(chezmoidata)
   end
   local hidden_files = vim.fn.split(vim.fn.system(table.concat(hidden_find, ';')))
-  local encrypted_files = vim.fn.split(vim.fn.system('chezmoi managed -i encrypted'))
+  -- local encrypted_files = vim.fn.split(vim.fn.system('chezmoi managed -i encrypted'))
+  local encrypted_files = vim.fn.split(vim.fn.system([[
+    sh -c "comm -23 \
+      <(chezmoi managed | sort) \
+      <(chezmoi managed -x encrypted | sort)"
+  ]]))
+
+
+
   local result = vim.fn.split(vim.fn.system('chezmoi managed -x externals,dirs,encrypted'))
   for _, file in pairs(hidden_files) do
     result[#result + 1] = file
