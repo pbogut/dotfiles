@@ -6,6 +6,7 @@
 #=================================================
 set -e
 
+mise plugins install php https://github.com/pbogut/mise-php-nix.git --force
 {{ range .packages.mise -}}
 mise use -g {{ . }}
 {{ end -}}
