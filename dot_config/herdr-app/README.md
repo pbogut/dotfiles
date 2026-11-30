@@ -612,6 +612,14 @@ The header highlights when it can accept the drop. Use the empty-folder toggle
 to reveal a destination with no spaces. Drops stay within the source machine;
 dragging between space rows reorders only within their existing folder.
 
+Right-click a space and choose **Snooze** to move just that worktree or space
+into `snoozed`. Its tabs keep running and its usual folder assignment stays in
+place. The shared folder filter hides `snoozed` by default. Show it with
+Ctrl+G, then `f`, to browse snoozed worktrees. Choose **Unsnooze now** to
+return one to its usual folder without switching to it. You can also drag a
+space onto `snoozed` or back onto its usual folder. If `snoozed` is empty,
+use the empty-folder toggle to show its drop target.
+
 Manual assignments override path rules, including an explicit move to `other`.
 Herdr's shared state keeps them under `pbogut.folders.assignments`.
 Project assignments use machine and Git common directory, such as

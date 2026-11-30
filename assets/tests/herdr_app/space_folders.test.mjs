@@ -42,6 +42,8 @@ test("more specific rules win; absolute paths are anchored and trailing slashes 
 test("invalid folder configuration is rejected rather than dropping unmatched rows", () => {
   for (const value of [
     null, {}, { ...config, folders: ["work", "work"] }, { ...config, fallback: "work" },
+    { ...config, folders: ["snoozed"] }, { ...config, fallback: "snoozed" },
+    { ...config, rules: [{ path: "repo", folder: "snoozed" }] },
     { ...config, rules: [{ path: "gitlab.com", folder: "missing" }] },
     ...["~/.local", "../repo", "repo/*", "/", "///", "repo//other"].map(path => ({ ...config, rules: [{ path, folder: "work" }] })),
   ]) {
@@ -58,7 +60,9 @@ test("folder order stays inside machine blocks and retains sibling worktree orde
     { w: { id: "remote-personal", folder: "/repos/github.com/example-side-projects/app", machine: "server" } },
     { w: { id: "remote-work", folder: "/repos/gitlab.com/example-work/api", machine: "server" } },
   ];
-  const ordered = orderFolders(rows, config, space => matchFolder(space.id === "worktree" ? rows[2].w.folder : space.folder, config));
+  const ordered = orderFolders(rows.map(row => ({
+    ...row, folder: matchFolder(row.w.id === "worktree" ? rows[2].w.folder : row.w.folder, config),
+  })), config);
   assert.deepEqual(ordered.map(row => row.w.id), ["main", "worktree", "personal", "notes", "remote-work", "remote-personal"]);
   assert.equal(ordered[1].tree, "└─");
   assert.deepEqual(rows.map(row => row.w.id), ["notes", "personal", "main", "worktree", "remote-personal", "remote-work"]);
@@ -256,7 +260,7 @@ test("picker rows match sidebar machine, folder and worktree order, including fo
   const visible = app.view.grouped({}, false).filter(row => row.attrs.id[0].startsWith("space-"));
   const snapshot = app.shared.get("pbogut.spaces.rows");
   const folders = app.shared.get("pbogut.spaces.folders");
-  assert.deepEqual(JSON.parse(JSON.stringify(folders)), { names: ["work", "personal", "other"], fallback: "other" });
+  assert.deepEqual(JSON.parse(JSON.stringify(folders)), { names: ["work", "personal", "other", "snoozed"], fallback: "other" });
   assert.deepEqual(Array.from(snapshot, row => row.id), ["main", "linked", "notes", "a", "z"]);
   assert.deepEqual(Array.from(snapshot, row => `space-${row.id}`), Array.from(visible, row => row.attrs.id[0]));
   assert.equal(snapshot[1].name, "Pharmacy");
@@ -271,7 +275,7 @@ test("picker rows match sidebar machine, folder and worktree order, including fo
   app.view.folderConfig = { folders: ["personal", "work", "empty"], fallback: "unfiled", rules: [] };
   app.view.grouped({}, false);
   assert.deepEqual(JSON.parse(JSON.stringify(app.shared.get("pbogut.spaces.folders"))),
-    { names: ["personal", "work", "empty", "unfiled"], fallback: "unfiled" });
+    { names: ["personal", "work", "empty", "unfiled", "snoozed"], fallback: "unfiled" });
 });
 
 test("invalid edited config keeps the last rules, then a corrected config changes grouping", async () => {
@@ -393,7 +397,7 @@ test("Use matching rules resets all local worktrees while retaining remote assig
   const popup = app.popup();
   await app.flush();
   assert.deepEqual(Array.from(popup.popup.items(), item => item[0]), [
-    "Use matching rules", "Rename", "New worktree", "Open worktree", "Remove worktree", "Close",
+    "Use matching rules", "Rename", "New worktree", "Open worktree", "Remove worktree", "Snooze", "Close",
   ]);
   popup.render(app.cx).attrs.on_key_down[0]({ key: "enter" }, app.cx);
   assert.deepEqual(spaces.map(s => app.view.folderFor(s)), ["work", "work", "personal"]);
@@ -417,6 +421,60 @@ test("an in-flight drop is discarded if its space closes before repository resol
   release({ code: 0, stdout: "/repo/.git\n" });
   await app.flush();
   assert.equal(app.shared.has(ASSIGNMENTS), false);
+});
+
+test("snoozing a worktree preserves its home folder, sibling, filter preferences and focus", async () => {
+  const main = { id: "main", name: "Main", folder: "/repo/main", active: true };
+  const task = { id: "task", name: "Task", folder: "/repo/task" };
+  const spaces = [main, task];
+  const shared = new Map([
+    ["pbogut.projects.spaces", { main: true, task: true }],
+    ["pbogut.folders.hidden", ["other"]],
+    [ASSIGNMENTS, { [assignmentKey(null, "/repo/.git")]: "personal" }],
+  ]);
+  const app = await sidebar(spaces, new Map(), shared);
+  for (const s of spaces) {
+    const key = JSON.stringify([null, s.folder]);
+    app.view.projects.set(key, { root: "/repo", directory: "/repo/.git", nameLoaded: true });
+    app.view.git[key] = { repo: "/repo/.git", linked: s === task };
+  }
+  const choose = (space, label) => {
+    app.view.menu(space);
+    const menu = app.popup().popup;
+    const index = menu.items().findIndex(item => item[0] === label);
+    assert.notEqual(index, -1);
+    menu.choose(index);
+  };
+  assert.deepEqual(Array.from(shared.get("pbogut.folders.hidden")), ["other", "snoozed"]);
+  choose(task, "Snooze");
+  let tree = app.view.render(app.cx);
+  assert.ok(find(tree, "space-main"));
+  assert.equal(find(tree, "space-task"), undefined);
+  const metadata = shared.get("pbogut.spaces.rows").find(row => row.id === "task");
+  assert.equal(metadata.folder, "snoozed", "The existing Agents filter uses the effective folder");
+  assert.equal(metadata.tree, null, "A worktree in a separate folder has no parent there");
+  assert.deepEqual(Array.from(shared.get("pbogut.spaces.hintTargets")), ["main"]);
+
+  app.state.overlays.push({ props: { folderFilter: ["snoozed"], folderHints: { snoozed: "f" } } });
+  find(app.popup().render(app.cx), "filter-snoozed").attrs.on_click[0]();
+  const reopened = await sidebar(spaces, app.storage, shared);
+  assert.equal(reopened.view.folderFor(task), "snoozed");
+  assert.deepEqual(Array.from(shared.get("pbogut.folders.hidden")), ["other"]);
+  choose(task, "Unsnooze now");
+  assert.equal(app.view.folderFor(task), "personal");
+  app.view.showEmptyFolders = true;
+  tree = app.view.render(app.cx);
+  find(tree, "space-task").attrs["on_mouse_down:left"]();
+  find(tree, 'folder-[null,"snoozed"]').attrs["on_mouse_up:left"](null, app.cx);
+  assert.equal(app.view.folderFor(main), "personal");
+  assert.equal(app.view.folderFor(task), "snoozed");
+  tree = app.view.render(app.cx);
+  find(tree, "space-task").attrs["on_mouse_down:left"]();
+  find(tree, 'folder-[null,"personal"]').attrs["on_mouse_up:left"](null, app.cx);
+  assert.equal(app.view.folderFor(task), "personal");
+  assert.equal(app.state.commands.some(c => c.command === "space.select"), false);
+  assert.deepEqual(shared.get(ASSIGNMENTS), { [assignmentKey(null, "/repo/.git")]: "personal" });
+  await app.flush();
 });
 
 test("dragging ordinary spaces and marked projects in the same repository uses separate assignments", async () => {

@@ -1,7 +1,8 @@
 // Absolute rules match a directory and its descendants. Relative rules match a
 // sequence of directory components anywhere, independent of a machine's home.
 export const DEFAULT_FOLDERS = { folders: ["work", "personal"], fallback: "other", rules: [] };
-export const folderNames = (config) => [...config.folders, config.fallback];
+export const SNOOZED = "snoozed";
+export const folderNames = (config) => [...config.folders, config.fallback, SNOOZED];
 export const ASSIGNMENTS = "pbogut.folders.assignments";
 export const assignmentKey = (machine, directory) =>
   directory ? JSON.stringify([machine ?? null, directory.replace(/\/+$/, "")]) : null;
@@ -19,7 +20,8 @@ export function parseFolders(text) {
   ) {
     throw new Error("Expected folders as names and a fallback folder name.");
   }
-  const names = folderNames(config);
+  const names = [...config.folders, config.fallback];
+  if (names.includes(SNOOZED)) throw new Error(`"${SNOOZED}" is reserved for snoozed spaces.`);
   if (new Set(names).size !== names.length) throw new Error("Folder names must be unique.");
   if (
     !Array.isArray(config.rules) ||
@@ -59,13 +61,10 @@ export function matchFolder(root, config) {
 
 // Keep native space indexes in the same order as the foldered sidebar. Retain
 // order inside each folder, including the worktree rows already nested together.
-export function orderFolders(rows, config, folderOf) {
+export function orderFolders(rows, config) {
   const machines = [...new Set(rows.map((row) => row.w.machine ?? null))];
   return machines.flatMap((machine) => {
     const mine = rows.filter((row) => (row.w.machine ?? null) === machine);
-    const tagged = mine.map((row) => ({ row, folder: folderOf(row.w) }));
-    return folderNames(config).flatMap((folder) =>
-      tagged.filter((item) => item.folder === folder).map((item) => item.row),
-    );
+    return folderNames(config).flatMap((folder) => mine.filter((row) => row.folder === folder));
   });
 }

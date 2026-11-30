@@ -28,6 +28,7 @@ import {
 } from "herdr";
 import {
   ASSIGNMENTS,
+  SNOOZED,
   assignmentKey,
   spaceAssignmentKey,
   DEFAULT_FOLDERS,
@@ -36,7 +37,7 @@ import {
   matchFolder,
   orderFolders,
 } from "./folders.js";
-import SpaceMenu, { FolderFilter } from "./menu.js";
+import SpaceMenu, { FolderFilter, isSnoozed, setSnoozed } from "./menu.js";
 import SpacePicker from "./picker.js";
 import { configuredName, machinePaths, projectDefinition, readDefinition } from "./definition.js";
 
@@ -68,6 +69,8 @@ const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 const projectKey = (s) => JSON.stringify([s.machine ?? null, s.folder]);
 const isProject = (s) => shared("pbogut.projects.spaces")?.[s.id] === true;
+const snoozeKey = (s) =>
+  isProject(s) && s.folder ? assignmentKey(s.machine, s.folder) : spaceAssignmentKey(s.machine, s.id);
 
 function projectName(common, folder, fallback = "") {
   const repo = common.replace(/\/+$/, "").replace(/\/\.(git|bare)$/, "");
@@ -170,6 +173,12 @@ export default class Spaces extends View {
     }
     this.showEmptyFolders = localStorage.getItem("pbogut.folders.show-empty") === "true";
     this.folderConfig = DEFAULT_FOLDERS;
+    if (!shared("pbogut.folders.snoozed-initialized")) {
+      const hidden = new Set(shared("pbogut.folders.hidden") ?? []);
+      hidden.add(SNOOZED);
+      setShared("pbogut.folders.hidden", [...hidden]);
+      setShared("pbogut.folders.snoozed-initialized", true);
+    }
     if (!checking()) {
       this.reloadFolders(cx);
       cx.timer.every(5000, (cx) => this.reloadFolders(cx));
@@ -215,8 +224,13 @@ export default class Spaces extends View {
   }
 
   folderFor(space) {
+    if (isSnoozed(snoozeKey(space))) return SNOOZED;
+    return this.homeFolder(space);
+  }
+
+  homeFolder(space) {
     const chosen = (shared(ASSIGNMENTS) ?? {})[this.folderKey(space)];
-    if (folderNames(this.folderConfig).includes(chosen)) return chosen;
+    if (chosen !== SNOOZED && folderNames(this.folderConfig).includes(chosen)) return chosen;
     return matchFolder(
       this.projects.get(projectKey(space))?.root ?? space.folder,
       this.folderConfig,
@@ -230,6 +244,15 @@ export default class Spaces extends View {
   }
 
   assignFolder(space, folder, cx) {
+    const snooze = snoozeKey(space);
+    if (folder === SNOOZED) {
+      setSnoozed(snooze, true);
+      return;
+    }
+    if (isSnoozed(snooze) && this.homeFolder(space) === folder) {
+      setSnoozed(snooze, false);
+      return;
+    }
     const project = isProject(space);
     if (!folderNames(this.folderConfig).includes(folder) || (project && !space.folder)) return;
     cx.spawn(async (cx) => {
@@ -263,6 +286,7 @@ export default class Spaces extends View {
         )
           return;
         setShared(ASSIGNMENTS, { ...(shared(ASSIGNMENTS) ?? {}), [key]: folder });
+        if (isSnoozed(snooze)) setSnoozed(snooze, false);
         this.foldersFolded.delete(JSON.stringify([space.machine ?? null, folder]));
         localStorage.setItem("pbogut.folders.folded", JSON.stringify([...this.foldersFolded]));
         cx.notify();
@@ -594,7 +618,7 @@ export default class Spaces extends View {
       kind: "popup",
       width: 240,
       height: 300,
-      props: { spaceMenu: { id: w.id, folderKey: this.folderKey(w) } },
+      props: { spaceMenu: { id: w.id, folderKey: this.folderKey(w), snoozeKey: snoozeKey(w) } },
     });
   }
 
@@ -618,20 +642,24 @@ export default class Spaces extends View {
       where(w, ps) in this.git ||
       Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
-    const list = sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null }));
-    const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.g.repo));
-    const nested = (r) => r.g?.linked && mains.has(r.g.repo);
+    const list = sp.map((w, i) => {
+      const g = this.git[where(w, ps)] ?? null;
+      const folder = this.folderFor(w);
+      return { w, i, g, folder, group: g && JSON.stringify([g.repo, folder]) };
+    });
+    const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.group));
+    const nested = (r) => r.g?.linked && mains.has(r.group);
     let out = [];
     const placed = new Set(); // repos whose worktrees are listed (under the first of its spaces)
     for (const r of list) {
       if (nested(r)) continue;
       out.push({ ...r, tree: null });
-      if (!r.g || r.g.linked || placed.has(r.g.repo)) continue;
-      placed.add(r.g.repo);
-      const kids = list.filter((k) => nested(k) && k.g.repo === r.g.repo);
+      if (!r.g || r.g.linked || placed.has(r.group)) continue;
+      placed.add(r.group);
+      const kids = list.filter((k) => nested(k) && k.group === r.group);
       kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
     }
-    out = orderFolders(out, this.folderConfig, (space) => this.folderFor(space));
+    out = orderFolders(out, this.folderConfig);
     // Simulate the batch so later indexes include earlier moves. An attempted
     // write can lose a sync conflict: allow the echo to settle before retrying.
     const order = sp.map((w) => w.id);
@@ -657,15 +685,15 @@ export default class Spaces extends View {
   // Reveal a switched-to space even when its machine or folder was folded.
   // Folding the current group by hand remains possible until selection changes.
   revealFolder(rows) {
-    const active = rows.find((row) => row.w.active)?.w;
-    const folder = active && JSON.stringify([active.machine ?? null, this.folderFor(active)]);
-    const key = active && JSON.stringify([active.id, folder]);
+    const active = rows.find((row) => row.w.active);
+    const folder = active && JSON.stringify([active.w.machine ?? null, active.folder]);
+    const key = active && JSON.stringify([active.w.id, folder]);
     if (key === this.folderSelection) return;
     this.folderSelection = key;
     if (!active) return;
     if (this.foldersFolded.delete(folder))
       localStorage.setItem("pbogut.folders.folded", JSON.stringify([...this.foldersFolded]));
-    if (this.folded.delete(active.machine ?? null))
+    if (this.folded.delete(active.w.machine ?? null))
       localStorage.setItem("machines.folded", JSON.stringify([...this.folded]));
   }
 
@@ -675,7 +703,7 @@ export default class Spaces extends View {
     const hidden = shared("pbogut.folders.hidden") ?? [];
     for (const folder of folderNames(this.folderConfig)) {
       if (hidden.includes(folder)) continue;
-      const mine = rows.filter((row) => this.folderFor(row.w) === folder);
+      const mine = rows.filter((row) => row.folder === folder);
       if (!mine.length && !this.showEmptyFolders) continue;
       const id = JSON.stringify([machine, folder]);
       const folded = this.foldersFolded.has(id);
@@ -1063,10 +1091,10 @@ export default class Spaces extends View {
     const snapshot = [null, ...remote].flatMap((machine) =>
       rows
         .filter((r) => (r.w.machine ?? null) === machine)
-        .map(({ w, g, tree }) => ({
+        .map(({ w, g, tree, folder }) => ({
           id: w.id,
           name: this.name(w),
-          folder: this.folderFor(w),
+          folder,
           tree,
           icon: this.icon(w, tree, t),
           branch: g?.branch ?? "",
@@ -1239,6 +1267,7 @@ export default class Spaces extends View {
         .when(this.isSelected(w), (el) => el.bg(t.selected))
         .when(!this.isSelected(w), (el) => el.hover((s) => s.bg(t.hover)))
         .on_click(() => run("space.select", { id: w.id }))
+        .on_mouse_down("right", () => this.menu(w))
         .child(
           div()
             .text_color(w.active ? t.foreground : t.muted)
