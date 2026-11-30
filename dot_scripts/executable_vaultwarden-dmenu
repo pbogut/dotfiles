@@ -16,22 +16,11 @@ usage() {
   echo "      --create [uri] [name]     type in totp code"
   echo "      --refresh-cache           type in totp code"
   echo "      --json                    output details as a json"
-  echo "      --unlock                  unlock with pin"
 }
 
 dir="$HOME/.config/vaultwarden"
 query=""
 
-__unlock() {
-  if ! rbw unlock; then
-    if [[ $TERM == "dumb" || $TERM == "linux" ]]; then
-      terminal-float -t 'Unlock:' rbw unlock
-    else
-      rbw unlock
-    fi
-    exit 1
-  fi
-}
 __dmenu() {
   if [[ -n "$WAYLAND_DISPLAY" ]]; then
     # wofi --cache-file /dev/null --dmenu --insensitive --prompt "$1" --search "$query"
@@ -181,6 +170,15 @@ __login() {
   fi
 }
 
+if ! rbw unlock; then
+  if [[ $TERM == "dumb" || $TERM == "linux" ]]; then
+    terminal-float -t 'Unlock:' rbw unlock
+  fi
+  if ! rbw unlock; then
+    exit 1
+  fi
+fi
+
 if test $# -eq 0; then
   action="$(echo -e "login\tLogin (user and password)\nuser\tUser\npass\tPassword\ntotp\tTOTP Code" | __dmenu)"
   echo ">>$action<<"
@@ -192,12 +190,7 @@ fi
 
 while test $# -gt 0; do
   case "$1" in
-    --unlock)
-      __unlock
-      exit 0
-      ;;
     --json)
-      __unlock
       query="$2"
       id=$(__select_id "Login")
       if [[ $id == "" ]]; then
@@ -207,7 +200,6 @@ while test $# -gt 0; do
       exit 0
       ;;
     --login)
-      __unlock
       query="$2"
       id=$(__select_id "Login")
       if [[ $id == "" ]]; then
@@ -217,7 +209,6 @@ while test $# -gt 0; do
       exit 0
       ;;
     --user)
-      __unlock
       query="$2"
       id=$(__select_id "User")
       if [[ $id == "" ]]; then
@@ -228,7 +219,6 @@ while test $# -gt 0; do
       exit 0
       ;;
     --pass)
-      __unlock
       query="$2"
       id=$(__select_id "Pass")
       if [[ $id == "" ]]; then
@@ -239,7 +229,6 @@ while test $# -gt 0; do
       exit 0
       ;;
     --totp)
-      __unlock
       query="$2"
       id=$(__select_id_has_totp "TOTP")
       if [[ $id == "" ]]; then
@@ -254,7 +243,6 @@ while test $# -gt 0; do
       exit 0
       ;;
     --refresh-cache)
-      __unlock
       __refresh_cache
       exit 0
       ;;
