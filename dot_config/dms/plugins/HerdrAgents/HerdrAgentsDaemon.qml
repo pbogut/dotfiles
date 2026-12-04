@@ -32,7 +32,8 @@ PluginComponent {
     property string quotaRefreshSource: "cache"
     readonly property string quotaCacheHome: Quickshell.env("XDG_CACHE_HOME") || Quickshell.env("HOME") + "/.cache"
     readonly property string quotaPath: quotaCacheHome + "/opencode/quota-export.json"
-    readonly property string quotaCliPath: quotaCacheHome + "/opencode/packages/@slkiser/opencode-quota@latest/node_modules/@slkiser/opencode-quota/dist/bin/opencode-quota.js"
+    readonly property string quotaCliUrl: Qt.resolvedUrl("./quota-cli.py").toString()
+    readonly property string quotaCliPath: decodeURIComponent(quotaCliUrl.replace(/^file:\/\//, ""))
 
     function publishStatus(status) {
         agentStatus = status;
@@ -87,7 +88,7 @@ PluginComponent {
         let commandFinished = false;
         Proc.runCommand(
             null,
-            ["env", "--chdir", Quickshell.env("HOME"), "node", quotaCliPath, "show", "--json"],
+            ["env", "--chdir", Quickshell.env("HOME"), "python3", quotaCliPath, "show", "--json"],
             (stdout, exitCode) => {
                 // Proc can report both the timeout and the subsequent process exit.
                 if (commandFinished || !root || root.shuttingDown)

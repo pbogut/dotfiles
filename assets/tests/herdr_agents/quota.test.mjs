@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 
-const plugin = new URL("../../../dot_config/DankMaterialShell/plugins/HerdrAgents/", import.meta.url);
+const plugin = new URL("../../../dot_config/dms/plugins/HerdrAgents/", import.meta.url);
 const source = await readFile(new URL("Quota.js", plugin), "utf8");
 const daemonSource = await readFile(new URL("HerdrAgentsDaemon.qml", plugin), "utf8");
 const { mergeProviders, render } = runInNewContext(`${source}\n({ mergeProviders, render })`);
@@ -35,6 +35,7 @@ function quotaDaemon(providers = {}, env = { HOME: "/mock/home with spaces" }) {
             setGlobalVar: (...args) => calls.published.push(plain(args)),
         },
         Quickshell: { env: (name) => env[name] || "" },
+        Qt: { resolvedUrl: (name) => new URL(name, "file:///mock/plugin%20directory/") },
         Proc: { runCommand: (...args) => calls.commands.push(args) },
         quotaFile: { reload: () => calls.reloads++, text: () => { calls.reads++; return fileText; } },
         quotaPollTimer: { restart: () => calls.restarts++ },
@@ -46,7 +47,7 @@ function quotaDaemon(providers = {}, env = { HOME: "/mock/home with spaces" }) {
         assert.ok(match, `daemon method ${name}`);
         return match[0];
     }).join("\n");
-    const paths = ["quotaCacheHome", "quotaCliPath"].map((name) => {
+    const paths = ["quotaCacheHome", "quotaCliUrl", "quotaCliPath"].map((name) => {
         const match = daemonSource.match(new RegExp(`readonly property string ${name}: ([^\\n]+)`));
         assert.ok(match, `daemon path ${name}`);
         return `var ${name} = ${match[1]};`;
@@ -181,8 +182,8 @@ test("daemon runs the exact CLI command with a 30-second timeout and a fifteen-m
         const [target, args, callback, ...options] = calls.commands[0];
         assert.equal(target, null);
         assert.deepEqual(plain(args), [
-            "env", "--chdir", env.HOME, "node",
-            `${cacheHome || env.HOME + "/.cache"}/opencode/packages/@slkiser/opencode-quota@latest/node_modules/@slkiser/opencode-quota/dist/bin/opencode-quota.js`,
+            "env", "--chdir", env.HOME, "python3",
+            "/mock/plugin directory/quota-cli.py",
             "show", "--json",
         ]);
         assert.equal(typeof callback, "function");
