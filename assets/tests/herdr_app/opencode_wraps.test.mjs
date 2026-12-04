@@ -60,3 +60,40 @@ test("avoid joins across chat blocks, sidebar entries or independent links", () 
     screen(29, ["  1. Open (https://a.test/p/", "     1. Nested step"]),
   ]) assert.deepEqual(scan(text), visibleLinks(text, 150, 0, 40));
 });
+
+test("patient table URLs open in full from their first hint, with or without the prompt", () => {
+  const ids = [161, 158, 156, 163, 170];
+  const row = (label, url, result) => `  │ ${label.padEnd(22)} │ ${url.padEnd(35)} │ ${result.padEnd(36)} │`;
+  const divider = `  ├${"─".repeat(24)}┼${"─".repeat(37)}┼${"─".repeat(38)}┤`;
+  const table = ids.flatMap((id) => [
+    row("Scenario", `Patient ${id} (https://return-script.`, "Expected result"),
+    row("", "pms.assuredpharmacy.test/pms/pmr/", ""),
+    row("", `${id})`, ""),
+    divider,
+  ]);
+  const expected = ids.map((id, i) => ({
+    row: i * 4, col: table[i * 4].indexOf("https://"),
+    url: `https://return-script.pms.assuredpharmacy.test/pms/pmr/${id}`,
+  }));
+  for (const footer of [[], ["  ╹" + "▀".repeat(105)]]) {
+    const text = ["earlier output", ...table.map((line) => line.padEnd(110) + "sidebar"), ...footer].join("\n");
+    for (const files of [false, true]) {
+      const targets = openCodeLinks(text, 150, 1, 40, files);
+      assert.deepEqual(targets.filter((t) => t.url), expected);
+      assert.ok(!targets.some((t) => t.path && t.row % 4 !== 0 && /pms|161|158|156|163|170/.test(t.path)));
+    }
+  }
+});
+
+test("table URL continuations cannot cross a divider, column, blank row or independent URL", () => {
+  const row = (left, right = "") => `  │ ${left.padEnd(26)} │ ${right.padEnd(26)} │`;
+  for (const table of [
+    [row("(https://example.test/"), "  ├────────────────────────────┼────────────────────────────┤", row("next)")],
+    [row("(https://example.test/"), row("", "next)")],
+    [row("(https://example.test/"), row(""), row("next)")],
+    [row("(https://example.test/"), row("https://other.test)")],
+  ]) {
+    const text = table.join("\n");
+    assert.deepEqual(scan(text), visibleLinks(text, 150, 0, 40));
+  }
+});

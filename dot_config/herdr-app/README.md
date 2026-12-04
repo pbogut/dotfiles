@@ -48,7 +48,7 @@ the sidebar. For `http` followed by `://host`, the hint on `http` opens the whol
 URL. A URL in parentheses that closes on a later row also opens in full from
 the first hint, including in an indented list item. If the wrap is ambiguous,
 the first hint opens the short URL and the second opens the joined URL.
-In Markdown tables, file hints follow wraps inside
+In Markdown tables, URL and file hints follow wraps inside
 the same cell even when the prompt border is offscreen.
 
 **Lazygit panel wraps.** `mods/pbogut-links/lazygit-wraps.js` finds panels by

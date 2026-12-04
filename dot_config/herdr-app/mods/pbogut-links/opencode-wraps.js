@@ -23,7 +23,7 @@ function chatColumn(line, edge) {
 
 // A table can be partly offscreen. Two matching vertical borders on
 // consecutive rows suffice; a horizontal divider starts a new table cell.
-function tableFiles(lines) {
+function tableCells(lines) {
   const latest = new Map(), cells = [];
   for (const [row, line] of lines.entries()) {
     if (!/^ *(?:┃ *)?│/u.test(line)) continue;
@@ -41,31 +41,16 @@ function tableFiles(lines) {
       col += span + 1;
     }
   }
-  return cells.filter((c) => c.lines.length > 1)
-    .flatMap((c) => wrappedFiles(c.lines, c.span, new Set(), c));
+  return cells.filter((c) => c.lines.length > 1);
 }
 
-export function openCodeLinks(text, cols, top, rows, files = false) {
-  let links = visibleLinks(text, cols, top, rows, files);
-  const lines = text.split("\n");
-  // The prompt's lower border measures the chat, with or without a sidebar.
-  // If this isn't a screen of painted rows, we can't use its newline indices
-  // as screen positions. Keep the standard hints in that case.
-  const screen = lines.slice(top, top + rows);
-  const ruler = screen.findLastIndex((s) => /^ *╹▀{8,}(?:\s|$)/u.test(s));
-  const end = ruler < 0 ? screen.length : ruler + 1;
-  if (lines.slice(0, top + end).some((s) => width(s) > cols)) return links;
-  if (ruler < 0) return files ? links.concat(tableFiles(screen)) : links;
-  const edge = screen[ruler].match(/^ *╹▀+/u)[0].length;
-  const chat = screen.slice(0, ruler).map((s) => chatColumn(s, edge));
-  const urlParts = new Set();
-
+function wrappedUrls(chat, edge, links, urlParts, lists = true) {
   for (let row = 0; row + 1 < chat.length; row++) {
     const start = startAtEnd.exec(chat[row]);
     if (!start) continue;
     // OpenCode aligns wrapped list items under the text after the marker.
     const indent = chat[row].match(chatIndent)[0];
-    const marker = listMarker.exec(chat[row].slice(indent.length));
+    const marker = lists ? listMarker.exec(chat[row].slice(indent.length)) : null;
     const margin = indent + " ".repeat(marker?.[0].length ?? 0);
     let raw = start[0], at = row;
     const short = hasHost.test(raw);
@@ -73,7 +58,7 @@ export function openCodeLinks(text, cols, top, rows, files = false) {
       const next = chat[at + 1];
       if (next.match(chatIndent)[0] !== margin) break;
       const tail = next.slice(margin.length);
-      if (listMarker.test(tail)) break;
+      if (lists && listMarker.test(tail)) break;
       const token = firstToken.exec(tail)?.[0];
       if (!token || /^https?:/i.test(tail)) break;
       // An incomplete scheme is strong evidence. For an ambiguous wrap,
@@ -103,10 +88,42 @@ export function openCodeLinks(text, cols, top, rows, files = false) {
       url,
     });
   }
-  if (files) {
-    links = links.filter((l) => !l.path || !urlParts.has(`${l.row}:${l.col}`));
-    links.push(...wrappedFiles(chat, edge, urlParts, { chat: true }));
-    links.push(...tableFiles(chat));
+}
+
+export function openCodeLinks(text, cols, top, rows, files = false) {
+  let links = visibleLinks(text, cols, top, rows, files);
+  const lines = text.split("\n");
+  // The prompt's lower border measures the chat, with or without a sidebar.
+  // If this isn't a screen of painted rows, we can't use its newline indices
+  // as screen positions. Keep the standard hints in that case.
+  const screen = lines.slice(top, top + rows);
+  const ruler = screen.findLastIndex((s) => /^ *╹▀{8,}(?:\s|$)/u.test(s));
+  const end = ruler < 0 ? screen.length : ruler + 1;
+  if (lines.slice(0, top + end).some((s) => width(s) > cols)) return links;
+  const edge = ruler < 0 ? cols : screen[ruler].match(/^ *╹▀+/u)[0].length;
+  const chat = ruler < 0 ? screen : screen.slice(0, ruler).map((s) => chatColumn(s, edge));
+  const urlParts = new Set();
+  if (ruler >= 0) {
+    wrappedUrls(chat, edge, links, urlParts);
+    if (files) links.push(...wrappedFiles(chat, edge, urlParts, { chat: true }));
   }
+  for (const cell of tableCells(chat)) {
+    const urls = visibleLinks(cell.lines.join("\n"), cell.span, 0, cell.lines.length);
+    const parts = new Set();
+    // A numeric URL tail such as "161)" is not a list item inside a cell.
+    wrappedUrls(cell.lines, cell.span, urls, parts, false);
+    for (const url of urls) {
+      const target = { ...url, row: cell.row + url.row, col: cell.col + url.col };
+      const first = links.find((l) => l.url && l.row === target.row && l.col === target.col);
+      if (first) first.url = target.url;
+      else links.push(target);
+    }
+    for (const part of parts) {
+      const [row, col] = part.split(":").map(Number);
+      urlParts.add(`${cell.row + row}:${cell.col + col}`);
+    }
+    if (files) links.push(...wrappedFiles(cell.lines, cell.span, parts, cell));
+  }
+  if (files) links = links.filter((l) => !l.path || !urlParts.has(`${l.row}:${l.col}`));
   return links.sort((a, b) => a.row - b.row || a.col - b.col);
 }
