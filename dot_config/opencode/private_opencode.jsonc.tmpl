@@ -23,7 +23,6 @@
   },
   "providers": {
     "openai": {},
-    "opencode-go": {},
     "ollama": {
       "settings": {{ (include "dot_config/opencode/providers.json" | fromJson).ollama.options | toJson }},
       "models": {{ (include "dot_config/opencode/providers.json" | fromJson).ollama.models | toJson }}

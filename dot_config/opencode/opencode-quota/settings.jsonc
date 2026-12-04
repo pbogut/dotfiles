@@ -1,4 +1,7 @@
 {
+  "providers": {
+    "off": ["opencode-go"]
+  },
   "toast": {
     "show": false
   },
