@@ -230,7 +230,12 @@ def main():
             )
             wait_for(lambda: not bar_open(), "Down split closes the bar")
             before = app("status")
-            key("ctrl+g", "g", "h", "p", "n", "y", "ctrl+y", "ctrl+k", "shift+s", "ctrl+shift+d", "1")
+            key("alt+t", "ctrl+g", "shift+s")
+            wait_for(lambda: app("status")["overlays"] == ["pbogut-spaces"], "Capital S opens snooze with the sidebar hidden")
+            key("k", "Escape")
+            wait_for(lambda: not app("status")["overlays"], "Custom snooze cancels")
+            key("alt+t")
+            key("ctrl+g", "g", "h", "p", "n", "y", "ctrl+y", "ctrl+k", "ctrl+shift+d", "1")
             after = app("status")
             assert after["overlays"] == ["pbogut-keys"], after
             for field in ("space", "tab", "focused_pane"):

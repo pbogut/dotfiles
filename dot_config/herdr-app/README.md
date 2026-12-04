@@ -77,6 +77,7 @@ The `pbogut-keys/hints.js` source links to it so chezmoi installs the same file 
 | q | Close current tab |
 | f | Open the shared folder filter |
 | v / s | Split right / down |
+| S (Shift+S) | Snooze the current space |
 | x | Close project with teardown, or normally close an ordinary space |
 | Ctrl+G | Send Ctrl+G to the focused terminal |
 | Escape | Cancel |
@@ -612,9 +613,10 @@ The header highlights when it can accept the drop. Use the empty-folder toggle
 to reveal a destination with no spaces. Drops stay within the source machine;
 dragging between space rows reorders only within their existing folder.
 
-Right-click a space and choose **Snooze…**, or drag it onto `snoozed`. Press
-Enter to snooze indefinitely, or pick an hour from now, tomorrow at 09:00, or
-**Pick a date and time…**. In the calendar, click a day, adjust the local hour
+Press Ctrl+G, then Shift+S, to snooze the current space. Right-clicking a space
+and choosing **Snooze…**, or dragging it onto `snoozed`, opens the same picker.
+Press `f` to snooze indefinitely, `j` for one hour, `d` for tomorrow at 09:00,
+or `k` to pick a date and time. In the calendar, click a day, adjust the local hour
 and minute with `−` and `+`, then click **Snooze**. With the keyboard, use the
 arrows to choose the day and Page Up/Down to change months. Tab or Shift+Tab
 cycles through date, hour, and minute. Up/Down adjusts the time, Enter saves,

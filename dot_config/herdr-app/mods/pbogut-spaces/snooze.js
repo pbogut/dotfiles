@@ -1,7 +1,10 @@
 import { div, svg } from "gpui-kit";
-import { v_flex } from "gpui-base";
-import { closeOverlay, openOverlay, setShared, shared, spaces, theme } from "herdr";
+import { h_flex, v_flex } from "gpui-base";
+import { closeOverlay, setShared, shared, spaces, theme } from "herdr";
 import SnoozeCalendar from "./snooze-calendar.js";
+import { assignHints } from "./hints.js";
+import { openSnoozePicker } from "./open-snooze.js";
+export { openSnoozePicker };
 
 // null is an indefinite snooze, a timestamp is a scheduled wake, and a
 // returned space keeps its bell until the user visits it.
@@ -53,19 +56,10 @@ export function localTime(timestamp) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-export function openSnoozePicker(id, key, custom = false) {
-  openOverlay({
-    mod: "pbogut-spaces",
-    kind: "dialog",
-    width: 400,
-    height: custom ? 406 : 240,
-    props: { snooze: { id, key }, custom },
-  });
-}
-
 export class SnoozePicker {
-  constructor(props, cx) {
-    this.target = props.snooze;
+  constructor(props, cx, snoozeKey) {
+    this.spaceId = props.snooze.id;
+    this.snoozeKey = snoozeKey;
     this.overlay = props.overlay;
     this.at = 0;
     this.handle = cx.focus_handle();
@@ -87,6 +81,7 @@ export class SnoozePicker {
       `Tomorrow morning · ${localTime(this.morning)}`,
       "Pick a date and time…",
     ];
+    this.hints = assignHints(this.options);
   }
 
   save(until, cx) {
@@ -95,14 +90,15 @@ export class SnoozePicker {
       cx.notify();
       return;
     }
-    if (spaces().some((s) => s.id === this.target.id)) setSnooze(this.target.key, until);
+    const space = spaces().find((s) => s.id === this.spaceId);
+    if (space) setSnooze(this.snoozeKey(space), until);
     closeOverlay(this.overlay);
   }
 
   choose(index, cx) {
     if (index === 3) {
       closeOverlay(this.overlay);
-      openSnoozePicker(this.target.id, this.target.key, true);
+      openSnoozePicker(this.spaceId, true);
       return;
     }
     this.save([null, Date.now() + 60 * 60 * 1000, this.morning][index], cx);
@@ -135,7 +131,11 @@ export class SnoozePicker {
           this.at = (this.at + 1) % this.options.length;
         else if (event.key === "up" || event.keystroke === "ctrl-k")
           this.at = (this.at + this.options.length - 1) % this.options.length;
-        else return;
+        else {
+          const index = this.options.findIndex((label) => this.hints[label] === event.keystroke);
+          if (index < 0 || event.is_held) return;
+          this.choose(index, cx);
+        }
         cx.stop_propagation();
         cx.notify();
       })
@@ -165,8 +165,10 @@ export class SnoozePicker {
     }
     return panel.children(
       this.options.map((label, index) =>
-        div()
+        h_flex()
           .id(`snooze-choice-${index}`)
+          .items_center()
+          .gap(8)
           .px(8)
           .py(6)
           .rounded(6)
@@ -174,6 +176,10 @@ export class SnoozePicker {
           .when(index === this.at, (el) => el.bg(t.selected))
           .hover((el) => el.bg(t.hover))
           .on_click((_event, cx) => this.choose(index, cx))
+          .child(
+            div().px(4).rounded(3).border_1().border_color(t.border).text_color(t.accent)
+              .child(this.hints[label].toUpperCase()),
+          )
           .child(label),
       ),
     );

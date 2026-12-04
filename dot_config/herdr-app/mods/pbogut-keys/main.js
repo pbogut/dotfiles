@@ -24,6 +24,7 @@ import {
 } from "herdr";
 import { pickers, prefixBindings } from "./bindings.js";
 import { assignHints } from "./hints.js";
+import { openSnoozePicker } from "./open-snooze.js";
 
 const STATE = "pbogut.sidebar.hints";
 
@@ -50,6 +51,11 @@ export default class Shortcuts extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
+        if (command === "snooze-current") {
+          const space = spaces().find((s) => s.active);
+          if (space) openSnoozePicker(space.id);
+          continue;
+        }
         if (command === "folder-filter" || command === "folder-filter-at-pointer") {
           const names = shared("pbogut.spaces.folders")?.names ?? ["work", "personal", "other"];
           const width = 200;
@@ -370,6 +376,7 @@ export default class Shortcuts extends View {
             .overflow_hidden()
             .child(hint("Ctrl+G", "send Ctrl+G"))
             .child(hint("f", "filter folders"))
+            .child(hint("S", "snooze"))
             .child(hint("v", "split right"))
             .child(hint("s", "split down"))
             .child(hint("c", "new tab"))

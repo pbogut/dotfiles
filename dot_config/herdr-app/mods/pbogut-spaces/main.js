@@ -128,7 +128,7 @@ export default class Spaces extends View {
       return;
     }
     if (props()?.snooze) {
-      this.popup = new SnoozePicker(props(), cx);
+      this.popup = new SnoozePicker(props(), cx, snoozeKey);
       return;
     }
     if (props()?.overlay) {
@@ -254,7 +254,7 @@ export default class Spaces extends View {
   assignFolder(space, folder, cx) {
     const snooze = snoozeKey(space);
     if (folder === SNOOZED) {
-      openSnoozePicker(space.id, snooze);
+      openSnoozePicker(space.id);
       return;
     }
     if (isSnoozed(snoozes()[snooze]) && this.homeFolder(space) === folder) {

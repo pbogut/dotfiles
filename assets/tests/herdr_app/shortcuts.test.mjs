@@ -87,6 +87,7 @@ async function fixture(name = "pbogut-keys", checking = false, overlay = true, e
     "gpui-kit": mock({ View: class {}, div: () => element }),
     "gpui-base": mock({ v_flex: () => element, h_flex: () => element }),
     "./bindings.js": new vm.SourceTextModule(await readFile(new URL("bindings.js", root), "utf8"), { context }),
+    "./open-snooze.js": new vm.SourceTextModule(await readFile(new URL("open-snooze.js", root), "utf8"), { context }),
     "./hints.js": new vm.SourceTextModule(await readFile(new URL("hints.js", root), "utf8"), { context }),
     "./words.js": new vm.SourceTextModule(await readFile(new URL("../pbogut-copy/words.js", root), "utf8"), { context }),
   };
@@ -126,6 +127,7 @@ test("prefix closes the native overlay before running each action", async () => 
     ["c", "tab.new", undefined], ["v", "pane.split", "right"], ["s", "pane.split", "down"],
     ["q", "tab.close", undefined], ["x", "pbogut-tabs.close-project", undefined],
     ["f", "pbogut-keys.folder-filter", undefined],
+    ["shift-s", "pbogut-keys.snooze-current", undefined],
   ]) {
     const app = await fixture();
     app.key(key);
@@ -138,7 +140,7 @@ test("prefix closes the native overlay before running each action", async () => 
 test("removed prefix shortcuts do nothing, including navigation, copy, and numbers", async () => {
   const app = await fixture();
   for (const key of [
-    "shift-s", "y", "ctrl-y", "ctrl-k", "w", "ctrl-w", "b", "t", "ctrl-t",
+    "y", "ctrl-y", "ctrl-k", "w", "ctrl-w", "b", "t", "ctrl-t",
     "p", "n", "]", "[", "ctrl-shift-d", "h", "j", "k", "l", "shift-x",
     "z", "shift-n", "shift-w", "shift-t", "?", "shift-/", "g", "ctrl-j",
     "tab", "shift-tab", "up", "down", "left", "right", "ctrl-c",

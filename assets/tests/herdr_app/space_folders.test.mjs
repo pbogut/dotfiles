@@ -143,6 +143,8 @@ async function sidebar(spaces, storage = new Map(), shared = new Map()) {
     }),
   };
   const source = new URL("../../../dot_config/herdr-app/mods/pbogut-spaces/main.js", import.meta.url);
+  mods["./open-snooze.js"] = new vm.SourceTextModule(await readFile(new URL("open-snooze.js", source), "utf8"), { context });
+  mods["./hints.js"] = new vm.SourceTextModule(await readFile(new URL("hints.js", source), "utf8"), { context });
   mods["./snooze-calendar.js"] = new vm.SourceTextModule(await readFile(new URL("snooze-calendar.js", source), "utf8"), { context });
   mods["./snooze.js"] = new vm.SourceTextModule(await readFile(new URL("snooze.js", source), "utf8"), { context });
   mods["./definition.js"] = new vm.SourceTextModule(await readFile(new URL("definition.js", source), "utf8"), { context });
@@ -511,16 +513,18 @@ test("timed and manual returns keep their bell until the actual space is focused
   const key = spaceAssignmentKey(null, task.id);
   const start = new Date(2026, 11, 31, 23, 45).getTime();
   app.state.now = start;
-  const choose = index => {
+  const choose = hint => {
     app.view.assignFolder(task, "snoozed", app.cx);
     const dialog = app.popup().popup;
-    dialog.choose(index, app.cx);
-    return index === 3 ? app.popup().popup : dialog;
+    dialog.render().attrs.on_key_down[0]({ key: hint, keystroke: hint }, app.cx);
+    return hint === "k" ? app.popup().popup : dialog;
   };
   const saved = () => app.shared.get("pbogut.spaces.snoozes")?.[key];
-  choose(2);
+  choose("f");
+  assert.equal(saved(), null);
+  choose("d");
   assert.equal(saved(), new Date(2027, 0, 1, 9).getTime(), "Tomorrow uses local calendar time");
-  const custom = choose(3);
+  const custom = choose("k");
   const click = id => find(custom.render(), id).attrs.on_click[0](null, app.cx);
   const press = key => custom.render().attrs.on_key_down[0]({ key }, app.cx);
   press("left");
@@ -534,7 +538,7 @@ test("timed and manual returns keep their bell until the actual space is focused
   click("minute-less");
   click("snooze-save");
   assert.equal(saved(), new Date(2027, 1, 28, 10, 59).getTime());
-  choose(1);
+  choose("j");
   const deadline = start + 3600000;
   assert.equal(saved(), deadline);
   app.view.render(app.cx);

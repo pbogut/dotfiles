@@ -179,7 +179,7 @@ export default class SpaceMenu {
     } else if (item[1] === "snooze" || item[1] === "unsnooze") {
       const { id, snoozeKey } = this.target;
       if (!spaces().some((s) => s.id === id)) return;
-      if (item[1] === "snooze") openSnoozePicker(id, snoozeKey);
+      if (item[1] === "snooze") openSnoozePicker(id);
       else setSnooze(snoozeKey, RETURNED);
     } else if (item[1] === "worktree") {
       openOverlay({
