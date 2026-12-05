@@ -207,7 +207,12 @@ b.lsp_formatting = function(bufnr)
     -- Apply Intelephense's edits before EFM reads the buffer for phpcbf.
     for _, name in ipairs({ 'intelephense', 'efm' }) do
       if #vim.lsp.get_clients({ bufnr = bufnr, name = name, method = 'textDocument/formatting' }) > 0 then
-        vim.lsp.buf.format({ bufnr = bufnr, name = name, async = false })
+        vim.lsp.buf.format({
+          bufnr = bufnr,
+          name = name,
+          async = false,
+          timeout_ms = name == 'efm' and 5000 or nil,
+        })
       end
     end
     return
