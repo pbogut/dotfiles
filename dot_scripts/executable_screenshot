@@ -14,7 +14,7 @@ PROCESSING="${2:-slurp}"
 
 get_rectangles() {
   if [[ $XDG_CURRENT_DESKTOP == "niri" ]]; then
-    niri msg -j outputs | jq '.[].logical' -c | jq -r '"\(.x),\(.y) \(.width)x\(.height)"'
+    niri msg -j outputs | jq -r '.[].logical | select(. != null) | "\(.x),\(.y) \(.width)x\(.height)"'
   elif [[ $XDG_CURRENT_DESKTOP == "Hyprland" ]]; then
     local active_workspace
     active_workspace=$(hyprctl --instance 0 monitors -j | jq -r '.[] | select(.focused == true) | .activeWorkspace.name')
