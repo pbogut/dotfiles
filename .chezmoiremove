@@ -1,6 +1,7 @@
 .config/DankMaterialShell
 .config/herdr/plugins/managed-tabs
 .config/herdr/plugins/repo-metadata
+.config/herdr-app/mods/pbogut-keys/send-ctrl-g.mjs
 .config/herdr-app/mods/pbogut-space-picker/main.js
 .config/herdr-app/mods/pbogut-space-picker/mod.json
 .config/hypr/hyprland.conf

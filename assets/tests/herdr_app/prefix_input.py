@@ -70,7 +70,8 @@ def main():
                 ("legacy", "", b"\x07"),
                 ("kitty", "\x1b[>1u", b"\x1b[103;5u"),
                 ("kitty-all", "\x1b[>31u", b"\x1b[103;5u"),
-                ("modify", "\x1b[>4;2m", b"\x1b[27;5;103~"),
+                # The native App sends physical Ctrl+G as C0 even in modifyOtherKeys mode 2.
+                ("modify", "\x1b[>4;2m", b"\x07"),
                 ("win32", "\x1b[?9001h", b"\x07"),
             ]
             for machine, name, mode, expected in [(m, *case) for m in ("", "fixture") for case in modes]:

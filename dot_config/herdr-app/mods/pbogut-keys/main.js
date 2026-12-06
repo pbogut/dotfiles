@@ -2,10 +2,8 @@ import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import {
   agents,
-  appHome,
   checking,
   closeOverlay,
-  exec,
   focused,
   layout,
   nextCommand,
@@ -112,28 +110,7 @@ export default class Shortcuts extends View {
               continue;
             }
             const terminal = command === "toggle" && focused()?.terminal;
-            if (terminal)
-              cx.spawn(async () => {
-                try {
-                  const result = await exec(
-                    "node",
-                    [
-                      `${appHome()}/mods/pbogut-keys/send-ctrl-g.mjs`,
-                      terminal,
-                      settings().core || "hc",
-                    ],
-                    { timeout: 3000 },
-                  );
-                  if (result.code !== 0)
-                    throw new Error(result.stderr.trim() || "The terminal rejected the key.");
-                } catch (error) {
-                  notify({
-                    title: "Could not send Ctrl+G",
-                    body: String(error.message ?? error),
-                    level: "error",
-                  });
-                }
-              });
+            if (terminal) run("terminal.send_key", { keys: "ctrl-g" });
             continue;
           }
         }

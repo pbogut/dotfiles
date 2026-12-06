@@ -50,7 +50,7 @@ async function fixture(name = "pbogut-keys", checking = false, overlay = true, e
     props: () => overlay ? { overlay: "test-overlay" } : null,
     settings: () => config,
     run: (name, args) => {
-      calls.push([name, args]);
+      calls.push([name, args === undefined ? args : structuredClone(args)]);
       if (name === "pbogut-copy.selection-ready") sendCommand("selection-ready");
       if (name === "terminal.select") {
         const at = args.at === "cursor" ? { row: 10, col: 5 } : args.at;
@@ -169,17 +169,16 @@ test("the prefix overlay closes before a second Ctrl+G sends the key to the focu
     const overlay = app.view.overlay;
     await app.command("toggle");
     assert.deepEqual(app.calls.slice(-2), [
-      ["close"], ["exec", "node", "/app/mods/pbogut-keys/send-ctrl-g.mjs", "test/t1", "hc"],
+      ["close"], ["terminal.send_key", { keys: "ctrl-g" }],
     ]);
     await app.command(`closed-${overlay}`);
     assert.equal(app.view.overlay, null);
   }
-  assert.ok(app.calls.every(([name]) => ["open", "close", "exec"].includes(name)));
+  assert.ok(app.calls.every(([name]) => ["open", "close", "terminal.send_key"].includes(name)));
 });
 
-test("pending Ctrl+G delivery never blocks repeated prefixes or copy mode", async () => {
-  const pending = [];
-  const app = await fixture("pbogut-keys", false, false, () => new Promise(resolve => pending.push(resolve)));
+test("native Ctrl+G delivery never blocks repeated prefixes or copy mode", async () => {
+  const app = await fixture("pbogut-keys", false, false);
   app.view.width = 1011;
   for (let i = 0; i < 4; i++) {
     await app.command("toggle");
@@ -187,16 +186,36 @@ test("pending Ctrl+G delivery never blocks repeated prefixes or copy mode", asyn
     await app.command("toggle");
     assert.equal(app.view.overlay, null);
   }
-  assert.equal(pending.length, 4);
+  assert.equal(app.calls.filter(([name]) => name === "terminal.send_key").length, 4);
   await app.command("copy");
   assert.equal(app.calls.at(-1)[1].mod, "pbogut-copy");
   app.focus.terminal = "another/t2";
-  pending[0]({ code: 1, stderr: "Connection lost" });
-  for (const resolve of pending.slice(1)) resolve({ code: 0 });
-  await Promise.all(app.tasks);
-  assert.equal(app.calls.filter(([name]) => name === "exec").length, 4, "Failed delivery is never retried");
-  assert.ok(app.calls.filter(([name]) => name === "exec").every(call => call[3] === "test/t1"));
-  assert.equal(app.calls.at(-1)[1].body, "Connection lost");
+  assert.ok(app.calls.filter(([name]) => name === "terminal.send_key").every(call => !Object.hasOwn(call[1], "terminal")));
+  assert.ok(app.calls.every(([name]) => name !== "exec"));
+  app.terminal.address = "another/t2";
+  await app.command("toggle");
+  await app.command("toggle");
+  assert.deepEqual(app.calls.at(-1), ["terminal.send_key", { keys: "ctrl-g" }]);
+});
+
+test("Ctrl+G uses native focus for a new terminal not yet published in terminals()", async () => {
+  const app = await fixture("pbogut-keys", false, false);
+  app.view.width = 1011;
+  app.focus.terminal = "new/t2";
+  await app.command("toggle");
+  await app.command("toggle");
+  assert.deepEqual(app.calls.at(-1), ["terminal.send_key", { keys: "ctrl-g" }]);
+});
+
+test("Ctrl+G closes the prefix without sending a key when no terminal is focused", async () => {
+  const app = await fixture("pbogut-keys", false, false);
+  app.view.width = 1011;
+  app.focus.terminal = null;
+  await app.command("toggle");
+  await app.command("toggle");
+  assert.equal(app.view.overlay, null);
+  assert.equal(app.calls.at(-1)[0], "close");
+  assert.ok(app.calls.every(([name]) => name !== "terminal.send_key"));
 });
 
 test("copy mode uses the bottom overlay and replaces prefix mode without stale cleanup closing it", async () => {

@@ -4,6 +4,8 @@ Chezmoi manages these files. The `pbogut` layout uses bottom tabs and gapless
 panes with square 1 px borders when split. The focused pane uses the accent color.
 Terminal text matches Alacritty's 12 pt at 16 px.
 
+The keyboard mods require Herdr App 0.1.20 or newer.
+
 Chezmoi selects `pbogut` for the next app launch. `modify_shared.json` sets
 the `layout` key in Herdr's `shared.json`, preserving the other saved state.
 Choosing another layout in the app lasts until the next chezmoi apply.
@@ -82,10 +84,9 @@ The `pbogut-keys/hints.js` source links to it so chezmoi installs the same file 
 | Ctrl+G | Send Ctrl+G to the focused terminal |
 | Escape | Cancel |
 
-Double Ctrl+G uses `mods/pbogut-keys/send-ctrl-g.mjs`, a Node helper that sends
-through Core's attach stream without the `hc keys` quiet-period delay. It reads
-the terminal's keyboard mode, preserves its size, and runs outside the shortcut
-loop so repeated presses stay responsive. Remote terminals use the local Core's relay.
+Double Ctrl+G uses Herdr's `terminal.send_key` command. It sends through the
+terminal's existing connection using the program's current keyboard mode.
+Local and remote terminals keep their size, and repeated presses stay responsive.
 
 Alt+Esc opens copy mode directly. Its hints use a single row in the same bottom
 overlay. Copy and cancel stay visible on the right; the other hints clip when
@@ -788,7 +789,6 @@ node --test assets/tests/herdr_app/link_hints.test.mjs
 node --test assets/tests/herdr_app/file_wraps.test.mjs
 node --test assets/tests/herdr_app/opencode_wraps.test.mjs
 node --test assets/tests/herdr_app/lazygit_wraps.test.mjs
-node --test assets/tests/herdr_app/send_ctrl_g.test.mjs
 node --experimental-vm-modules --test assets/tests/herdr_app/named_tabs.test.mjs
 node --experimental-vm-modules --test assets/tests/herdr_app/space_initials.test.mjs
 node --experimental-vm-modules --test assets/tests/herdr_app/space_folders.test.mjs
