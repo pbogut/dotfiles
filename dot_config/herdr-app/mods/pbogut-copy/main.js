@@ -4,12 +4,12 @@ import {
   checking,
   closeOverlay,
   focused,
-  hc,
   nextCommand,
   notify,
   panes,
   props,
   run,
+  terminalRows,
   terminals,
   theme,
 } from "herdr";
@@ -137,114 +137,60 @@ export default class CopyMode extends View {
       const step = verticalStep(direction, terminal.rows);
       row = Math.max(0, Math.min(lastRow, row + step));
     }
-    this.selectCursor({ row, col }, scroll);
+    this.selectCursor({ row, col });
   }
 
-  selectCursor({ row, col }, scroll) {
-    // Replace the single cell directly so no intermediate range can be painted.
-    run("terminal.select", { terminal: this.terminal, at: { row, col } });
-    if (scroll) {
-      const offset = Math.max(row - scroll.len + 1, Math.min(scroll.offset, row));
-      if (offset !== scroll.offset) {
-        run("terminal.scroll", { terminal: this.terminal, lines: offset - scroll.offset });
-      }
-    }
+  selectCursor(to) {
+    // Exact endpoints keep the anchor through reversals and follow the moving
+    // end natively. Equal endpoints paint only the copy cursor's cell.
+    const at = this.selecting ? this.selection().start : to;
+    run("terminal.select", { terminal: this.terminal, at, to, mode: "cell" });
   }
 
   moveWord(key, cx) {
     const terminal = terminals().find((terminal) => terminal.address === this.terminal);
     if (!terminal?.selection) return;
-    const scroll = panes().find((pane) => pane.terminal === this.terminal)?.scroll;
-    const total = scroll?.total ?? terminal.rows;
-    const { rows, cols } = terminal;
-    this.waiting = true;
-    cx.spawn(async (cx) => {
-      let moved = false;
-      try {
-        const result = await hc([
-          "read",
-          this.terminal,
-          "--json",
-          "--lines",
-          String(Math.max(0, total - rows)),
-        ]);
-        if (this.closed) return;
-        if (result.code !== 0)
-          throw new Error(result.stderr.trim() || "Could not read terminal text.");
-        const content = JSON.parse(result.stdout);
-        // complete also describes discarded older output, not the usability of
-        // the retained screen/history returned for the copy cursor.
-        const current = terminals().find((terminal) => terminal.address === this.terminal);
-        const view = panes().find((pane) => pane.terminal === this.terminal)?.scroll;
-        if (!current?.selection) return;
-        if (current.cols !== cols || current.rows !== rows || (view?.total ?? rows) !== total) {
-          this.keys.unshift(key);
-          return;
-        }
-        const from = { ...current.selection.end };
-        const at = wordTarget(content.text, cols, total, from, textMotions[key]);
-        if (this.selecting) {
-          const adjust = (direction) =>
-            run("terminal.adjust_selection", { terminal: this.terminal, direction });
-          const distance = Math.abs(at.row - from.row);
-          for (let i = 0; i < Math.floor(distance / rows); i++)
-            adjust(at.row < from.row ? "page_up" : "page_down");
-          for (let i = 0; i < distance % rows; i++) adjust(at.row < from.row ? "up" : "down");
-          for (let i = 0; i < Math.abs(at.col - from.col); i++)
-            adjust(at.col < from.col ? "left" : "right");
-        } else this.selectCursor(at, view);
-        moved = true;
-        this.waitForSelection();
-      } catch (error) {
-        if (!this.closed) {
-          this.keys = [];
-          notify({
-            title: "Could not move by word",
-            body: String(error.message ?? error),
-            level: "error",
-          });
-        }
-      } finally {
-        if (!moved) this.waiting = false;
-        if (!this.closed) {
-          this.drainKeys(cx);
-          cx.notify();
-        }
-      }
-    });
+    try {
+      // The attached-view API is synchronous, so the grid cannot reflow between
+      // reading chunks in one motion. The next queued motion gets a fresh read.
+      const to = wordTarget(
+        (from, count) => terminalRows(this.terminal, from, count),
+        terminal.selection.end,
+        textMotions[key],
+      );
+      this.selectCursor(to);
+      this.waitForSelection();
+    } catch (error) {
+      this.keys = [];
+      notify({
+        title: "Could not move by word",
+        body: String(error.message ?? error),
+        level: "error",
+      });
+    }
+    cx.notify();
   }
 
   moveLines(direction) {
     const terminal = terminals().find((terminal) => terminal.address === this.terminal);
     if (!terminal?.selection) return;
-    const adjust = (direction) =>
-      run("terminal.adjust_selection", { terminal: this.terminal, direction });
-    const anchor = (side) =>
-      run("terminal.select", {
-        terminal: this.terminal,
-        at: { row: this.lineAnchor, col: side < 0 ? terminal.cols - 1 : 0 },
-      });
+    const scroll = panes().find((pane) => pane.terminal === this.terminal)?.scroll;
+    const lastRow = (scroll?.total ?? terminal.rows) - 1;
+    let row;
     if (direction === "home" || direction === "end") {
-      this.lineDirection = direction === "home" ? -1 : 1;
-      anchor(this.lineDirection);
-      adjust(direction);
+      row = direction === "home" ? 0 : lastRow;
     } else {
       const step = verticalStep(direction, terminal.rows);
       // Horizontal motions cannot turn a whole-line selection into a partial one.
       if (!step) return;
-      const row = terminal.selection.end.row;
-      const target = Math.max(0, row + step);
-      const side = Math.sign(target - this.lineAnchor) || this.lineDirection;
-      let count = Math.abs(target - row);
-      if (side !== this.lineDirection) {
-        anchor(side);
-        count = Math.abs(target - this.lineAnchor);
-      }
-      this.lineDirection = side;
-      // Paging stays bounded by one viewport, even when it crosses the anchor.
-      for (let i = 0; i < count; i++) adjust(step < 0 ? "up" : "down");
+      row = Math.max(0, Math.min(lastRow, terminal.selection.end.row + step));
     }
-    adjust(this.lineDirection < 0 ? "line_start" : "line_end");
+    run("terminal.select", {
+      terminal: this.terminal,
+      at: { row: this.lineAnchor, col: 0 },
+      to: { row, col: 0 },
+      mode: "line",
+    });
     return true;
   }
 
@@ -265,16 +211,15 @@ export default class CopyMode extends View {
       const at = this.selection()?.end;
       this.selecting = key === "shift-v" || !this.selecting;
       this.lineAnchor = key === "shift-v" ? (at?.row ?? null) : null;
-      this.lineDirection = 1;
       if (at) {
-        // Native line mode skips indentation; anchor full lines at column zero.
+        // With `to`, native line mode selects physical rows including their
+        // indentation, blank cells, and soft-wrapped continuation rows.
         run("terminal.select", {
           terminal: this.terminal,
-          at: this.lineAnchor === null ? at : { row: at.row, col: 0 },
+          at,
+          to: at,
+          mode: this.lineAnchor === null ? "cell" : "line",
         });
-        if (this.lineAnchor !== null) {
-          run("terminal.adjust_selection", { terminal: this.terminal, direction: "line_end" });
-        }
         this.waitForSelection();
       }
       cx.notify();
@@ -292,19 +237,7 @@ export default class CopyMode extends View {
       cx.notify();
       return;
     }
-    if (this.selecting) {
-      if (direction.startsWith("half_page_")) {
-        const terminal = terminals().find((terminal) => terminal.address === this.terminal);
-        if (!terminal?.selection) return;
-        const step = verticalStep(direction, terminal.rows);
-        for (let i = 0; i < Math.abs(step); i++) {
-          run("terminal.adjust_selection", {
-            terminal: this.terminal,
-            direction: step < 0 ? "up" : "down",
-          });
-        }
-      } else run("terminal.adjust_selection", { terminal: this.terminal, direction });
-    } else this.moveCursor(direction);
+    this.moveCursor(direction);
     this.waitForSelection();
     cx.notify();
   }

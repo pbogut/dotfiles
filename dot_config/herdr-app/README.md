@@ -98,14 +98,16 @@ start or stop selection with `v`, and select lines with `V`.
 `w` moves to the next word start, `e` to the current or next word end, and
 `b` to the previous word start. Letters, numbers, and underscores form words;
 punctuation forms separate runs. Word motions extend `v` selections and cross
-lines and scrollback. They read fresh terminal text through Core, so queued
-motions and copying wait for each word move to finish.
-Older output marked incomplete by Core does not block movement in retained history.
+lines and scrollback. They read cells from the attached terminal view through
+`terminalRows()` in batches of at most 128 rows, fetching another batch only when
+a motion needs it. Queued motions and copying wait for selection updates.
 `W`, `E`, and `B` use whitespace-separated words, keeping paths and URLs together.
 Before selection starts, movement highlights only the copy cursor's cell.
 Line selection includes indentation and keeps whole lines when moving with
 `j` / `k`, including when reversing direction. Horizontal motions leave the
 selected lines intact.
+Selections use exact `terminal.select` endpoints. Native whole-row selection
+keeps blank and soft-wrapped rows as well as indentation.
 `0` and `$` move to line edges. `^` moves to the first non-whitespace character
 on the current terminal row. `gg` and `G` move to the history edges.
 Ctrl+U and Ctrl+D move half a page up or down, preserving the column.

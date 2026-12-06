@@ -356,6 +356,15 @@ def main():
             cursor_motion(["Home", "w", "e", "b", "shift+w", "shift+e", "shift+b", "asciicircum"] * 5)
             call("herdr-app", "shot", str(root / "word-copy.png"))
             key("Escape")
+            for moves in [
+                ["Home", "j", "shift+v", "j", "j"],
+                ["Home", "j", "j", "j", "shift+v", "k", "k"],
+            ]:
+                key("alt+Escape")
+                wait_for(lambda: "pbogut-copy" in app("status")["overlays"], "Blank-row selection opens")
+                call("xdotool", "key", "--clearmodifiers", "--delay", "0", *moves, "y")
+                wait_for(lambda: not app("status")["overlays"], "Blank-row selection closes")
+                assert clipboard() == "\n".join(words[1:4]), (moves, repr(clipboard()))
 
             cols = json.loads(call("hc", "get", terminal, "--json"))["cols"]
             long_word = "x" * (cols + 4)
@@ -374,6 +383,9 @@ def main():
                 (["w", "v", "e"], "tail"),
                 (["w", "w", "w", "v", "e"], "end"),
                 (["w", "b", "v", "e"], long_word),
+                (["shift+v"], "x" * cols),
+                (["shift+v", "j"], long_word + " tail"),
+                (["j", "shift+v", "k"], long_word + " tail"),
             ]:
                 key("alt+Escape")
                 wait_for(lambda: "pbogut-copy" in app("status")["overlays"], "Wrapped copy opens")
@@ -398,7 +410,7 @@ def main():
                 wait_for(lambda: not app("status")["overlays"], "Alternate copy closes")
                 assert clipboard() == expected, (moves, repr(clipboard()), expected)
 
-            history = [f"{i:03d} history line" for i in range(80)]
+            history = [f"{i:03d} history line" for i in range(300)]
             screen = "\033[2J\033[3J\033[H" + "\r\n".join(history)
             terminal = app("do", "tab.new", "--name", "cursor-history-test", "--argv", json.dumps([
                 "python3", "-u", "-c", f"import sys; sys.stdout.write({screen!r}); sys.stdout.flush(); input()",

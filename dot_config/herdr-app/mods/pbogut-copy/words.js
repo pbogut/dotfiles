@@ -1,3 +1,5 @@
+// Text-only link scanning still uses these helpers. Copy motions below use the
+// terminal's actual grapheme cells and widths instead.
 export const glyphs =
   /(?:\p{Regional_Indicator}{2}|[^\p{Mark}\u200d])[\p{Mark}\p{Emoji_Modifier}\ufe0e\ufe0f]*(?:\u200d.[\p{Mark}\p{Emoji_Modifier}\ufe0e\ufe0f]*)*/gu;
 
@@ -20,56 +22,92 @@ export function cellWidth(glyph) {
     : 1;
 }
 
-// Core joins soft-wrapped rows and trims unused rows at the bottom. Rebuild
-// cell positions, keeping a word together across wraps but not hard newlines.
-export function wordTarget(text, cols, rows, at, motion) {
-  const words = [];
+// Read a fresh, bounded window for each motion. Only walking past that window
+// fetches another chunk; neither nearby words nor ^ read the whole scrollback.
+export function wordTarget(readRows, at, motion) {
+  const backward = motion === "b" || motion === "B";
   const whitespaceOnly = ["W", "E", "B"].includes(motion);
-  motion = motion.toLowerCase();
-  let row = 0,
-    lineEnd = 0;
-  for (const line of text.split("\n")) {
-    let col = 0,
-      previous = 0,
-      word;
-    if (!line && row < rows) words.push({ start: row * cols, end: row * cols, empty: true });
-    for (const glyph of line.match(glyphs) ?? []) {
-      const width = cellWidth(glyph);
-      if (col + width > cols) {
-        row++;
-        col = 0;
+  const cache = new Map();
+  let total;
+  function row(index) {
+    if (!cache.has(index)) {
+      const from = backward ? Math.max(0, index - 127) : index;
+      const count = motion === "^" ? 1 : 128;
+      const result = readRows(from, count);
+      if (!result) throw new Error("Terminal view is not attached.");
+      total = result.total;
+      for (let i = 0; i < result.rows.length; i++) {
+        const source = result.rows[i];
+        const cells = [];
+        let col = 0;
+        for (const cell of source.cells) {
+          const kind = !cell.text || /^\s/u.test(cell.text)
+            ? 0
+            : whitespaceOnly || /^[\p{L}\p{N}_]/u.test(cell.text) ? 1 : 2;
+          cells.push({ row: from + i, col, kind, text: cell.text, width: cell.wide ? 2 : 1 });
+          col += cell.wide ? 2 : 1;
+        }
+        // Unused columns are not part of a hard line. Explicit spaces are.
+        if (!source.wrapped) {
+          while (cells.length && !cells.at(-1).text) cells.pop();
+        }
+        if (!cells.length) cells.push({ row: from + i, col: 0, kind: 3 });
+        cache.set(from + i, { cells, wrapped: source.wrapped });
       }
-      if (row >= rows) break;
-      const kind = /^\s/u.test(glyph) ? 0 : whitespaceOnly || /^[\p{L}\p{N}_]/u.test(glyph) ? 1 : 2;
-      const cell = row * cols + col;
-      if (motion === "^" && row === at.row) {
-        if (kind) return { row, col };
-        lineEnd = col;
-      }
-      if (kind) {
-        if (kind !== previous) {
-          word = { start: cell, end: cell };
-          words.push(word);
-        } else word.end = cell;
-      }
-      previous = kind;
-      col += width;
+      if (!cache.has(index)) throw new Error("Terminal row is no longer available.");
     }
-    row++;
-    if (row >= rows) break;
+    return cache.get(index);
   }
-  if (motion === "^") return { row: at.row, col: lineEnd };
-  const cell = at.row * cols + at.col;
-  let target;
+  const cells = row(at.row).cells;
+  if (motion === "^") {
+    const first = cells.find((cell) => cell.kind === 1 || cell.kind === 2);
+    return { row: at.row, col: (first ?? cells.at(-1)).col };
+  }
+  function step(cell, direction) {
+    const cells = row(cell.row).cells;
+    const next = direction > 0
+      ? cells.find((next) => next.col > cell.col)
+      : cells.findLast((next) => next.col < cell.col);
+    if (next) return next;
+    const index = cell.row + direction;
+    if (index < 0 || index >= total) return null;
+    const adjacent = row(index).cells;
+    return direction > 0 ? adjacent[0] : adjacent.at(-1);
+  }
+  function joined(left, right) {
+    return left.kind !== 3 && left.kind === right.kind &&
+      (left.row === right.row || row(left.row).wrapped);
+  }
+  const position = (cell) => ({ row: cell.row, col: cell.col });
+  // A wide cell's second column belongs to the same grapheme. Beyond the
+  // populated part of a row the copy cursor is on whitespace, not its last word.
+  const current = cells.find((cell) =>
+    cell.col <= at.col && at.col < cell.col + (cell.width ?? 1)) ?? { ...at, kind: 0 };
+  motion = motion.toLowerCase();
   if (motion === "b") {
-    target = words.findLast((word) => word.start < cell)?.start ?? words[0]?.start;
-    target = Math.min(cell, target ?? cell);
-  } else {
-    target =
-      motion === "w"
-        ? words.find((word) => word.start > cell)?.start
-        : words.find((word) => !word.empty && word.end > cell)?.end;
-    target = Math.max(cell, target ?? words.at(-1)?.end ?? cell);
+    let target = step(current, -1);
+    while (target && !target.kind) target = step(target, -1);
+    if (!target) return position(current);
+    for (let previous; (previous = step(target, -1)) && joined(previous, target);) {
+      target = previous;
+    }
+    return position(target);
   }
-  return { row: Math.floor(target / cols), col: target % cols };
+  let target = current;
+  let next = step(current, 1);
+  if (motion === "w" && current.kind) {
+    while (next && joined(target, next)) {
+      target = next;
+      next = step(target, 1);
+    }
+  }
+  while (next && (!next.kind || (motion === "e" && next.kind === 3))) {
+    next = step(next, 1);
+  }
+  if (!next) return position(target);
+  target = next;
+  if (motion === "e") {
+    while ((next = step(target, 1)) && joined(target, next)) target = next;
+  }
+  return position(target);
 }

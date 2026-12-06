@@ -4,6 +4,9 @@ import { test } from "node:test";
 import vm from "node:vm";
 
 const root = new URL("../../../dot_config/herdr-app/mods/pbogut-keys/", import.meta.url);
+const textRows = (lines) => lines.map(text => ({
+  cells: Array.from(text, text => ({ text, wide: false })), wrapped: false,
+}));
 
 async function fixture(name = "pbogut-keys", checking = false, overlay = true, exec = async () => ({ code: 0 })) {
   const calls = [];
@@ -12,7 +15,10 @@ async function fixture(name = "pbogut-keys", checking = false, overlay = true, e
   const focus = { pane: "test-pane", terminal: terminal.address };
   const config = { zoom: 1 };
   const pane = { terminal: terminal.address, scroll: null };
-  let readTerminal = async () => ({ code: 0, stdout: JSON.stringify({ text: "", complete: true }) });
+  let readTerminal = (from, count) => ({
+    total: terminal.rows,
+    rows: textRows(Array(Math.max(0, Math.min(count, terminal.rows - from))).fill("")),
+  });
   const layout = JSON.parse(await readFile(new URL("../../layouts/pbogut.json", root), "utf8"));
   const context = vm.createContext({
     window: { viewport_size: () => ({ width: 1280, height: 800 }) },
@@ -40,7 +46,13 @@ async function fixture(name = "pbogut-keys", checking = false, overlay = true, e
     closeOverlay: () => { calls.push(["close"]); view.close?.(); },
     focused: () => focus,
     panes: () => [pane],
-    hc: async (args) => { calls.push(["hc", args]); return readTerminal(args); },
+    hc: () => { throw new Error("Copy mode must not read core history"); },
+    terminalRows: (address, from, count) => {
+      assert.equal(address, terminal.address);
+      assert.ok(count > 0 && count <= 128);
+      calls.push(["terminalRows", { address, from, count }]);
+      return readTerminal(from, count);
+    },
     exec: async (command, args, options) => { calls.push(["exec", command, ...args]); return exec(command, args, options); },
     nextCommand: () => commands.length ? Promise.resolve(commands.shift())
       : new Promise((resolve) => { resolveCommand = resolve; }),
@@ -54,7 +66,17 @@ async function fixture(name = "pbogut-keys", checking = false, overlay = true, e
       if (name === "pbogut-copy.selection-ready") sendCommand("selection-ready");
       if (name === "terminal.select") {
         const at = args.at === "cursor" ? { row: 10, col: 5 } : args.at;
-        terminal.selection = { start: { ...at }, end: { ...at } };
+        const to = args.to ?? at;
+        terminal.selection = { start: { ...at }, end: { ...to } };
+        if (args.mode === "line") {
+          assert.ok(args.to, "Exact native line selection requires to");
+          const reverse = to.row < at.row;
+          terminal.selection.start.col = reverse ? terminal.cols - 1 : 0;
+          terminal.selection.end.col = reverse ? 0 : terminal.cols - 1;
+        }
+        if (args.to && pane.scroll) {
+          pane.scroll.offset = Math.max(to.row - pane.scroll.len + 1, Math.min(pane.scroll.offset, to.row));
+        }
       }
       if (name === "terminal.clear_selection") terminal.selection = null;
       if (name === "terminal.adjust_selection") {
@@ -119,6 +141,7 @@ async function fixture(name = "pbogut-keys", checking = false, overlay = true, e
     settle: () => new Promise(setImmediate),
     setChecking: (value) => { checking = value; },
     readTerminal: (read) => { readTerminal = read; },
+    rows: (rows) => { readTerminal = (from, count) => ({ total: rows.length, rows: rows.slice(from, from + count) }); },
   };
 }
 
@@ -273,32 +296,30 @@ test("Escape cleans up copy mode, including when the host closes the overlay", a
 test("queued word motions use fresh text and preserve the visual selection anchor", async () => {
   const app = await fixture("pbogut-copy");
   app.terminal.selection = { start: { row: 0, col: 0 }, end: { row: 0, col: 0 } };
-  app.readTerminal(async () => ({ code: 0, stdout: JSON.stringify({ text: "one two... three", complete: true }) }));
+  app.rows(textRows(["one two... three"]));
   for (const key of ["w", "v", "e", "e"]) app.key(key);
   await app.settle();
   assert.deepEqual(app.terminal.selection, { start: { row: 0, col: 4 }, end: { row: 0, col: 9 } });
   app.key("b");
   await app.settle();
   assert.deepEqual(app.terminal.selection, { start: { row: 0, col: 4 }, end: { row: 0, col: 7 } });
-  assert.equal(app.calls.filter(([name]) => name === "hc").length, 4);
+  assert.equal(app.calls.filter(([name]) => name === "terminalRows").length, 4);
+  assert.ok(app.calls.every(([name]) => name !== "terminal.adjust_selection"));
   app.key("v");
   app.key("b");
   await app.settle();
   assert.deepEqual(app.terminal.selection, { start: { row: 0, col: 4 }, end: { row: 0, col: 4 } });
 });
 
-test("incomplete older history still supports word movement in retained rows", async () => {
+test("word movement reads retained native rows and follows the moving end", async () => {
   const app = await fixture("pbogut-copy");
   app.pane.scroll = { total: 50, len: 24, offset: 26 };
   app.terminal.selection = { start: { row: 26, col: 0 }, end: { row: 26, col: 0 } };
-  app.readTerminal(async (args) => {
-    assert.deepEqual([...args], ["read", "test/t1", "--json", "--lines", "26"]);
-    return { code: 0, stdout: JSON.stringify({ text: Array(50).fill("one two").join("\n"), complete: false, how: "history" }) };
-  });
+  app.rows(textRows(Array(50).fill("one two")));
   app.key("b");
   await app.settle();
   assert.deepEqual(app.terminal.selection, { start: { row: 25, col: 4 }, end: { row: 25, col: 4 } });
-  assert.equal(app.calls.find(([name]) => name === "terminal.scroll")[1].lines, -1);
+  assert.equal(app.pane.scroll.offset, 25);
   assert.ok(app.calls.every(([name]) => name !== "terminal.adjust_selection"));
   for (const key of ["v", "e", "y"]) app.key(key);
   await app.settle();
@@ -317,19 +338,19 @@ test("whole-line selections ignore word motions like other horizontal motions", 
   assert.deepEqual(app.calls, []);
 });
 
-test("closing during a word read discards pending motion and copy", async () => {
+test("closing before queued word movement discards unread motion and copy", async () => {
   for (const close of [(app) => app.key("escape"), (app) => app.view.close()]) {
     const app = await fixture("pbogut-copy");
-    let finish;
-    app.readTerminal(() => new Promise((resolve) => { finish = resolve; }));
+    app.rows(textRows(Array(24).fill("one two")));
+    app.key("h");
     app.key("w");
     app.key("y");
     close(app);
     const count = app.calls.length;
-    finish({ code: 0, stdout: JSON.stringify({ text: "one two", complete: true }) });
     await app.settle();
     assert.equal(app.calls.length, count);
     assert.equal(app.terminal.selection, null);
+    assert.ok(app.calls.every(([name]) => name !== "terminalRows"));
   }
 });
 
@@ -337,9 +358,7 @@ test("caret and shifted word keys share the selection queue", async () => {
   for (const caret of ["^", "shift-6"]) {
     const app = await fixture("pbogut-copy");
     app.terminal.selection = { start: { row: 0, col: 0 }, end: { row: 0, col: 0 } };
-    app.readTerminal(async () => ({
-      code: 0, stdout: JSON.stringify({ text: "  src/foo.js  https://a.b/x?q=1", complete: true }),
-    }));
+    app.rows(textRows(["  src/foo.js  https://a.b/x?q=1"]));
     for (const key of [caret, "v", "shift-E"]) app.key(key);
     await app.settle();
     assert.deepEqual(app.terminal.selection, { start: { row: 0, col: 2 }, end: { row: 0, col: 11 } });
@@ -389,11 +408,84 @@ test("half-page line selections stay whole when reversing across the anchor", as
   for (const key of ["ctrl-d", "ctrl-d"]) app.key(key);
   await app.settle();
   assert.deepEqual(app.terminal.selection, { start: { row: 20, col: 0 }, end: { row: 32, col: 79 } });
+  assert.ok(app.calls.every(([name]) => name !== "terminal.adjust_selection"));
+});
+
+test("exact cell selections reverse across the anchor in one native command", async () => {
+  const app = await fixture("pbogut-copy");
+  app.pane.scroll = { total: 500, len: 24, offset: 300 };
+  app.terminal.selection = { start: { row: 300, col: 4 }, end: { row: 300, col: 4 } };
+  app.rows(textRows(Array(500).fill("one two... three")));
+  for (const key of ["v", "w", "b", "b", "b"]) app.key(key);
+  await app.settle();
+  assert.deepEqual(app.terminal.selection, { start: { row: 300, col: 4 }, end: { row: 299, col: 11 } });
+  assert.equal(app.pane.scroll.offset, 299);
+  assert.deepEqual(app.calls.filter(([name]) => name === "terminal.select").at(-1), [
+    "terminal.select", { terminal: "test/t1", at: { row: 300, col: 4 }, to: { row: 299, col: 11 }, mode: "cell" },
+  ]);
+  assert.ok(app.calls.every(([name]) => name !== "terminal.adjust_selection"));
+  for (const key of ["w", "w", "w"]) app.key(key);
+  await app.settle();
+  assert.deepEqual(app.terminal.selection, { start: { row: 300, col: 4 }, end: { row: 300, col: 7 } });
+});
+
+test("wide cells produce exact inclusive word endpoints without adjustment loops", async () => {
+  const app = await fixture("pbogut-copy");
+  app.terminal.selection = { start: { row: 0, col: 0 }, end: { row: 0, col: 0 } };
+  app.rows([{
+    cells: [
+      { text: "界", wide: true }, { text: "面", wide: true },
+      { text: " ", wide: false }, { text: "👩‍💻", wide: true },
+    ],
+    wrapped: false,
+  }]);
+  for (const key of ["v", "e"]) app.key(key);
+  await app.settle();
+  assert.deepEqual(app.calls.filter(([name]) => name === "terminal.select").at(-1), [
+    "terminal.select", { terminal: "test/t1", at: { row: 0, col: 0 }, to: { row: 0, col: 2 }, mode: "cell" },
+  ]);
+  app.key("w");
+  await app.settle();
+  assert.deepEqual(app.terminal.selection, { start: { row: 0, col: 0 }, end: { row: 0, col: 5 } });
+});
+
+test("native line ranges include to on entry, reverse at history edges, and follow the end", async () => {
+  const app = await fixture("pbogut-copy");
+  app.pane.scroll = { total: 500, len: 24, offset: 200 };
+  app.terminal.selection = { start: { row: 210, col: 5 }, end: { row: 210, col: 5 } };
+  app.key("shift-v");
+  await app.settle();
+  assert.deepEqual(app.calls[0], ["terminal.select", {
+    terminal: "test/t1", at: { row: 210, col: 5 }, to: { row: 210, col: 5 }, mode: "line",
+  }]);
+  for (const [key, row, startCol, endCol, offset] of [
+    ["home", 0, 79, 0, 0],
+    ["shift-g", 499, 0, 79, 476],
+    ["home", 0, 79, 0, 0],
+  ]) {
+    app.calls.length = 0;
+    app.key(key);
+    await app.settle();
+    assert.deepEqual(app.terminal.selection, { start: { row: 210, col: startCol }, end: { row, col: endCol } });
+    assert.equal(app.pane.scroll.offset, offset);
+    assert.deepEqual(app.calls.map(([name]) => name), ["terminal.select", "pbogut-copy.selection-ready"]);
+    assert.equal(app.calls[0][1].mode, "line");
+  }
+});
+
+test("a detached view cancels queued word movement and copy without a core fallback", async () => {
+  const app = await fixture("pbogut-copy");
+  app.readTerminal(() => null);
+  for (const key of ["h", "w", "y"]) app.key(key);
+  await app.settle();
+  assert.equal(app.calls.at(-1)[1].body, "Terminal view is not attached.");
+  assert.ok(app.calls.every(([name]) => !["hc", "terminal.copy"].includes(name)));
 });
 
 test("failed word reads report the error, discard queued copy, and release the key queue", async () => {
   const app = await fixture("pbogut-copy");
-  app.readTerminal(async () => { throw new Error("Disconnected"); });
+  app.readTerminal(() => { throw new Error("Disconnected"); });
+  app.key("h");
   app.key("w");
   app.key("y");
   await app.settle();
@@ -401,21 +493,22 @@ test("failed word reads report the error, discard queued copy, and release the k
   assert.ok(app.calls.every(([name]) => name !== "terminal.copy"));
   app.key("h");
   await app.settle();
-  assert.equal(app.terminal.selection.end.col, 4);
+  assert.equal(app.terminal.selection.end.col, 3);
 });
 
-test("resizing during a word read retries against the new grid", async () => {
+test("each queued word motion reads the current native grid", async () => {
   const app = await fixture("pbogut-copy");
   app.terminal.selection = { start: { row: 0, col: 0 }, end: { row: 0, col: 0 } };
-  let reads = 0;
-  app.readTerminal(async () => {
-    if (++reads === 1) app.terminal.cols = 5;
-    return { code: 0, stdout: JSON.stringify({ text: "abcdef gh", complete: true }) };
-  });
+  app.rows(textRows(["abcdef gh"]));
   app.key("e");
+  app.terminal.cols = 5;
+  app.rows([{ ...textRows(["abcde"])[0], wrapped: true }, ...textRows(["f gh"])]);
+  // The host updates selection coordinates as the grid reflows.
+  app.terminal.selection = { start: { row: 1, col: 0 }, end: { row: 1, col: 0 } };
+  app.key("w");
   await app.settle();
-  assert.equal(reads, 2);
-  assert.deepEqual(app.terminal.selection, { start: { row: 1, col: 0 }, end: { row: 1, col: 0 } });
+  assert.equal(app.calls.filter(([name]) => name === "terminalRows").length, 2);
+  assert.deepEqual(app.terminal.selection, { start: { row: 1, col: 2 }, end: { row: 1, col: 2 } });
 });
 
 test("closing during movement discards pending selection and copy actions", async () => {
