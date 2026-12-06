@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -39,6 +40,17 @@ def main():
     opener = bindir / "record-url"
     opener.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$HOME/opened-urls"\n')
     opener.chmod(0o755)
+    editor = bindir / "herdr-app-vim"
+    editor.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "with open(os.path.join(os.environ['HOME'], 'opened-files'), 'a') as log:\n"
+        " json.dump({'args': sys.argv[1:], 'cwd': os.getcwd(), "
+        "'space': os.environ.get('HERDR_APP_SPACE_ID'), "
+        "'app': os.environ.get('HERDR_APP_HOME')}, log)\n"
+        " log.write('\\n')\n")
+    editor.chmod(0o755)
+    env["PATH"] = str(bindir) + os.pathsep + env["PATH"]
     apps = root / "data/applications"
     apps.mkdir()
     (apps / "test-browser.desktop").write_text(
@@ -187,6 +199,50 @@ def main():
         wait_for(lambda: not app("status")["overlays"], "Link hints close")
         app("do", "tab.close")
 
+    def file_click():
+        folder = root / "home/click-source"
+        folder.mkdir()
+        target = folder / "example.txt"
+        target.write_text("first\nsecond\nthird\n")
+        # Mark the file's first cell so the mouse position comes from the
+        # terminal itself, including after a split changes its size.
+        screen = "\033[3J\033[2J\033[2;2H\033[48;2;255;0;255m.\033[0m/example.txt:3\033[H"
+        program = f"input(); print({screen!r}, end='', flush=True); input()"
+        source = app("do", "tab.new", "--name", "file-click", "--folder", str(folder), "--argv",
+                     json.dumps([sys.executable, "-u", "-c", program]))["terminal"]
+        wait_for(lambda: terminal_ready(source), "File-link source attached")
+        key("Return")
+        wait_for(lambda: "example.txt:3" in call("hc", "read", source), "File-link text ready")
+        # The right-hand pane is focused when clicking the left-hand file.
+        app("do", "pane.split", "--direction", "right")
+        space = app("status")["space"]
+        image_path = root / "file-click.png"
+
+        def marked_cell():
+            call("herdr-app", "shot", str(image_path))
+            with Image.open(image_path) as shot:
+                image = shot.convert("RGB")
+                for y in range(image.height // 2):
+                    for x in range(269, image.width // 2):
+                        if image.getpixel((x, y)) == (255, 0, 255):
+                            return x + 2, y + 2
+            return None
+
+        wait_for(marked_cell, "File-link cell visible in the unfocused split")
+        x, y = marked_cell()
+        call("xdotool", "mousemove", "--window", window, str(x), str(y),
+             "keydown", "Control_L", "click", "1", "keyup", "Control_L")
+        opened = root / "home/opened-files"
+        wait_for(lambda: opened.exists(), "Ctrl+click dispatches to the editor launcher")
+        records = [json.loads(line) for line in opened.read_text().splitlines()]
+        assert len(records) == 1, records
+        record = records[0]
+        assert record["space"] == space and record["app"] == str(root / "app"), record
+        assert record["cwd"] == str(folder), record
+        assert record["args"][:3] == ["--line", "3", "--"], record
+        assert (folder / record["args"][3]).resolve() == target, record
+        app("do", "tab.close")
+
     with (root / "app.log").open("w") as log:
         process = subprocess.Popen(["herdr-app"], env=env, stdout=log, stderr=log)
         try:
@@ -198,6 +254,7 @@ def main():
             assert app("status")["overlays"] == []
 
             link_snapshot("links", 31, 80)
+            file_click()
             call("xdotool", "windowsize", "--sync", window, "820", "600")
             link_snapshot("links-resized", 23, 36)
             app("do", "app.zoom_in")

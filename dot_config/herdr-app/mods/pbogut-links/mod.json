@@ -1,4 +1,5 @@
 {
   "place": "none",
-  "title": "Terminal link hints"
+  "title": "Terminal link hints",
+  "link_handlers": [{ "kind": "file", "pattern": "." }]
 }

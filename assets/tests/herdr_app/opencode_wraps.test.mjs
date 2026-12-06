@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { openCodeLinks } from "../../../dot_config/herdr-app/mods/pbogut-links/opencode-wraps.js";
+import { openCodeLinks as openCode } from "../../../dot_config/herdr-app/mods/pbogut-links/opencode-wraps.js";
 import { visibleLinks } from "../../../dot_config/herdr-app/mods/pbogut-links/links.js";
+import { withNativeRows } from "./link_native_fixture.mjs";
+
+const openCodeLinks = withNativeRows(openCode);
 
 function screen(edge, chat, sidebar = []) {
   const border = "  ╹" + "▀".repeat(edge - 3);

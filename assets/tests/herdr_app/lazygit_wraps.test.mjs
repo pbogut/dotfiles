@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lazygitLinks } from "../../../dot_config/herdr-app/mods/pbogut-links/lazygit-wraps.js";
+import { lazygitLinks as lazygit } from "../../../dot_config/herdr-app/mods/pbogut-links/lazygit-wraps.js";
+import { withNativeRows } from "./link_native_fixture.mjs";
+
+const lazygitLinks = withNativeRows(lazygit);
 
 const box = (width, title, body) => [
   `╭${("─" + title).padEnd(width, "─")}╮`,

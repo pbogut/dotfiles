@@ -6,6 +6,7 @@
   "traffic_lights": [12, 16],
   "background": "canvas",
   "terminal_padding": [0, 0],
+  "link_handlers": ["pbogut-links"],
   "divider": { "width": 1, "color": "border" },
   "children": [
     {

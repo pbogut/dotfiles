@@ -42,6 +42,13 @@ Backspace removes a letter; Esc cancels.
 URL hints use printed `http://` and `https://` addresses in the current viewport, including
 scrollback. A hyperlink whose destination is hidden behind a label is skipped.
 The overlay uses a snapshot, so press Alt+U again for fresh output.
+It reads the visible terminal cells through `terminalRows()`, including their
+actual widths and soft-wrap flags, in batches of at most 128 rows.
+
+Ctrl+click on a file uses the same Neovim launcher, including from split panes.
+The clicked pane supplies the space, machine, and working directory.
+Line suffixes select the requested line; URLs keep Herdr's normal click behavior.
+The layout enables this through `link_handlers: ["pbogut-links"]`.
 
 **OpenCode chat wraps.** When Herdr identifies the focused program as `opencode`,
 `mods/pbogut-links/opencode-wraps.js` handles URLs and paths that OpenCode splits across
@@ -788,6 +795,8 @@ herdr-app check "$checkdir/pbogut-spaces"
 node --experimental-vm-modules --test assets/tests/herdr_app/shortcuts.test.mjs
 node --test assets/tests/herdr_app/words.test.mjs
 node --test assets/tests/herdr_app/link_hints.test.mjs
+node --test assets/tests/herdr_app/link_rows.test.mjs
+node --experimental-vm-modules --test assets/tests/herdr_app/link_handler.test.mjs
 node --test assets/tests/herdr_app/file_wraps.test.mjs
 node --test assets/tests/herdr_app/opencode_wraps.test.mjs
 node --test assets/tests/herdr_app/lazygit_wraps.test.mjs
@@ -823,6 +832,8 @@ It starts its own window,
 home directory, and core session under `/tmp/opencode`, sends keys only there,
 and stops those test processes on exit. Screenshots and logs remain in its
 printed sandbox directory.
+It also checks file Ctrl+click from an unfocused split with a recording editor
+launcher, plus blank and soft-wrapped line selections and 300 rows of history.
 The space-folder test also checks Alt+O's sidebar order and labels, folded spaces,
 search, current-space selection, Ctrl+J/K, arrow wrapping, scrolled-row clicks,
 empty results, and Escape in its isolated window.

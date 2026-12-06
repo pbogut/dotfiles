@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { existingTargets } from "../../../dot_config/herdr-app/mods/pbogut-links/links.js";
-import { openCodeLinks } from "../../../dot_config/herdr-app/mods/pbogut-links/opencode-wraps.js";
-import { lazygitLinks } from "../../../dot_config/herdr-app/mods/pbogut-links/lazygit-wraps.js";
+import { openCodeLinks as openCode } from "../../../dot_config/herdr-app/mods/pbogut-links/opencode-wraps.js";
+import { lazygitLinks as lazygit } from "../../../dot_config/herdr-app/mods/pbogut-links/lazygit-wraps.js";
+import { withNativeRows } from "./link_native_fixture.mjs";
+
+const openCodeLinks = withNativeRows(openCode), lazygitLinks = withNativeRows(lazygit);
 
 const chat = (rows) => openCodeLinks([...rows, "  ╹" + "▀".repeat(15)].join("\n"), 80, 0, 30, true);
 const box = (rows) => ["╭────────────────╮", ...rows.map((s) => `│${s.padEnd(16)}│`), "╰────────────────╯"];

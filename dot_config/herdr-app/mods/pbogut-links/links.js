@@ -28,9 +28,9 @@ export function parseFile(token) {
   return match?.index === 0 && fileTarget(match);
 }
 
-// hc returns logical lines. Count display cells, not UTF-16 offsets, when
-// placing a label after a wide glyph or on a soft-wrapped row.
-export function visibleLinks(text, cols, top, rows, files = false) {
+// Text scanners count display cells rather than UTF-16 offsets. The native
+// row adapter supplies the terminal's actual grapheme widths.
+export function visibleLinks(text, cols, top, rows, files = false, cellSize = cellWidth) {
   const found = [];
   let row = 0;
   for (const line of text.split("\n")) {
@@ -38,7 +38,7 @@ export function visibleLinks(text, cols, top, rows, files = false) {
     const matches = line.matchAll(files ? webOrFile : web);
     let match = matches.next().value, col = 0, index = 0;
     for (const glyph of line.match(glyphs) ?? []) {
-      const width = cellWidth(glyph);
+      const width = cellSize(glyph);
       if (col + width > cols) { row++; col = 0; }
       if (match?.index === index) {
         if (row >= top && row < top + rows) {
