@@ -759,6 +759,13 @@ Both copies add Ctrl+J/K to the existing arrow-key handling. The space/tab
 picker wraps at the ends; the palette stops at the ends, matching their
 original behavior. The palette has its own recent-command history.
 
+The palette includes upstream discovery of each mod's `mod.json` `palette`
+list when opened. `mods/pbogut-tabs/mod.json` declares **Reload project config**,
+**Run project task**, and **Close project** in the Space group, with their search
+keywords. These entries also appear in Herdr's built-in palette.
+Unreadable manifests and invalid entries are skipped; duplicate commands with
+the same arguments appear only once.
+
 Chezmoi manages these copies because Herdr rewrites shipped mods and frame
 screens on startup. After a Herdr upgrade, compare the copies with the new
 shipped versions and merge relevant changes. Keep the navigation aliases,
@@ -780,6 +787,7 @@ shellcheck dot_config/herdr-app/mods/pbogut-tabs/task.sh
 herdr-app check dot_config/herdr-app/mods/pbogut-projects
 herdr-app check dot_config/herdr-app/mods/pbogut-picker
 herdr-app check dot_config/herdr-app/mods/pbogut-palette
+node --experimental-vm-modules --test assets/tests/herdr_app/palette.test.mjs
 herdr-app check dot_config/herdr-app/mods/pbogut-agent-status
 herdr-app check dot_config/herdr-app/mods/pbogut-agents
 node --experimental-vm-modules --test assets/tests/herdr_app/agents.test.mjs

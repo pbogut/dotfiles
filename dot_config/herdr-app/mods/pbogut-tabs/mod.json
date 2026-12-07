@@ -1,4 +1,24 @@
 {
   "place": "none",
-  "title": "Named tabs"
+  "title": "Named tabs",
+  "palette": [
+    {
+      "command": "pbogut-tabs.reload-project",
+      "group": "Space",
+      "title": "Reload project config",
+      "words": "refresh name tabs dev herdr-project.json"
+    },
+    {
+      "command": "pbogut-tabs.tasks",
+      "group": "Space",
+      "title": "Run project task",
+      "words": "custom command herdr-project.json"
+    },
+    {
+      "command": "pbogut-tabs.close-project",
+      "group": "Space",
+      "title": "Close project",
+      "words": "teardown cleanup workspace"
+    }
+  ]
 }
