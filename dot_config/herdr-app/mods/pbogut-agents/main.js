@@ -51,10 +51,11 @@ function toggleSidebar() {
 }
 
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
-// A sub-agent without a pane isn't in agents(): its raw word, error counting as
-// blocked. It's never done: it reports to its parent, and the parent's done is the news.
+// Kept sub-agents have their own status in agents(), including done.
+// Without a pane, use the raw status: errors block, completion belongs to the parent.
 const kidStatus = (k, listed) => {
-  const s = listed.get(k.address) ?? k.status;
+  if (listed.has(k.address)) return listed.get(k.address);
+  const s = k.status;
   return s === "error" ? "blocked" : s === "done" ? "idle" : s;
 };
 const SORTS = [
@@ -150,7 +151,7 @@ export default class Agents extends View {
   }
 
   since(a) {
-    return this.changed[a.address]?.at ?? 0;
+    return a.since ?? this.changed[a.address]?.at ?? 0;
   }
 
   rank(a) {
@@ -347,10 +348,15 @@ export default class Agents extends View {
           (a.pinned || !nested.has(a.address)),
       )
       .concat([...extra.values()]);
+    // A child's completion belongs on its row, not in its parent's priority.
+    const kidRank = (k) => {
+      const s = kidStatus(k, this.listed);
+      return RANK[s === "done" ? "idle" : s] ?? 0;
+    };
     const urgency = new Map(
       list.map((a) => [
         a.address,
-        Math.max(this.rank(a), ...kidsOf(a).map((s) => RANK[kidStatus(s.t, this.listed)] ?? 0)),
+        Math.max(this.rank(a), ...kidsOf(a).map((s) => kidRank(s.t))),
       ]),
     );
     const rankOf = (a) => urgency.get(a.address);

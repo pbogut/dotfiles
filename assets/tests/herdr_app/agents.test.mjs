@@ -212,6 +212,62 @@ test("sub-agent urgency promotes its parent inside the same folder and state cha
   ]);
 });
 
+test("kept children keep done on their own rows without promoting a working parent", async () => {
+  const app = await sidebar([agent("parent", "api", "working"), agent("child", "api", "done")]);
+  resolved(app, [{ id: "api", folder: "work" }]);
+  app.state.terminals = [
+    { address: "child", parent: "parent", state: "live", status: "idle" },
+    { address: "unkept", parent: "parent", state: "live", status: "done" },
+  ];
+  assert.deepEqual(app.rows(), ["sec-2", "ag-parent", "sub-child", "sub-unkept"]);
+  assert.deepEqual(Array.from(app.shared.get("pbogut.agents.rows"), row => row.status),
+    ["working", "done", "idle"]);
+  assert.equal(find(app.render(), "sub-child").nodes.at(-1).attrs.border, undefined);
+  assert.deepEqual(Array.from(find(app.render(), "sub-unkept").nodes.at(-1).attrs.border), [1.5]);
+  app.shared.set("pbogut.folders.hidden", ["work"]);
+  for (const width of [268, 44]) {
+    app.state.width = width;
+    for (const sort of ["priority", "grouped", "folder-priority"]) {
+      app.shared.set("agents.sort", sort);
+      assert.deepEqual(app.rows().filter(id => /^(ag|sub)-/.test(id)).sort(), ["ag-child", "ag-parent"]);
+      assert.equal(app.shared.get("pbogut.agents.rows").find(row => row.address === "child").status, "done");
+    }
+  }
+  app.state.width = 268;
+  app.shared.set("agents.sort", "priority");
+  assert.deepEqual(app.rows(), ["sec-3", "ag-child", "sec-2", "ag-parent"]);
+  app.state.agents[1].status = "idle";
+  assert.deepEqual(app.rows(), ["sec-2", "ag-parent"]);
+});
+
+test("priority ordering and age use core timestamps with a local fallback for older cores", async () => {
+  const now = Date.now();
+  const app = await sidebar([
+    agent("older", "api", "working", { since: now - 600000, seq: 100 }),
+    agent("newer", "api", "working", { since: now - 120000 }),
+    agent("remote/legacy", "api", "working", { since: null }),
+    agent("remote/oldest", "api", "working"),
+    agent("epoch", "api", "working", { since: 0 }),
+  ]);
+  for (const a of app.state.agents)
+    app.view.changed[a.address] = { s: "working", at: now - 300000 };
+  app.view.changed["remote/oldest"].at = now - 900000;
+  for (const sort of ["priority", "folder-priority"]) {
+    app.shared.set("agents.sort", sort);
+    app.render();
+    assert.deepEqual(app.state.order, ["newer", "remote/legacy", "older", "remote/oldest", "epoch"]);
+  }
+  assert.match(text(find(app.render(), "ag-older")), /10m$/);
+  assert.match(text(find(app.render(), "ag-remote/legacy")), /5m$/);
+  app.state.agents[1].since = now - 1200000;
+  app.render();
+  assert.deepEqual(app.state.order, ["remote/legacy", "older", "remote/oldest", "newer", "epoch"]);
+  app.view.track([agent("legacy-change", "api", "working")], 100);
+  app.view.track([agent("legacy-change", "api", "done")], 200);
+  app.view.track([agent("legacy-change", "api", "idle")], 300);
+  assert.equal(app.view.since({ address: "legacy-change" }), 200);
+});
+
 test("hidden folders suppress idle pins across every sort and keep busy children reachable", async () => {
   const app = await sidebar([agent("idle", "api", "idle", { pinned: true }), agent("finished", "api", "done"),
     agent("busy", "api", "working"), agent("waiting", "api", "blocked"), agent("home", "notes", "idle")]);
