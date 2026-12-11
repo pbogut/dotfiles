@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+
+launcher=(helium-browser)
+if [[ ${XDG_CURRENT_DESKTOP:-} == niri ]]; then
+    launcher=(niri msg action spawn -- helium-browser)
+fi
+if [[ ${1:-} == focus ]]; then
+    shift
+fi
+if (($# == 0)); then
+    case ${XDG_CURRENT_DESKTOP:-} in
+    niri | Hyprland | sway) launcher=(focus-or-exec helium-work "${launcher[@]}") ;;
+    esac
+fi
+
+exec "${launcher[@]}" \
+    --ozone-platform=wayland \
+    --class=helium-work \
+    --user-data-dir="$HOME/.config/helium-work" \
+    --profile-directory=Default \
+    "$@"

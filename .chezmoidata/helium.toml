@@ -1,0 +1,54 @@
+[helium]
+layout = 2
+vertical_right_aligned = true
+
+[helium.vertical_tabs]
+uncollapsed_width = 370
+collapsed_state = false
+
+[helium.services]
+enabled = true
+user_consented = true
+ext_proxy = true
+
+[helium.extensions]
+# Helium replaces this URL with its configured extension proxy.
+# Bitwarden
+nngceckbapebfimnlniiiahkandclblb = { external_update_url = "https://update-url-to-be-replaced.qjz9zk" }
+# Link Hints (edmcman's Manifest V3 fork)
+lddmdmpnoobieocbjdfmlbpihegoolkn = { external_update_url = "https://edmcman.github.io/LinkHints/update.xml" }
+# OpenCode Browse
+mfnicocicmmlkpjnaffgihfjhdgjkdjg = { external_update_url = "https://update-url-to-be-replaced.qjz9zk" }
+# Tampermonkey
+dhdgffkkebhmkfjojejmpbldmpobfkfo = { external_update_url = "https://update-url-to-be-replaced.qjz9zk" }
+# Dark Reader
+eimadpbcbfnmbkopoojfekhnkhdbieeh = { external_update_url = "https://update-url-to-be-replaced.qjz9zk" }
+
+[helium.extension_commands]
+"linux:Ctrl+Shift+L" = { command_name = "autofill_login", extension = "nngceckbapebfimnlniiiahkandclblb", global = false }
+
+[helium.search]
+short_name = "Brave Search"
+keyword = "search.brave.com"
+url = "https://search.brave.com/search?q={searchTerms}"
+suggestions_url = "https://search.brave.com/api/suggest?q={searchTerms}&rich=true&rich_verticals=true"
+new_tab_url = "https://search.brave.com/chrome_newtab"
+prepopulate_id = 109
+synced_guid = "485bf7d3-0215-45af-87dc-538868000109"
+input_encodings = ["UTF-8"]
+safe_for_autoreplace = true
+
+[helium.shortcuts]
+"34014" = { added = ["Control+Alt+KeyO"], removed = ["Control+KeyT"] }
+"34015" = { added = ["Control+KeyQ"], removed = ["Control+KeyW", "Control+F4"] }
+"34016" = { added = ["Alt+KeyJ"], removed = ["Control+PageDown"] }
+"34017" = { added = ["Alt+KeyK"], removed = ["Control+PageUp"] }
+"34032" = { added = ["Control+Alt+KeyJ"], removed = ["Control+Shift+PageDown"] }
+"34033" = { added = ["Control+Alt+KeyK"], removed = ["Control+Shift+PageUp"] }
+"34062" = { removed = ["Control+Tab"] }
+"34063" = { removed = ["Control+Shift+Tab"] }
+"34090" = { added = ["Control+KeyT"], removed = ["Control+KeyS"] }
+"34104" = { removed = ["Alt+Shift+KeyW"] }
+"37001" = { removed = ["Control+KeyG"] }
+"37002" = { removed = ["Control+Shift+KeyG"] }
+"39001" = { added = ["Alt+KeyO"], removed = ["Alt+KeyD", "Control+KeyL"] }

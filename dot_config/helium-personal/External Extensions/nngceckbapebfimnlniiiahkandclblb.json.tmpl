@@ -1,0 +1,3 @@
+{{- with index .helium.extensions (base .chezmoi.targetFile | trimSuffix ".json") -}}
+{{ . | toJson }}
+{{- end -}}

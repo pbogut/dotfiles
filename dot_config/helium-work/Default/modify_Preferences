@@ -1,0 +1,31 @@
+{{- /* chezmoi:modify-template */ -}}
+{{- $state := .chezmoi.stdin | trim | default "{}" | fromJson -}}
+{{- $before := $state | toJson -}}
+{{- range $shortcut, $command := .helium.extension_commands -}}
+{{- $state = $state | setValueAtPath (list "extensions" "commands" $shortcut) $command -}}
+{{- end -}}
+{{- $provider := dig "default_search_provider_data" "template_url_data" (dict) $state -}}
+{{- if ne (get $provider "keyword") .helium.search.keyword -}}
+{{- $provider = dict -}}
+{{- end -}}
+{{- range $key, $value := .helium.search -}}
+{{- $provider = $provider | setValueAtPath (list $key) $value -}}
+{{- end -}}
+{{- $updated := $state
+    | setValueAtPath "helium.browser.custom_accelerators" .helium.shortcuts
+    | setValueAtPath "helium.browser.layout" .helium.layout
+    | setValueAtPath "helium.browser.vertical_right_aligned" .helium.vertical_right_aligned
+    | setValueAtPath "helium.services.enabled" .helium.services.enabled
+    | setValueAtPath "helium.services.user_consented" .helium.services.user_consented
+    | setValueAtPath "helium.services.ext_proxy" .helium.services.ext_proxy
+    | setValueAtPath "vertical_tabs.uncollapsed_width" .helium.vertical_tabs.uncollapsed_width
+    | setValueAtPath "vertical_tabs.collapsed_state" .helium.vertical_tabs.collapsed_state
+    | setValueAtPath "default_search_provider.guid" .helium.search.synced_guid
+    | setValueAtPath "default_search_provider_data.template_url_data" $provider
+    | setValueAtPath "default_search_provider_data.mirrored_template_url_data" $provider
+    | toJson -}}
+{{- if eq $before $updated -}}
+{{- .chezmoi.stdin -}}
+{{- else -}}
+{{- $updated -}}
+{{- end -}}
