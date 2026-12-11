@@ -446,13 +446,6 @@ export default class NamedTabs extends View {
 
   complete(request, space, tab) {
     if (request.layout) {
-      const initial = space.tabs.find(
-        (tab) => tab.id === request.layout.initial && !tab.named && tab.panes === 1,
-      );
-      if (initial && !request.layout.focused) {
-        if (space.active) run("tab.select", { id: tab.id });
-        request.layout.focused = true;
-      }
       this.closeInitial(request, space);
     } else if (space.active || request.explicit) {
       run("tab.select", { id: tab.id });
