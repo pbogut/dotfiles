@@ -5,6 +5,7 @@ import vm from "node:vm";
 
 async function picker() {
   const state = {
+    machines: [],
     spaces: [
       { id: "second", name: "Second", active: true, status: "blocked" },
       { id: "first", name: "First", status: null },
@@ -37,14 +38,16 @@ async function picker() {
       VirtualListScrollHandle: { new: () => ({ scroll_to_item: index => state.scrolled.push(index) }) },
     }),
     herdr: mock({
+      machines: () => state.machines,
       spaces: () => state.spaces, shared: () => state.rows, props: () => ({ overlay: "spaces" }),
       settings: () => ({ zoom: 1 }), theme: () => ({}),
       closeOverlay: () => state.calls.push(["close"]),
       run: (command, args) => state.calls.push([command, args.id]),
     }),
   };
-  const main = new vm.SourceTextModule(await readFile(new URL(
-    "../../../dot_config/herdr-app/mods/pbogut-spaces/picker.js", import.meta.url), "utf8"), { context });
+  const source = new URL("../../../dot_config/herdr-app/mods/pbogut-spaces/picker.js", import.meta.url);
+  modules["./availability.js"] = new vm.SourceTextModule(await readFile(new URL("availability.js", source), "utf8"), { context });
+  const main = new vm.SourceTextModule(await readFile(source, "utf8"), { context });
   await main.link(name => modules[name]);
   await main.evaluate();
   const cx = { focus_handle() {}, notify() {}, stop_propagation() {} };
@@ -58,6 +61,18 @@ async function picker() {
     submit: () => events.submit(),
   };
 }
+
+test("stale sidebar rows and newly discovered spaces on disconnected machines stay out", async () => {
+  const app = await picker();
+  app.state.spaces[0].machine = "pc";
+  app.state.spaces.push({ id: "new", name: "New", machine: "pc" });
+  app.state.machines.push({ name: "pc", layout: "ready" });
+  const stale = app.view.rows()[1];
+  app.state.machines[0].layout = "unavailable";
+  assert.deepEqual(app.ids(), ["first"]);
+  app.view.open(stale);
+  assert.deepEqual(app.state.calls, []);
+});
 
 test("space results follow the sidebar rather than activity, and filtering retains that order", async () => {
   const app = await picker();

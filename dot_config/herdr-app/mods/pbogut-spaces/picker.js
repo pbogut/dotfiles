@@ -9,6 +9,7 @@ import {
 } from "gpui-base";
 import { closeOverlay, run, settings, shared, spaces, theme } from "herdr";
 import { returnBell, snoozeClock } from "./snooze.js";
+import { available } from "./availability.js";
 
 export default class SpacePicker {
   constructor(props, cx) {
@@ -30,7 +31,7 @@ export default class SpacePicker {
   }
 
   rows() {
-    const live = new Map(spaces().map((w) => [w.id, w]));
+    const live = new Map(spaces().filter(available().space).map((w) => [w.id, w]));
     const rows = [];
     for (const row of shared("pbogut.spaces.rows") ?? []) {
       const w = live.get(row.id);
@@ -58,7 +59,7 @@ export default class SpacePicker {
   }
 
   open(row) {
-    if (!row || this.closed || !spaces().some((w) => w.id === row.w.id)) return;
+    if (!row || this.closed || !available().space(row.w) || !spaces().some((w) => w.id === row.w.id)) return;
     this.dismiss();
     run("space.select", { id: row.w.id });
   }

@@ -24,6 +24,7 @@ import {
   nextCommand,
 } from "herdr";
 import { icon, status } from "./appearance.js";
+import { available } from "./availability.js";
 import AgentPicker, { openPicker } from "./picker.js";
 
 function find(node, id) {
@@ -293,16 +294,17 @@ export default class Agents extends View {
     if (props()?.sortMenu) return this.sortMenu(t);
     const collapsed = narrow();
     const sort = sortOf();
-    let list = agents();
+    const ready = available();
+    let list = agents().filter(ready.terminal);
     this.listed = new Map(list.map((a) => [a.address, a.status]));
-    const all = terminals();
+    const all = terminals().filter(ready.terminal);
     this.migratePins(all);
     const shown = focused()?.agent;
     const now = Date.now();
     this.track(list, now);
     const byFolder = sort.id === "folder-priority";
     const byPriority = sort.id === "priority" || byFolder;
-    const sp = spaces();
+    const sp = spaces().filter(ready.space);
     const liveSpaces = new Set(sp.map((s) => s.id));
     const spaceRows = new Map(
       (shared("pbogut.spaces.rows") ?? [])

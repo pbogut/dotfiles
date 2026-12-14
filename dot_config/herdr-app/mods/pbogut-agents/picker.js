@@ -21,6 +21,7 @@ import {
   theme,
 } from "herdr";
 import { icon, status } from "./appearance.js";
+import { available } from "./availability.js";
 
 export function openPicker() {
   const viewport = window.viewport_size().width / settings().zoom;
@@ -57,10 +58,11 @@ export default class AgentPicker extends View {
   }
 
   rows() {
-    const live = new Map(agents().map((a) => [a.address, a]));
+    const ready = available();
+    const live = new Map(agents().filter(ready.terminal).map((a) => [a.address, a]));
     const children = new Map(
       terminals()
-        .filter((t) => t.state === "live" && t.parent)
+        .filter((t) => t.state === "live" && t.parent && ready.terminal(t))
         .map((t) => [t.address, t]),
     );
     const rows = [];
@@ -115,7 +117,7 @@ export default class AgentPicker extends View {
   }
 
   open(row) {
-    if (!row || this.closed) return;
+    if (!row || this.closed || !available().terminal(row)) return;
     if (
       !agents().some((a) => a.address === row.address) &&
       !(

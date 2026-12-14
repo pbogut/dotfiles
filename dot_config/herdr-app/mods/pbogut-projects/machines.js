@@ -1,9 +1,8 @@
-export function pickerMachines(machines, current) {
+export function pickerMachines(machines) {
   return [
     ...new Set([
       null,
       ...machines.filter((machine) => machine.layout === "ready").map((machine) => machine.name),
-      ...(current ? [current] : []),
     ]),
   ];
 }

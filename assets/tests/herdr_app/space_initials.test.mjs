@@ -47,7 +47,8 @@ async function fixture(spaces, exec, readTextFile = async () => null, marked = O
     "gpui-kit": mock({ View: class {}, div: element, svg: element }),
     "gpui-base": mock({ v_flex: element, h_flex: element, Input: {}, InputState: {}, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } }),
     herdr: mock({
-      spaces: () => spaces, panes: () => state.panes, machines: () => [],
+      spaces: () => spaces, panes: () => state.panes,
+      machines: () => spaces.map(s => ({ name: s.machine ?? null, layout: "ready" })),
       window: () => ({ active: true }), layout: () => ({}),
       run() {}, openOverlay() {}, theme: () => ({}),
       shared: key => key === "pbogut.projects.spaces" ? marked : null, setShared() {},
@@ -59,6 +60,7 @@ async function fixture(spaces, exec, readTextFile = async () => null, marked = O
       nextCommand: () => new Promise(resolve => { receive = resolve; }),
     }),
   };
+  modules["./availability.js"] = new vm.SourceTextModule(await readFile(new URL("availability.js", source), "utf8"), { context });
   modules["./definition.js"] = new vm.SourceTextModule(await readFile(new URL("definition.js", source), "utf8"), { context });
   modules["./open-snooze.js"] = new vm.SourceTextModule(await readFile(new URL("open-snooze.js", source), "utf8"), { context });
   modules["./hints.js"] = new vm.SourceTextModule(await readFile(new URL("hints.js", source), "utf8"), { context });
@@ -248,7 +250,7 @@ test("optional names fall back safely and branch shortening changes display text
     ["2026-11-17-", "2026-11-17-"],
   ]) {
     const info = Object.freeze({ name: ".bare", branch: raw, ahead: 2, behind: 1 });
-    assert.deepEqual(app.row(space, info), ["P", "Pharmacy", shown, "↑2", "↓1"]);
+    assert.deepEqual(app.row(space, info), ["P", "Pharmacy", "↑2", "↓1", shown]);
   }
   definition = "{";
   await app.reload(space);

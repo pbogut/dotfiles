@@ -165,9 +165,9 @@ def main():
             wait(lambda: app("status")["overlays"] == ["pbogut-spaces"] and picker_state().get("selected") == opened[expected[-1]],
                  "With the sidebar hidden, one Alt+O opens search on the current space")
             key("Escape", "alt+t")
-            for number, folder in enumerate(expected, 1):
-                key(f"alt+{number}")
-                wait(lambda: app("status")["space"] == opened[folder], f"Alt+{number} selects the grouped space")
+            for folder in expected:
+                key("ctrl+shift+Page_Down")
+                wait(lambda: app("status")["space"] == opened[folder], "Next wraps through sidebar order")
             key("ctrl+shift+Page_Up")
             wait(lambda: app("status")["space"] == opened[str(personal)], "Previous space follows folder order")
             before = selected_top("folders")
@@ -204,15 +204,13 @@ def main():
             key("Escape")
             wait(lambda: not app("status")["overlays"], "Escape closes the spaces picker")
             assert app("status")["space"] == opened[str(main_tree)]
-            key("alt+1")
-            wait(lambda: app("status")["space"] == opened[str(main_tree)], "Numbered shortcuts include folded spaces")
             key("ctrl+shift+Page_Down")
             wait(lambda: app("status")["space"] == opened[str(outside)], "Next selects the other worktree")
             key("ctrl+shift+Page_Down")
             wait(lambda: app("status")["space"] == opened[str(personal)], "Next crosses into personal")
             wait(lambda: selected_top("revealed") == before, "Selecting a folded space expands its folder")
 
-            key("alt+4")
+            key("ctrl+shift+Page_Down")
             wait(lambda: app("status")["space"] == opened[str(notes)], "Select other before showing empty folders")
             before = selected_top("empty-hidden")
             config = json.loads((root / "app/folders.json").read_text())

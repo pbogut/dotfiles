@@ -31,6 +31,7 @@ export default class Projects extends View {
     this.config = { root: "", aliases: {} };
     this.projects = [];
     this.machine = spaces().find((space) => space.active)?.machine ?? null;
+    if (!this.available()) this.machine = null;
     this.query = "";
     this.at = 0;
     this.scroll = VirtualListScrollHandle.new();
@@ -60,7 +61,7 @@ export default class Projects extends View {
   }
 
   cycleMachine(backwards, cx) {
-    const choices = pickerMachines(machines(), this.machine);
+    const choices = pickerMachines(machines());
     const index = choices.indexOf(this.machine);
     this.machine = choices[(index + (backwards ? choices.length - 1 : 1)) % choices.length];
     this.load(cx);
@@ -104,7 +105,12 @@ export default class Projects extends View {
     });
   }
 
+  available() {
+    return pickerMachines(machines()).includes(this.machine);
+  }
+
   rows() {
+    if (!this.available()) return [];
     return projectRows(
       spaces(),
       this.projects,
@@ -121,7 +127,7 @@ export default class Projects extends View {
   }
 
   open(row) {
-    if (!row || this.opened) return;
+    if (!row || this.opened || (row.machine ?? null) !== this.machine || !this.available()) return;
     const command = openProject(row, spaces(), shared("pbogut.projects.spaces"));
     if (!command) return;
     this.close();
@@ -129,7 +135,7 @@ export default class Projects extends View {
   }
 
   newWorktree(row, cx) {
-    if (!row || this.opened) return;
+    if (!row || this.opened || (row.machine ?? null) !== this.machine || !this.available()) return;
     this.worktree = row;
     this.worktreeError = null;
     this.branchInput.set_value("");
@@ -138,7 +144,7 @@ export default class Projects extends View {
   }
 
   createWorktree(cx) {
-    if (this.creating || this.opened) return;
+    if (this.creating || this.opened || !this.available()) return;
     const name = this.branchInput.value();
     this.creating = true;
     this.worktreeError = null;
@@ -236,6 +242,10 @@ export default class Projects extends View {
   }
 
   render() {
+    if (!this.available()) {
+      this.close();
+      return div();
+    }
     if (this.worktree) return this.renderWorktree();
     const t = theme();
     const rows = this.rows();

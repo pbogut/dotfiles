@@ -96,7 +96,8 @@ function find(el, id) {
 
 async function sidebar(spaces, storage = new Map(), shared = new Map()) {
   const tasks = [], moves = [];
-  const state = { config: JSON.stringify(config), remote: [], scrolled: [], notices: [], overlays: [], commands: [], props: {},
+  const remote = [...new Set(spaces.map(s => s.machine).filter(Boolean))].map(name => ({ name, layout: "ready" }));
+  const state = { config: JSON.stringify(config), remote, scrolled: [], notices: [], overlays: [], commands: [], props: {},
     exec: async () => ({ code: 1, stdout: "", stderr: "not a git repository" }) };
   state.now = Date.now();
   state.windowActive = true;
@@ -125,7 +126,7 @@ async function sidebar(spaces, storage = new Map(), shared = new Map()) {
       scroll_to_item: index => state.scrolled.push(index),
     }) } }),
     herdr: mock({
-      spaces: () => spaces, panes: () => [], machines: () => [{ name: null, layout: "ready" }, ...state.remote.map(m => ({ ...m, layout: "ready" }))],
+      spaces: () => spaces, panes: () => [], machines: () => [{ name: null, layout: "ready" }, ...state.remote],
       window: () => ({ active: state.windowActive }), layout: () => ({}), theme: () => ({}),
       run(command, args) {
         state.commands.push({ command, args });
@@ -143,6 +144,7 @@ async function sidebar(spaces, storage = new Map(), shared = new Map()) {
     }),
   };
   const source = new URL("../../../dot_config/herdr-app/mods/pbogut-spaces/main.js", import.meta.url);
+  mods["./availability.js"] = new vm.SourceTextModule(await readFile(new URL("availability.js", source), "utf8"), { context });
   mods["./open-snooze.js"] = new vm.SourceTextModule(await readFile(new URL("open-snooze.js", source), "utf8"), { context });
   mods["./hints.js"] = new vm.SourceTextModule(await readFile(new URL("hints.js", source), "utf8"), { context });
   mods["./snooze-calendar.js"] = new vm.SourceTextModule(await readFile(new URL("snooze-calendar.js", source), "utf8"), { context });
@@ -172,7 +174,7 @@ async function sidebar(spaces, storage = new Map(), shared = new Map()) {
   return { view, state, storage, shared, moves, cx, flush, reload, popup };
 }
 
-test("native indexes follow folder order on each machine, even with folded folders", async () => {
+test("folder sorting changes only local native indexes, even with folded folders", async () => {
   const spaces = [
     { id: "notes", name: "notes", folder: "/notes" },
     { id: "personal", name: "dotfiles", folder: "/repos/github.com/example-personal/dotfiles" },
@@ -181,9 +183,13 @@ test("native indexes follow folder order on each machine, even with folded folde
     { id: "remote-work", name: "api", folder: "/srv/gitlab.com/example-work/api", machine: "server" },
   ];
   const { view, state, cx, moves } = await sidebar(spaces);
-  state.remote = view.machines = [{ name: "server", state: "connected" }];
+  view.machines = [{ name: "server", state: "connected" }];
   let rows = view.grouped({}, false);
-  assert.deepEqual(spaces.map(s => s.id), ["work", "personal", "notes", "remote-work", "remote-personal"]);
+  assert.deepEqual(spaces.map(s => s.id), ["work", "personal", "notes", "remote-personal", "remote-work"]);
+  assert.deepEqual(Array.from(view.ordered(), r => r.w.id), ["work", "personal", "notes", "remote-work", "remote-personal"]);
+  state.now += 1500;
+  view.ordered();
+  assert.ok(moves.every(move => !move.id.startsWith("remote-")));
   assert.equal(rows[view.activeAt].attrs.id[0], "space-work");
   const moved = moves.length;
   const workHeader = rows.find(row => row.attrs.id[0] === 'folder-[null,"work"]');
@@ -201,6 +207,34 @@ test("native indexes follow folder order on each machine, even with folded folde
   spaces.forEach(s => { s.active = s.id === "work"; });
   rows = view.grouped({}, false);
   assert.equal(rows[view.activeAt].attrs.id[0], "space-work", "Switching back reveals the folded folder");
+});
+
+test("a retained layout leaves only the machine row until reconnection finishes", async () => {
+  const app = await sidebar([
+    { id: "local", name: "Local", folder: "/notes" },
+    { id: "server/remote", name: "Remote", folder: "/remote", machine: "server", active: true },
+  ]);
+  // The slow hc listing can still say connected after the layout is unavailable.
+  app.view.machines = [{ name: "server", state: "connected" }];
+  app.view.showEmptyFolders = true;
+  assert.ok(find(app.view.render(app.cx), "space-server/remote"));
+  for (const layout of ["unavailable", "loading"]) {
+    app.state.remote[0].layout = layout;
+    const tree = app.view.render(app.cx);
+    const header = find(tree, "machine-server");
+    assert.ok(header);
+    assert.equal(header.attrs.on_click, undefined);
+    assert.equal(find(tree, "machine-add-server"), undefined);
+    assert.equal(find(tree, "space-server/remote"), undefined);
+    assert.equal(find(tree, 'folder-["server","other"]'), undefined);
+    assert.deepEqual(Array.from(app.shared.get("pbogut.spaces.rows"), r => r.id), ["local"]);
+    assert.deepEqual(Array.from(app.shared.get("pbogut.spaces.hintTargets")), ["local"]);
+    const rail = app.view.grouped({}, true);
+    assert.ok(rail.some(row => find(row, "machine-server")));
+    assert.deepEqual(Array.from(app.view.hintTargets), ["local"]);
+  }
+  app.state.remote[0].layout = "ready";
+  assert.ok(find(app.view.render(app.cx), "space-server/remote"));
 });
 
 test("empty-folder toggle and folding persist across sidebar reloads", async () => {
@@ -370,7 +404,7 @@ test("project folder-header drops move marked worktrees but reject drops across 
   const app = await sidebar(spaces);
   app.shared.set("pbogut.projects.spaces", { main: true, linked: true, remote: true });
   app.view.showEmptyFolders = true;
-  app.state.remote = app.view.machines = [{ name: "server", state: "connected" }];
+  app.view.machines = [{ name: "server", state: "connected" }];
   for (const s of spaces) app.view.projects.set(JSON.stringify([s.machine ?? null, s.folder]), {
     root, directory: `${root}/.bare`, nameLoaded: true,
   });

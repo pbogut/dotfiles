@@ -40,6 +40,7 @@ async function sidebar(list, sort) {
   const shared = new Map(sort ? [["agents.sort", sort]] : []);
   const storage = new Map();
   const state = {
+    machines: ["server", "remote"].map(name => ({ name, layout: "ready" })),
     agents: list, terminals: [], panes: [], props: {}, width: 268, commands: [], overlays: [], order: [],
     spaces: [...new Set(list.map(a => a.space))].map(id => ({
       id, name: id, tabs: list.filter(a => a.space === id).map(a => ({ id: a.tab, name: "oc-1", named: true })),
@@ -59,6 +60,7 @@ async function sidebar(list, sort) {
       v_virtual_list: element, VirtualListScrollHandle: {}, ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     }),
     herdr: mock({
+      machines: () => state.machines,
       agents: () => state.agents, terminals: () => state.terminals, panes: () => state.panes,
       focused: () => ({}), spaces: () => state.spaces, theme: () => ({}), props: () => state.props,
       window: () => ({}), layout: () => ({ id: "sidebar", size: { px: state.width } }),
@@ -70,6 +72,7 @@ async function sidebar(list, sort) {
     }),
   };
   const source = new URL("../../../dot_config/herdr-app/mods/pbogut-agents/main.js", import.meta.url);
+  modules["./availability.js"] = new vm.SourceTextModule(await readFile(new URL("availability.js", source), "utf8"), { context });
   const appearance = new vm.SourceTextModule(await readFile(new URL("appearance.js", source), "utf8"), { context });
   await appearance.link(name => modules[name]);
   const picker = new vm.SourceTextModule(await readFile(new URL("picker.js", source), "utf8"), { context });
@@ -84,6 +87,23 @@ async function sidebar(list, sort) {
   return { view, state, shared, cx, render,
     rows: () => Array.from(find(render(), "ag-list").nodes, row => row.attrs.id[0]) };
 }
+
+test("disconnected machines lose even pinned and urgent agents until the layout returns", async () => {
+  const app = await sidebar([agent("local", "notes", "idle"), agent("server/t1", "server/api", "blocked", { pinned: true })]);
+  app.state.terminals = [{ address: "server/t2", parent: "server/t1", state: "live", status: "working" }];
+  app.render();
+  assert.deepEqual(app.state.order, ["server/t1", "local"]);
+  for (const layout of ["unavailable", "loading"]) {
+    app.state.machines[0].layout = layout;
+    app.render();
+    assert.deepEqual(app.state.order, ["local"]);
+    assert.deepEqual(Array.from(app.shared.get("pbogut.agents.rows"), r => r.address), ["local"]);
+    assert.deepEqual(Array.from(app.shared.get("pbogut.agents.hintTargets")), ["local"]);
+  }
+  app.state.machines[0].layout = "ready";
+  app.render();
+  assert.deepEqual(app.state.order, ["server/t1", "local"]);
+});
 
 test("existing sort selection, pinned agents, and priority navigation survive the custom mod", async () => {
   const app = await sidebar([

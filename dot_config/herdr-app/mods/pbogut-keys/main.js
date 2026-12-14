@@ -23,8 +23,49 @@ import {
 import { pickers, prefixBindings } from "./bindings.js";
 import { assignHints } from "./hints.js";
 import { openSnoozePicker } from "./open-snooze.js";
+import { available } from "./availability.js";
 
 const STATE = "pbogut.sidebar.hints";
+
+// Keep newly arrived targets reachable before the next sidebar render.
+function cycle(live, ordered, current, forward) {
+  const ids = new Set(live);
+  const order = ordered.filter((id) => ids.delete(id)).concat([...ids]);
+  const index = order.indexOf(current);
+  if (index < 0) return forward ? order[0] : order.at(-1);
+  return order[(index + (forward ? 1 : -1) + order.length) % order.length];
+}
+
+function navigate(command) {
+  const ready = available();
+  const forward = command.endsWith("-next");
+  if (command.startsWith("space-")) {
+    const live = spaces().filter(ready.space);
+    const id = cycle(
+      live.map((s) => s.id),
+      (shared("pbogut.spaces.rows") ?? []).map((r) => r.id),
+      live.find((s) => s.active)?.id,
+      forward,
+    );
+    if (id) run("space.select", { id });
+    return;
+  }
+  // Native cycling appends agents omitted by setAgentOrder, including stale
+  // remote ones. Use the same order with those addresses removed.
+  const all = agents();
+  if (all.every(ready.terminal)) return run(forward ? "agent.next" : "agent.prev");
+  const live = all.filter(ready.terminal).map((a) => a.address);
+  const rows = shared("pbogut.agents.rows") ?? [];
+  let current = focused()?.agent;
+  const parents = new Map(terminals().filter((t) => t.parent).map((t) => [t.address, t.parent]));
+  while (parents.has(current)) {
+    const parent = parents.get(current);
+    parents.delete(current);
+    current = parent;
+  }
+  const terminal = cycle(live, rows.filter((r) => !r.depth).map((r) => r.address), current, forward);
+  if (terminal) run("agent.focus", { terminal });
+}
 
 export default class Shortcuts extends View {
   init(_props, cx) {
@@ -49,8 +90,12 @@ export default class Shortcuts extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
+        if (["space-next", "space-prev", "agent-next", "agent-prev"].includes(command)) {
+          navigate(command);
+          continue;
+        }
         if (command === "snooze-current") {
-          const space = spaces().find((s) => s.active);
+          const space = spaces().find((s) => s.active && available().space(s));
           if (space) openSnoozePicker(space.id);
           continue;
         }
@@ -253,6 +298,7 @@ export default class Shortcuts extends View {
 
   choose(mode, id) {
     this.dismiss();
+    if (!available().address(id)) return;
     if (mode === "spaces") {
       if (spaces().some((s) => s.id === id)) run("space.select", { id });
     } else if (

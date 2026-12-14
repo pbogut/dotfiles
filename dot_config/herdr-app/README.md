@@ -611,9 +611,14 @@ managed configuration.
 
 Click a folder header to fold it. The folder button beside + shows or hides empty
 folders; they start hidden. Folding and the empty-folder preference survive App
-restarts. Native space order follows folder order, so Alt+1…9 and previous/next
-space shortcuts include collapsed spaces in that order. Switching to a hidden
-space expands its folder and machine and scrolls its row into view.
+restarts. Ctrl+Shift+PageUp/PageDown follows sidebar order, including folded
+spaces. Switching to a folded space expands its folder and machine and scrolls
+its row into view. Only the local machine automatically sorts its native spaces.
+Viewing a remote machine never writes the viewer's folder order back to it.
+
+A disconnected machine shows only its status row. Its spaces and agents stay
+out of the sidebars, pickers, and next/previous shortcuts until Herdr loads a
+fresh layout. The project picker closes if its selected machine disconnects.
 
 Drag a space onto a folder header to assign it to that folder.
 An ordinary space moves independently, even when a project uses the same directory.

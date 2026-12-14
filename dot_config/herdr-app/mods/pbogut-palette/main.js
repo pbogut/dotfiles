@@ -350,6 +350,8 @@ export default class Palette extends View {
           command: { name: "mod.clone", args: {} },
         },
       });
+    } else if (shared("layout") === "pbogut" && /^(space|agent)\.(next|prev)$/.test(e.name)) {
+      run(`pbogut-keys.${e.name.replace(".", "-")}`, {});
     } else {
       run(
         e.name,

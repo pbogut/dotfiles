@@ -44,6 +44,7 @@ import {
 } from "./snooze.js";
 import SpacePicker from "./picker.js";
 import { configuredName, machinePaths, projectDefinition, readDefinition } from "./definition.js";
+import { available } from "./availability.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -204,7 +205,7 @@ export default class Spaces extends View {
             const project = JSON.parse(decodeURIComponent(command.slice(7)));
             if (!project.folder?.startsWith("/")) continue;
             this.projectReloads.add(projectKey(project));
-            this.refreshProjects(spaces(), cx);
+            this.refreshProjects(spaces().filter(available().space), cx);
           } catch {}
         }
       });
@@ -310,7 +311,7 @@ export default class Spaces extends View {
 
   checkNew(cx) {
     const now = Date.now();
-    const sp = spaces();
+    const sp = spaces().filter(available().space);
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
     const due = this.due(now, sp, panes());
     if (due.size) this.refreshGit(due, cx);
@@ -635,16 +636,14 @@ export default class Spaces extends View {
     return (
       this.ordering &&
       now - this.ordering.at >= 1000 &&
-      this.ordering.machines.every((name) =>
-        machines().some((m) => m.name === name && m.layout === "ready"),
-      )
+      machines().some((m) => !m.name && m.layout === "ready")
     );
   }
 
   // Spaces in folder order, each worktree space under its main checkout's.
   // Updating core order also makes numbered and next/previous shortcuts agree.
   ordered() {
-    const sp = spaces(),
+    const sp = spaces().filter(available().space),
       ps = panes();
     const ready = (w) =>
       this.shown.has(w.id) ||
@@ -673,24 +672,21 @@ export default class Spaces extends View {
       kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
     }
     out = orderFolders(out, this.folderConfig);
-    // Simulate the batch so later indexes include earlier moves. An attempted
-    // write can lose a sync conflict: allow the echo to settle before retrying.
-    const order = sp.map((w) => w.id);
-    const target = out.map((r) => r.w.id);
-    const key = JSON.stringify([order, target, machines()]);
+    // Only the owner may auto-sort its block. Herdr always puts local spaces
+    // first, so these indexes don't depend on any retained remote layouts.
+    const order = sp.filter((w) => !w.machine).map((w) => w.id);
+    const target = out.filter((r) => !r.w.machine).map((r) => r.w.id);
+    const key = JSON.stringify([order, target]);
     if (order.every((id, i) => id === target[i])) {
       this.ordering = null;
     } else if (this.ordering?.key !== key || this.orderingDue(Date.now())) {
-      const moved = new Set();
-      this.ordering = { key, at: Date.now(), machines: [] };
-      for (let i = 0; i < out.length; i++) {
-        const from = order.indexOf(out[i].w.id);
+      this.ordering = { key, at: Date.now() };
+      for (let i = 0; i < target.length; i++) {
+        const from = order.indexOf(target[i]);
         if (from === i) continue;
-        run("space.move", { id: out[i].w.id, index: i + 1 });
-        moved.add(out[i].w.machine ?? null);
+        run("space.move", { id: target[i], index: i + 1 });
         order.splice(i, 0, order.splice(from, 1)[0]);
       }
-      this.ordering.machines = [...moved];
     }
     return out.map((r, i) => ({ ...r, i })).filter((r) => this.shown.has(r.w.id));
   }
@@ -800,7 +796,7 @@ export default class Spaces extends View {
     let before = 0;
     const remote = [
       ...new Set([
-        ...rows.map((r) => r.w.machine).filter(Boolean),
+        ...machines().map((m) => m.name).filter(Boolean),
         ...this.machines.map((m) => m.name),
         ...Object.keys(this.reconnecting),
       ]),
@@ -835,9 +831,11 @@ export default class Spaces extends View {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
       const repair = this.reconnecting[m];
       const machine = this.machines.find((k) => k.name === m) ?? repair?.machine;
-      const connected = !m || machine?.state === "connected";
-      const rebuilt = this.rebuilt(machine) || !!repair;
-      const login = machine?.state === "needs_login" ? `hc machine login ${m}` : null;
+      const layout = machines().find((k) => k.name === m)?.layout;
+      const connected = !m || layout === "ready";
+      const rebuilt = !connected && (this.rebuilt(machine) || !!repair);
+      const status = layout === "loading" ? "Loading…" : machine?.state === "needs_login"
+        ? "needs login" : machine?.state === "needs_update" ? "needs update" : "disconnected";
       const folded = this.folded.has(m);
       const icon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`)
         .size(13)
@@ -866,26 +864,16 @@ export default class Spaces extends View {
             .w(RAIL_CELL)
             .justify_center()
             .rounded(6)
-            .tooltip(
-              login
-                ? `${m} needs a login: run ${login}. Click for Copy.`
-                : m
-                  ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}`
-                  : "This computer",
-            ),
+            .tooltip(m ? `${m} · ${connected ? "connected" : status}` : "This computer"),
         )
-        .cursor_pointer()
-        .hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => {
-          if (collapsed && login) {
-            run("app.settings", { section: "machines" });
-            return;
-          }
-          folded ? this.folded.delete(m) : this.folded.add(m);
-          localStorage.setItem("machines.folded", JSON.stringify([...this.folded]));
-          cx.notify();
-        })
-        .when(machine?.keeps_running_after_logout === false, (el) =>
+        .when(connected, (el) =>
+          el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => {
+            folded ? this.folded.delete(m) : this.folded.add(m);
+            localStorage.setItem("machines.folded", JSON.stringify([...this.folded]));
+            cx.notify();
+          }),
+        )
+        .when(connected && machine?.keeps_running_after_logout === false, (el) =>
           el.child(
             div()
               .id(`machine-logout-${m}`)
@@ -917,12 +905,8 @@ export default class Spaces extends View {
                 .truncate()
                 .child(m ?? "This computer"),
             )
-            .when(!connected && !rebuilt && !login, (el) =>
-              el.child(
-                div()
-                  .flex_none()
-                  .child((machine?.state ?? "asleep").replace(/_/g, " ")),
-              ),
+            .when(!connected && !rebuilt, (el) =>
+              el.child(div().flex_none().child(status)),
             )
             .when(rebuilt, (el) =>
               el.child(
@@ -975,12 +959,19 @@ export default class Spaces extends View {
                 .flex_none()
                 .bg(connected ? t.ansi2 : t.dim),
             )
-            .child(
-              svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`)
-                .size(11)
-                .flex_none(),
+            .when(connected, (el) =>
+              el.child(
+                svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`)
+                  .size(11)
+                  .flex_none(),
+              ),
             ),
         );
+      const cell = collapsed ? railCell : (el) => el;
+      if (!connected) {
+        before += 1;
+        return [cell(head)];
+      }
       const empty = h_flex()
         .id(`machine-new-${m ?? "local"}`)
         .h(28)
@@ -1013,67 +1004,15 @@ export default class Spaces extends View {
         .when(!collapsed, (el) =>
           el.child(svg("mods/workspace-chrome/plus.svg").size(12)).child("New space there"),
         );
-      if (!collapsed && rebuilt) {
-        before += 1;
-        return [head];
-      }
-      const cell = collapsed ? railCell : (el) => el;
-      const guidance =
-        !collapsed && login
-          ? [
-              v_flex()
-                .px(8)
-                .pb(6)
-                .gap(3)
-                .flex_none()
-                .child(div().text_size(11).text_color(t.blocked).child("needs a login: run"))
-                .child(
-                  h_flex()
-                    .gap(5)
-                    .items_center()
-                    .child(
-                      div()
-                        .flex_1()
-                        .min_w(0)
-                        .truncate()
-                        .tooltip(login)
-                        .text_size(11)
-                        .text_color(t.muted)
-                        .child(login),
-                    )
-                    .child(
-                      div()
-                        .id(`machine-login-copy-${m}`)
-                        .flex_none()
-                        .px(5)
-                        .py(2)
-                        .rounded(4)
-                        .text_size(11)
-                        .text_color(t.foreground)
-                        .bg(t.raised)
-                        .cursor_pointer()
-                        .hover((s) => s.bg(t.hover))
-                        .on_click((_e, cx) => {
-                          cx.stop_propagation();
-                          cx.write_to_clipboard(login);
-                          this.copiedLogin = login;
-                          cx.notify();
-                        })
-                        .child(this.copiedLogin === login ? "Copied" : "Copy"),
-                    ),
-                ),
-            ]
-          : [];
       const group = folded
         ? { items: [], activeAt: -1 }
         : this.foldered(mine, m, t, collapsed, draw);
       const items = [
         cell(head),
-        ...guidance,
         ...group.items,
         ...(!folded && !mine.length ? [loading(m) ? loadingRow(m) : cell(empty)] : []),
       ];
-      if (group.activeAt >= 0) this.activeAt = before + 1 + guidance.length + group.activeAt;
+      if (group.activeAt >= 0) this.activeAt = before + 1 + group.activeAt;
       before += items.length;
       return items;
     });
@@ -1316,7 +1255,7 @@ export default class Spaces extends View {
     const hidden = shared("pbogut.folders.hidden") ?? [];
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
     const sp = spaces();
-    this.refreshProjects(sp, cx);
+    this.refreshProjects(sp.filter(available().space), cx);
     const ids = new Set(sp.map((p) => p.id));
     const kept = Object.fromEntries(
       Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)),

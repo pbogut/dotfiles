@@ -12,7 +12,7 @@ import {
   spaces,
   terminals,
   run,
-  hc,
+  machines,
   theme,
   settings,
   props,
@@ -21,6 +21,7 @@ import {
   shared,
   setShared,
 } from "herdr";
+import { available } from "./availability.js";
 
 const MARK = {
   ansi6: "#22a99a",
@@ -81,18 +82,7 @@ export default class Picker extends View {
     this.at = null;
     this.scroll = 0;
     this.showEarlier = false;
-    this.machines = [];
     this.handle = cx.focus_handle();
-    cx.spawn(async (cx) => {
-      try {
-        const r = await hc(["machine", "ls", "--json"]);
-        if (r.code === 0)
-          this.machines = (JSON.parse(r.stdout).machines ?? [])
-            .filter((m) => m.state === "connected" && !m.temporary)
-            .map((m) => m.name);
-      } catch {}
-      cx.notify();
-    });
   }
 
   close() {
@@ -101,7 +91,8 @@ export default class Picker extends View {
 
   rows() {
     const f = this.filter.toLowerCase();
-    const all = agents();
+    const ready = available();
+    const all = agents().filter(ready.terminal);
     const live = terminals().filter((x) => x.state === "live");
     const teamOf = (addrs) => {
       let n = 0;
@@ -109,7 +100,7 @@ export default class Picker extends View {
       addrs.forEach(walk);
       return n;
     };
-    const groups = spaces().map((w) => {
+    const groups = spaces().filter(ready.space).map((w) => {
       const ctxs = w.tabs
         .map((ctx) => {
           const mine = all.filter((a) => a.tab === ctx.id);
@@ -138,14 +129,15 @@ export default class Picker extends View {
       out.push({ kind: "earlier", count: quiet.length });
       if (this.showEarlier || f) quiet.forEach(add);
     }
-    out.push({ kind: "new" });
+    if (groups.some((p) => p.w.active)) out.push({ kind: "new" });
     out.push({ kind: "space", machine: null });
-    for (const m of this.machines) out.push({ kind: "space", machine: m });
+    for (const m of machines())
+      if (m.name && ready.machine(m.name)) out.push({ kind: "space", machine: m.name });
     return out;
   }
 
   go(r, cx) {
-    if (!r) return;
+    if (!r || !available().machine(r.w?.machine ?? r.machine)) return;
     if (r.kind === "earlier") {
       this.at = this.rows()
         .filter((r) => r.kind !== "head")

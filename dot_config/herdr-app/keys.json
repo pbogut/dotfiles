@@ -51,6 +51,10 @@
     "shift-f2": "space.rename"
   },
   "layout:pbogut": {
+    "ctrl-shift-pagedown": "pbogut-keys.space-next",
+    "ctrl-shift-pageup": "pbogut-keys.space-prev",
+    "alt-down": "pbogut-keys.agent-next",
+    "alt-up": "pbogut-keys.agent-prev",
     "ctrl-alt-d": "pbogut-tabs.last",
     "ctrl-alt-o": "pbogut-tabs.last-oc",
     "alt-u": "pbogut-keys.links",

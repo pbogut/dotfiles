@@ -57,11 +57,22 @@ async function fixture(active = null) {
     async cycle(backwards = false) { view.cycleMachine(backwards, cx); await settle(); } };
 }
 
-test("machine choices keep local first and the current machine visible if disconnected", () => {
+test("machine choices skip disconnected and loading machines", () => {
   assert.deepEqual(pickerMachines([
     { name: null, layout: "ready" }, { name: "vps", layout: "ready" },
     { name: "offline", layout: "unavailable" }, { name: "loading", layout: "loading" },
-  ], "offline"), [null, "vps", "offline"]);
+  ]), [null, "vps"]);
+});
+
+test("disconnect hides cached and late project rows and invalidates a pending selection", async () => {
+  const app = await fixture("vps");
+  const stale = app.view.rows()[0];
+  app.machines[1].layout = "unavailable";
+  app.requests[0].resolve(ok("/remote/new\n"));
+  await settle();
+  assert.deepEqual(plain(app.view.rows()), []);
+  app.view.open(stale);
+  assert.deepEqual(app.commands, []);
 });
 
 test("remote paths come from that host and failures never fall back to local paths", async () => {

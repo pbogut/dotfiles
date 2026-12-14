@@ -28,6 +28,7 @@ async function fixture(name = "pbogut-keys", checking = false, overlay = true, e
   let resolveCommand;
   const commands = [];
   const shared = new Map();
+  const machines = [], spaces = [], agents = [];
   function sendCommand(command) {
     if (resolveCommand) {
       const resolve = resolveCommand;
@@ -39,8 +40,9 @@ async function fixture(name = "pbogut-keys", checking = false, overlay = true, e
     window: () => ({ active: true }),
     shared: key => shared.get(key),
     setShared: (key, value) => shared.set(key, value),
-    agents: () => [],
-    spaces: () => [],
+    machines: () => machines,
+    agents: () => agents,
+    spaces: () => spaces,
     appHome: () => "/app",
     checking: () => checking,
     closeOverlay: () => { calls.push(["close"]); view.close?.(); },
@@ -106,6 +108,7 @@ async function fixture(name = "pbogut-keys", checking = false, overlay = true, e
   }
   const modules = {
     herdr: mock(host),
+    "./availability.js": new vm.SourceTextModule(await readFile(new URL("availability.js", root), "utf8"), { context }),
     "gpui-kit": mock({ View: class {}, div: () => element }),
     "gpui-base": mock({ v_flex: () => element, h_flex: () => element }),
     "./bindings.js": new vm.SourceTextModule(await readFile(new URL("bindings.js", root), "utf8"), { context }),
@@ -132,7 +135,7 @@ async function fixture(name = "pbogut-keys", checking = false, overlay = true, e
   calls.length = 0;
   tasks.length = 0;
   return {
-    view, terminal, pane, focus, config, calls, tasks,
+    view, terminal, pane, focus, config, calls, tasks, machines, spaces, agents, shared,
     command: async (command) => {
       sendCommand(command);
       await new Promise(setImmediate);
@@ -144,6 +147,24 @@ async function fixture(name = "pbogut-keys", checking = false, overlay = true, e
     rows: (rows) => { readTerminal = (from, count) => ({ total: rows.length, rows: rows.slice(from, from + count) }); },
   };
 }
+
+test("cycling skips retained targets in both directions and follows the connected sidebar order", async () => {
+  const app = await fixture("pbogut-keys", false, false);
+  app.machines.push({ name: "pc", layout: "unavailable" }, { name: "dev", layout: "ready" });
+  app.spaces.push({ id: "local", active: true }, { id: "pc/a", machine: "pc" },
+    { id: "dev/b", machine: "dev" }, { id: "dev/c", machine: "dev" });
+  app.shared.set("pbogut.spaces.rows", ["local", "pc/a", "dev/c", "dev/b"].map(id => ({ id })));
+  app.agents.push(...["t1", "pc/t2", "dev/t3"].map(address => ({ address })));
+  app.focus.agent = "t1";
+  for (const command of ["space-next", "space-prev", "agent-next", "agent-prev"]) await app.command(command);
+  assert.deepEqual(app.calls, [
+    ["space.select", { id: "dev/c" }], ["space.select", { id: "dev/b" }],
+    ["agent.focus", { terminal: "dev/t3" }], ["agent.focus", { terminal: "dev/t3" }],
+  ]);
+  app.machines[0].layout = "ready";
+  await app.command("space-next");
+  assert.deepEqual(app.calls.at(-1), ["space.select", { id: "pc/a" }]);
+});
 
 test("prefix closes the native overlay before running each action", async () => {
   for (const [key, command, direction] of [

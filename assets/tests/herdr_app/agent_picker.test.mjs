@@ -22,6 +22,7 @@ const text = el => walk(el).filter(node => typeof node === "string").join(" ");
 async function picker() {
   const state = {
     current: "local", calls: [], scrolled: [], overlays: [],
+    machines: [{ name: "server", layout: "ready" }],
     agents: [
       { address: "local", space: "s-local", space_name: "raw-local", status: "working",
         program: { name: "OpenCode", icon: "icons/opencode.svg", tint: true } },
@@ -56,6 +57,7 @@ async function picker() {
       VirtualListScrollHandle: { new: () => ({ scroll_to_item: index => state.scrolled.push(index) }) },
     }),
     herdr: mock({
+      machines: () => state.machines,
       agents: () => state.agents, terminals: () => state.terminals, spaces: () => state.spaces,
       focused: () => ({ agent: state.current }), shared: key => shared.get(key),
       settings: () => ({ zoom: 1 }), theme: () => ({ working: "#00ff00", foreground: "#ffffff" }),
@@ -65,6 +67,7 @@ async function picker() {
     }),
   };
   const source = new URL("../../../dot_config/herdr-app/mods/pbogut-agents/picker.js", import.meta.url);
+  modules["./availability.js"] = new vm.SourceTextModule(await readFile(new URL("availability.js", source), "utf8"), { context });
   const appearance = new vm.SourceTextModule(await readFile(new URL("appearance.js", source), "utf8"), { context });
   await appearance.link(name => modules[name]);
   const main = new vm.SourceTextModule(await readFile(source, "utf8"), { context });
@@ -84,6 +87,17 @@ async function picker() {
     click(address) { find(render(), "agent-picker-list").attrs.on_item_click[0](address); },
   };
 }
+
+test("disconnect drops stale agents and children even while the picker is open", async () => {
+  const app = await picker();
+  const stale = app.view.rows()[0];
+  app.shared.get("pbogut.agents.rows").push({ ...stale, parent: stale.address, address: "server/child" });
+  app.state.terminals.push({ address: "server/child", parent: stale.address, state: "live" });
+  app.state.machines[0].layout = "unavailable";
+  assert.deepEqual(app.ids(), ["local"]);
+  app.view.open(stale);
+  assert.deepEqual(app.state.calls, []);
+});
 
 test("picker follows the published sidebar order, starts on the current agent, and searches both lines", async () => {
   const app = await picker();
