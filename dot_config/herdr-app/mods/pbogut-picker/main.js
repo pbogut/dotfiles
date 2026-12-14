@@ -58,28 +58,29 @@ function spaceColor(t, p) {
   return c.startsWith("#") ? c : (MARK[c] ?? t[c]);
 }
 
+// Never let a disappearing tab turn Enter into a different action.
+function rowKey(row) {
+  if (row.kind === "ctx") return `tab:${row.ctx.id}`;
+  if (row.kind === "space") return `space:${row.machine ?? ""}`;
+  if (row.kind === "new") return `new:${row.w.id}`;
+  return row.kind;
+}
+
 export default class Picker extends View {
   init(_props, cx) {
     this.filter = "";
     this.input = InputState.new({ placeholder: "Go to a tab, space or agent…" });
     this.input.on("change", (_e, cx) => {
       this.filter = this.input.value();
-      this.at = this.filter
-        ? Math.max(
-            0,
-            this.rows()
-              .filter((r) => r.kind !== "head")
-              .findIndex((r) => r.kind === "ctx"),
-          )
-        : 0;
+      const rows = this.rows().filter((r) => r.kind !== "head");
+      const match = this.filter ? rows.find((r) => r.kind === "ctx") : null;
+      this.selected = rowKey(match ?? rows[0]);
       cx.notify();
     });
-    this.input.on("submit", (_e, cx) =>
-      this.go(this.rows().filter((r) => r.kind !== "head")[this.at], cx),
-    );
+    this.input.on("submit", (_e, cx) => this.go(this.selected, cx));
     this.input.focus();
     cx.timer.after(600, () => this.input.focus());
-    this.at = null;
+    this.selected = null;
     this.scroll = 0;
     this.showEarlier = false;
     this.handle = cx.focus_handle();
@@ -129,19 +130,19 @@ export default class Picker extends View {
       out.push({ kind: "earlier", count: quiet.length });
       if (this.showEarlier || f) quiet.forEach(add);
     }
-    if (groups.some((p) => p.w.active)) out.push({ kind: "new" });
+    const active = groups.find((p) => p.w.active);
+    if (active) out.push({ kind: "new", w: active.w });
     out.push({ kind: "space", machine: null });
     for (const m of machines())
       if (m.name && ready.machine(m.name)) out.push({ kind: "space", machine: m.name });
     return out;
   }
 
-  go(r, cx) {
-    if (!r || !available().machine(r.w?.machine ?? r.machine)) return;
+  go(key, cx) {
+    const r = this.rows().find((row) => rowKey(row) === key);
+    if (!r) return;
     if (r.kind === "earlier") {
-      this.at = this.rows()
-        .filter((r) => r.kind !== "head")
-        .findIndex((r) => r.kind === "earlier");
+      this.selected = key;
       this.showEarlier = !this.showEarlier;
       this.input.focus();
       cx.notify();
@@ -172,13 +173,12 @@ export default class Picker extends View {
     const rows = this.rows();
     const pickable = rows.filter((r) => r.kind !== "head");
     // Opens on where you are.
-    if (this.at === null)
-      this.at = Math.max(
-        0,
-        pickable.findIndex((r) => r.kind === "ctx" && r.w.active && r.ctx.active),
+    if (this.selected === null)
+      this.selected = rowKey(
+        pickable.find((r) => r.kind === "ctx" && r.w.active && r.ctx.active) ?? pickable[0],
       );
-    this.at = Math.min(this.at, pickable.length - 1);
-    const sel = pickable[this.at];
+    const at = pickable.findIndex((r) => rowKey(r) === this.selected);
+    const sel = pickable[at];
     // One continuous strip: each row (and the group title before it) at a fixed
     // y. Scrolling moves the strip only as far as it takes to keep the selected
     // row in view, so the arrows can't run the selection off the list.
@@ -250,7 +250,7 @@ export default class Picker extends View {
           .cursor_pointer()
           .when(r === sel, (el) => el.bg(t.hover).text_color(t.foreground))
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => this.go(r, cx))
+          .on_click((_e, cx) => this.go(rowKey(r), cx))
           .child(
             `earlier: ${r.count} quiet space${r.count > 1 ? "s" : ""} ${this.showEarlier ? "▴" : "▾"}`,
           );
@@ -272,7 +272,7 @@ export default class Picker extends View {
           .cursor_pointer()
           .when(on, (el) => el.bg(t.hover))
           .hover((s) => s.bg(t.hover))
-          .on_click(() => this.go(r))
+          .on_click(() => this.go(rowKey(r)))
           .child(div().w(12).child("+"))
           .child(label);
       }
@@ -289,7 +289,7 @@ export default class Picker extends View {
         .cursor_pointer()
         .when(on, (el) => el.bg(t.hover))
         .hover((s) => s.bg(t.hover))
-        .on_click(() => this.go(r))
+        .on_click(() => this.go(rowKey(r)))
         .child(this.glyph(t, r.ctx.status))
         .child(
           div()
@@ -325,12 +325,15 @@ export default class Picker extends View {
       .on_key_down((e, cx) => {
         const k = e.keystroke === "ctrl-j" ? "down" : e.keystroke === "ctrl-k" ? "up" : e.key;
         if (k === "escape") return this.close();
-        if (k === "down") this.at = (this.at + 1) % pickable.length;
-        else if (k === "up") this.at = (this.at + pickable.length - 1) % pickable.length;
-        else if (k === "d" && e.modifiers.control) {
-          if (sel?.kind === "ctx") {
+        if (k === "down" || k === "up") {
+          const index = pickable.findIndex((r) => rowKey(r) === this.selected);
+          const next = k === "down" ? index + 1 : Math.max(0, index) - 1;
+          this.selected = rowKey(pickable[(next + pickable.length) % pickable.length]);
+        } else if (k === "d" && e.modifiers.control) {
+          const target = this.rows().find((r) => rowKey(r) === this.selected);
+          if (target?.kind === "ctx") {
             this.close();
-            run("tab.close", { id: sel.ctx.id });
+            run("tab.close", { id: target.ctx.id });
           }
         } else return;
         cx.stop_propagation();
@@ -384,17 +387,19 @@ export default class Picker extends View {
             el.overflow_hidden().on_scroll_wheel((e, cx) => {
               this.scroll = Math.max(0, Math.min(this.scroll - e.delta.y, maxScroll));
               // The selection follows the wheel, so the next frame doesn't scroll back to it.
+              let index = Math.max(0, at);
               while (
-                this.at < pickable.length - 1 &&
-                tops[rows.indexOf(pickable[this.at])] < this.scroll
+                index < pickable.length - 1 &&
+                tops[rows.indexOf(pickable[index])] < this.scroll
               )
-                this.at++;
+                index++;
               while (
-                this.at > 0 &&
-                tops[rows.indexOf(pickable[this.at])] + (H[pickable[this.at].kind] ?? 32) >
+                index > 0 &&
+                tops[rows.indexOf(pickable[index])] + (H[pickable[index].kind] ?? 32) >
                   this.scroll + height
               )
-                this.at--;
+                index--;
+              this.selected = rowKey(pickable[index]);
               cx.notify();
             }),
           )

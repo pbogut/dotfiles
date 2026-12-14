@@ -783,12 +783,13 @@ export default class Spaces extends View {
   // The rows, under machine headers, then folder headers.
   grouped(t, collapsed) {
     const rows = this.ordered();
+    const fromIndex = this.pressed === null ? -1 : (rows.find((r) => r.w.id === this.pressed)?.i ?? -1);
     this.publishRows(rows, t);
     this.revealFolder(rows);
     this.hintTargets = [];
     const draw = (r) => {
       this.hintTargets.push(r.w.id);
-      return collapsed ? this.compact(r, t) : this.row(r, t);
+      return collapsed ? this.compact(r, t) : this.row(r, t, fromIndex);
     };
     // Where the active space's row lands among the children this returns: the list scrolls by its direct
     // children, and machine headers, login notes and loading rows count too.
@@ -1092,12 +1093,11 @@ export default class Spaces extends View {
     return this.hintState ? this.hintState.selected === w.id : w.active;
   }
 
-  row({ w, i, g, tree, snooze }, t) {
+  row({ w, i, g, tree, snooze }, t, fromIndex = -1) {
     const tip = snoozeTooltip(snooze);
     const on = this.isSelected(w);
     const name = this.name(w);
     const icon = this.icon(w, tree, t);
-    const fromIndex = this.pressed === null ? -1 : spaces().findIndex((s) => s.id === this.pressed);
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -1110,7 +1110,7 @@ export default class Spaces extends View {
       .when(on, (el) => el.bg(t.selected))
       .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
-      .when(this.pressed !== null && this.over === w.id && this.pressed !== w.id, (el) =>
+      .when(fromIndex >= 0 && this.over === w.id && this.pressed !== w.id, (el) =>
         el.child(
           div()
             .absolute()

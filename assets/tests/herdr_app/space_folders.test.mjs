@@ -394,6 +394,25 @@ test("an early drop resolves the common directory; a failed remote lookup never 
   assert.match(app.state.notices.at(-1).body, /offline/);
 });
 
+test("drag markers use sidebar positions while drops use native indexes with retained spaces", async () => {
+  const app = await sidebar([
+    { id: "away/1", name: "Hidden", machine: "away", folder: "/notes" },
+    { id: "away/2", name: "Hidden", machine: "away", folder: "/notes" },
+    { id: "pc/a", name: "First", machine: "pc", folder: "/notes" },
+    { id: "pc/b", name: "Second", machine: "pc", folder: "/notes" },
+  ]);
+  app.state.remote[0].layout = "unavailable";
+  const row = id => find(app.view.render(app.cx), `space-pc/${id}`);
+  row("a").attrs["on_mouse_down:left"]();
+  row("b").attrs.on_mouse_move[0](null, app.cx);
+  const destination = row("b");
+  const line = destination.nodes.find(n => n?.attrs?.h?.[0] === 2);
+  assert.equal(line.attrs.bottom?.[0], 0);
+  assert.equal(line.attrs.top, undefined);
+  destination.attrs["on_mouse_up:left"](null, app.cx);
+  assert.deepEqual(Array.from(app.moves, m => [m.id, m.index]), [["pc/a", 4]]);
+});
+
 test("project folder-header drops move marked worktrees but reject drops across machines", async () => {
   const root = "/repos/gitlab.com/example-work/app";
   const spaces = [
