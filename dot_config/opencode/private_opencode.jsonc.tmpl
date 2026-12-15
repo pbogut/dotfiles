@@ -2,8 +2,8 @@
   "$schema": "https://opencode.ai/config.json",
   "default_agent": "plan",
   "agents": {
-    "build": { "model": "openai/gpt-6.2-astra#xhigh" },
-    "plan": { "model": "openai/gpt-6.2-astra#xhigh" },
+    "build": { "model": "openai/gpt-6.3-astra#xhigh" },
+    "plan": { "model": "openai/gpt-6.3-astra#xhigh" },
     "chat": {
       "mode": "primary",
       "hidden": true,
@@ -82,8 +82,24 @@
           "--cdp-endpoint=http://127.0.0.1:9225",
           "--output-dir=/tmp/pbogut/opencode/playwright/ferdium"
         ]
+      },
+      "browse": {
+        "type": "local",
+        "command": [
+          "{{ .chezmoi.homeDir }}/.local/bin/browse",
+          "mcp"
+        ],
+        "cwd": "{{ .chezmoi.homeDir }}",
+        "pool": true,
+        "environment": {
+          "OPENCODE_BROWSER_RUNTIME": "auto-update"
+        }
       }
-    }
+    },
+    "savecraft": {
+      "type": "remote",
+      "url": "https://mcp.savecraft.gg"
+    },
   },
   "plugins": [
     "-opencode.fork-notice",
