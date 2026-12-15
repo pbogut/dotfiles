@@ -7,6 +7,8 @@
 set -e
 
 mise plugins install php https://github.com/pbogut/mise-php-nix.git --force
+mise plugins install laravel https://github.com/verzly/mise-laravel || true
+
 {{ range .packages.mise -}}
 mise use -g {{ . }}
 {{ end -}}
