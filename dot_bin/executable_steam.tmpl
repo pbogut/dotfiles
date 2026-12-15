@@ -1,8 +1,12 @@
 #!/bin/sh
+if pgrep -f "/home/pbogut/.local/share/Steam/steamrt64/steam" 2>&1 > /dev/null; then
+    exec /usr/lib/steam/steam "$@"
+    exit 0
+fi
 # {{- if eq .chezmoi.hostname "redeye" }} redeye [[[
 shadowplay --fullscreen DP-1 &
 # ]]] {{- end }}
-exec /usr/lib/steam/steam "$@"
+/usr/lib/steam/steam "$@"
 # {{- if eq .chezmoi.hostname "redeye" }} redeye [[[
 shadowplay --kill
 # ]]] {{- end }}
