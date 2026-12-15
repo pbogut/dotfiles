@@ -1,0 +1,78 @@
+#!/bin/bash
+#=================================================
+# name:   screen-record
+# author: Pawel Bogut <http://pbogut.me>
+# date:   10/01/2018
+#=================================================
+# Only manage recordings launched by this script.
+recorder=(-u "$UID" --env SCREEN_RECORD=1 -x wf-recorder)
+
+recording() {
+	pgrep --quiet "${recorder[@]}"
+}
+
+update_dms() {
+	timeout 2s dms ipc call screen-record setState "$1" >/dev/null 2>&1 || :
+}
+
+usage() {
+	echo "Usage: screen-record [start|stop|status|toggle] [--audio]" >&2
+	exit 2
+}
+
+action=
+audio=()
+for arg in "$@"; do
+	case $arg in
+		--audio) audio=(--audio) ;;
+		start | stop | status | toggle)
+			[[ -z $action ]] || usage
+			action=$arg
+			;;
+		*) usage ;;
+	esac
+done
+
+case ${action:-toggle} in
+	status)
+		if recording; then echo recording; else echo idle; fi
+		exit 0
+		;;
+	stop | toggle)
+		if recording; then
+			pkill -INT "${recorder[@]}"
+			exit $?
+		fi
+		[[ $action == stop ]] && exit 0
+		;;
+	start) recording && exit 0 ;;
+esac
+
+# Serialize selection and recording, including the final idle update.
+exec 9>"${XDG_RUNTIME_DIR:-/run/user/$UID}/screen-record.lock" || exit 1
+flock -n 9 || exit 0
+
+geometry=$(slurp) || exit 0
+[[ -n "$geometry" ]] || exit 0
+
+mkdir -p "$HOME/Videos/screenrecords" || exit 1
+filename="$HOME/Videos/screenrecords/screenrecord_from_$(date +%Y-%m-%d_%H-%M-%S).mp4"
+SCREEN_RECORD=1 wf-recorder "${audio[@]}" -g "$geometry" -f "$filename" &
+pid=$!
+trap 'kill -INT "$pid" 2>/dev/null || :' INT TERM HUP
+update_dms recording
+# A signal to this wrapper interrupts wait before the recorder finishes saving.
+while true; do
+	wait "$pid"
+	result=$?
+	kill -0 "$pid" 2>/dev/null || break
+done
+trap - INT TERM HUP
+update_dms idle
+exec 9>&-
+
+[[ $result == 0 && -s "$filename" ]] || exit 1
+message=$(du -h "$filename" | awk '{print "Video saved: " $2 "\nTotal size: " $1 }')
+echo "$message"
+notify-send "Screen recording" "$message" -i camera-video
+lf-term "$filename"

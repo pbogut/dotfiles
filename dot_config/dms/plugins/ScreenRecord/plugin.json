@@ -1,0 +1,17 @@
+{
+  "id": "screenRecord",
+  "name": "Screen Recording",
+  "description": "Show an active screen recording and click to stop it.",
+  "version": "1.0.0",
+  "author": "Pawel Bogut",
+  "type": "composite",
+  "capabilities": ["daemon", "dankbar-widget"],
+  "components": {
+    "daemon": "./ScreenRecordDaemon.qml",
+    "widget": "./ScreenRecordWidget.qml"
+  },
+  "icon": "radio_button_checked",
+  "requires_dms": ">=2.1.0",
+  "dependencies": ["screen-record"],
+  "permissions": ["process"]
+}
