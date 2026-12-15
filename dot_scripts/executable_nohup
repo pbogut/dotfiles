@@ -1,0 +1,8 @@
+#!/bin/sh
+
+# Disconnect only terminal streams so explicit redirects and pipes still work.
+if [ -t 0 ]; then exec </dev/null; fi
+if [ -t 1 ]; then exec >/dev/null; fi
+if [ -t 2 ]; then exec 2>/dev/null; fi
+
+exec /usr/bin/nohup "$@"
