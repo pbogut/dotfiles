@@ -31,7 +31,8 @@ const text = el => typeof el === "string" ? [el] : el.nodes.flatMap(text);
 async function fixture(spaces, exec, readTextFile = async () => null, marked = Object.fromEntries(spaces.map(space => [space.id, true]))) {
   const tasks = [], notices = [];
   let receive;
-  const state = { now: 100_000, panes: [] };
+  const state = { now: 100_000, panes: [], renames: [] };
+  const shared = new Map([["pbogut.projects.spaces", marked]]);
   const context = vm.createContext({
     Date: { now: () => state.now },
     localStorage: { getItem: () => null, setItem() {} },
@@ -50,10 +51,21 @@ async function fixture(spaces, exec, readTextFile = async () => null, marked = O
       spaces: () => spaces, panes: () => state.panes,
       machines: () => spaces.map(s => ({ name: s.machine ?? null, layout: "ready" })),
       window: () => ({ active: true }), layout: () => ({}),
-      run() {}, openOverlay() {}, theme: () => ({}),
-      shared: key => key === "pbogut.projects.spaces" ? marked : null, setShared() {},
+      run(command, args) {
+        if (command === "space.rename") {
+          state.renames.push([args.id, args.name]);
+          if (!state.delayRenames)
+            Object.assign(spaces.find(space => space.id === args.id), { name: args.name, named: true });
+        }
+      }, openOverlay() {}, theme: () => ({}),
+      shared: key => shared.get(key), setShared: (key, value) => shared.set(key, value),
       hc: async () => ({ code: 0, stdout: '{"machines":[]}' }), exec, appHome: () => "/app",
-      readTextFile: (path, options) => path === "/app/folders.json" ? Promise.resolve(null) : readTextFile(path, options),
+      readTextFile: (path, options) => {
+        if (path === "/app/folders.json") return Promise.resolve(null);
+        if (path.endsWith("/mods/pbogut-projects/projects.json"))
+          return Promise.resolve(JSON.stringify({ root: "/repos", aliases: { gitlab: "gl", team: "ap" } }));
+        return readTextFile(path, options);
+      },
       watchFolder() {},
       checking: () => false, notify: message => notices.push(message),
       props: () => ({}), keys: () => [], closeOverlay() {},
@@ -62,6 +74,7 @@ async function fixture(spaces, exec, readTextFile = async () => null, marked = O
   };
   modules["./availability.js"] = new vm.SourceTextModule(await readFile(new URL("availability.js", source), "utf8"), { context });
   modules["./definition.js"] = new vm.SourceTextModule(await readFile(new URL("definition.js", source), "utf8"), { context });
+  modules["./projects.js"] = new vm.SourceTextModule(await readFile(new URL("projects.js", source), "utf8"), { context });
   modules["./open-snooze.js"] = new vm.SourceTextModule(await readFile(new URL("open-snooze.js", source), "utf8"), { context });
   modules["./hints.js"] = new vm.SourceTextModule(await readFile(new URL("hints.js", source), "utf8"), { context });
   modules["./snooze.js"] = new vm.SourceTextModule(await readFile(new URL("snooze.js", source), "utf8"), { context });
@@ -231,7 +244,78 @@ test("lookups distinguish machines, share folder caches and retry only on explic
   assert.equal(app.view.projects.size, 0, "Closed spaces release their cached entries");
 });
 
-test("optional names fall back safely and branch shortening changes display text only", async () => {
+test("shared names follow project reloads and branch changes until manually renamed", async () => {
+  const folder = "/repos/gitlab/team/pms/2026-11-17-fix-stock";
+  const project = { id: "project", folder, name: "gl󰿟ap󰿟pms/2026-11-17-fix-stock", named: true };
+  const ordinary = { ...project, id: "ordinary" };
+  let name = "PMS";
+  const app = await fixture([project, ordinary], async () => ({ code: 0, stdout: "/repos/team/pms/.bare\n" }),
+    async () => JSON.stringify({ name }), { project: true });
+  app.view.refreshGit = () => {};
+  await app.refresh();
+  app.view.ordered();
+  assert.deepEqual(app.state.renames, [], "Wait for Git before publishing");
+  const key = JSON.stringify([null, folder]);
+  app.view.git[key] = { branch: "2026-11-17-fix-stock" };
+  app.view.ordered();
+  app.view.ordered();
+  assert.deepEqual(app.state.renames, [["project", "PMS · fix-stock"]]);
+  name = "Pharmacy";
+  await app.reload(project);
+  app.view.git[key].branch = "main";
+  app.view.ordered();
+  app.view.ordered();
+  assert.equal(project.name, "Pharmacy · main");
+  project.name = "My review";
+  app.view.git[key].branch = "new-branch";
+  app.view.ordered();
+  assert.equal(project.name, "My review");
+  assert.equal(app.state.renames.length, 2);
+});
+
+test("manual names stay manual even when they match the folder or a future generated name", async () => {
+  const folder = "/repos/gitlab/team/pms/main";
+  const project = { id: "project", folder, name: "main", named: true };
+  const app = await fixture([project], async () => ({ code: 0, stdout: "/repos/gitlab/team/pms/.bare\n" }),
+    async () => '{"name":"PMS"}');
+  app.view.refreshGit = () => {};
+  await app.refresh();
+  const git = app.view.git[JSON.stringify([null, folder])] = { branch: "main" };
+  app.view.ordered();
+  project.name = "PMS · next";
+  app.view.ordered();
+  git.branch = "next";
+  app.view.ordered();
+  git.branch = "main";
+  app.view.ordered();
+  assert.deepEqual(app.state.renames, []);
+  project.named = false;
+  app.view.ordered();
+  assert.equal(project.name, "PMS · main", "Clearing a manual name resumes syncing");
+});
+
+test("a delayed rename is acknowledged before publishing a newer branch", async () => {
+  const folder = "/repos/gitlab/team/pms/main";
+  const project = { id: "project", folder, name: "gl󰿟ap󰿟pms/main", named: true };
+  const app = await fixture([project], async () => ({ code: 0, stdout: "/repos/gitlab/team/pms/.bare\n" }),
+    async () => '{"name":"PMS"}');
+  app.view.refreshGit = () => {};
+  app.state.delayRenames = true;
+  await app.refresh();
+  const git = app.view.git[JSON.stringify([null, folder])] = { branch: "main" };
+  app.view.ordered();
+  git.branch = "2026-12-01-review";
+  app.view.ordered();
+  assert.deepEqual(app.state.renames, [["project", "PMS · main"]]);
+  project.name = "PMS · main";
+  app.view.ordered();
+  assert.deepEqual(app.state.renames[1], ["project", "PMS · review"]);
+  project.name = "PMS · review";
+  app.view.ordered();
+  assert.equal(app.state.renames.length, 2);
+});
+
+test("optional names fall back safely and shortening preserves the full Git branch", async () => {
   const space = Object.freeze({ id: "pms", name: "gl/ap/pms/2026-11-17-fix-stock", folder: "/repo/main" });
   let definition = '{"name":" Pharmacy "}';
   const app = await fixture([space],

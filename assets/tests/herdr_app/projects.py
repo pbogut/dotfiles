@@ -178,7 +178,9 @@ def main():
             key("Return")
             wait(lambda: len(app("ls")["spaces"]) == 2, "Enter opens the project")
             opened = next(space for space in app("ls")["spaces"] if space["folder"] == str(new))
-            assert opened["name"] == "gh󰿟pb󰿟alpha project's directory", opened
+            wait(lambda: any(space["id"] == opened["id"] and space["name"] == new.name
+                             for space in app("ls")["spaces"]),
+                 "A non-Git project replaces its picker aliases with the folder name")
             assert app("status")["space"] == opened["id"]
             wait(lambda: any(space["id"] == opened["id"] and [tab["name"] for tab in space["tabs"]] == ["nvim"]
                              for space in app("ls")["spaces"]),
@@ -365,6 +367,8 @@ def main():
             key("Return")
             wait(lambda: tab_names(repo / "other") == ordered_tabs, "A separate project gets its JSON tabs in fixed order")
             dated = {"space": project_space(repo / "other")["id"]}
+            wait(lambda: project_space(repo / "other")["name"] == "dated-repo · other",
+                 "The shared space name includes the branch")
             app("do", "space.rename", "--id", dated["space"], "--name", "Dated fixture")
             wait(lambda: dev_records(repo / "other"), "The configured dev command launches")
             assert dev_records(repo / "other") == [{"cwd": str(repo / "other"), "args": dev_args}]
@@ -408,6 +412,8 @@ def main():
             assert call("git", "-C", str(target), "rev-parse", "HEAD") == base, "Helper branches from origin/main"
             assert len([space for space in app("ls")["spaces"] if space["folder"] == str(target)]) == 1
             wait(lambda: tab_names(target) == ordered_tabs, "The new dated worktree uses fixed tab order")
+            wait(lambda: project_space(target)["name"] == "dated-repo · native-feature",
+                 "Only the shared label drops the date from the worktree branch")
             first_configured = next(tab for tab in project_space(target)["tabs"] if tab["name"] == configured_tabs[0])
             assert app("status")["tab"] == first_configured["id"], "The first configured tab is selected"
             nvim_tab = next(tab for tab in project_space(target)["tabs"] if tab["name"] == "nvim")

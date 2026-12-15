@@ -379,6 +379,7 @@ test("only the CLI's returned space ID becomes a project, even beside ordinary s
   app.flush();
   const project = app.spaces.find(space => space.id.startsWith("space-"));
   assert.deepEqual(app.persisted.get("pbogut.projects.spaces"), { [project.id]: true });
+  assert.deepEqual(app.persisted.get("pbogut.projects.names"), { [project.id]: "Project" });
   assert.deepEqual(ordinary.tabs, originalTabs);
   assert.deepEqual(project.tabs.map(tab => tab.name), ["nvim"]);
   assert.equal(app.spaces.find(space => space.id === "concurrent").tabs.length, 0);

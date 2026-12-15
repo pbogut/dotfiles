@@ -167,6 +167,8 @@ def main():
             wait(lambda: space("fixture", remote_repo) is not None, "Enter creates a remote space")
             wait(lambda: [t["name"] for t in space("fixture", remote_repo)["tabs"]] == ["nvim", "shell"],
                  "Remote fallback configuration creates its named tabs in fixed order")
+            wait(lambda: space("fixture", remote_repo)["name"] == "repo",
+                 "A bare repository has no checked-out branch in its shared name")
             editor = space("fixture", remote_repo)["tabs"][0]["terminals"][0]["terminal"]
             wait(lambda: "NVIM" in call("hc", "read", editor, "--lines", "0"), "Remote editor starts")
             assert space(None, remote_repo) is not None
@@ -192,6 +194,8 @@ def main():
             wait(lambda: [t["name"] for t in space("fixture", worktree)["tabs"]] == ["nvim", "shell"],
                  "The remote worktree uses the remote fallback tabs")
             assert call("git", "-C", str(worktree), "branch", "--show-current", env=remote) == branch
+            wait(lambda: space("fixture", worktree)["name"] == "repo · remote-feature",
+                 "Remote project names reach the shared layout with the shortened branch")
             assert space(None, worktree) is None
             assert (remote_app / "setup.log").read_text().splitlines()[3:] == [
                 str(remote_app), str(worktree), str(worktree),

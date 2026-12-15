@@ -44,6 +44,7 @@ import {
 } from "./snooze.js";
 import SpacePicker from "./picker.js";
 import { configuredName, machinePaths, projectDefinition, readDefinition } from "./definition.js";
+import { projectLabel } from "./projects.js";
 import { available } from "./availability.js";
 
 function find(node, id) {
@@ -72,6 +73,7 @@ const SIDE_MIN = 48;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
 const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
+const shortBranch = (branch) => branch.replace(/^\d{4}-\d{2}-\d{2}-(?=.)/, "");
 const projectKey = (s) => JSON.stringify([s.machine ?? null, s.folder]);
 const isProject = (s) => shared("pbogut.projects.spaces")?.[s.id] === true;
 const snoozeKey = (s) =>
@@ -334,6 +336,10 @@ export default class Spaces extends View {
         (projectKeys.has(key) && !this.projects.get(key).nameLoaded),
     );
     if (!due.length) return;
+    const saved = shared("pbogut.projects.names") ?? {};
+    const untracked = new Set(
+      sp.filter((s) => isProject(s) && !Object.hasOwn(saved, s.id)).map(projectKey),
+    );
     this.refreshingProjects = true;
     cx.spawn(async (cx) => {
       let next = 0;
@@ -358,15 +364,15 @@ export default class Spaces extends View {
               entry.root = (common || cwd).replace(/\/+$/, "").replace(/\/\.(git|bare)$/, "");
               entry.name ??= fallback;
               if (entry.nameLoaded) {
+                let paths;
+                const configHome = async () =>
+                  (paths ??= await machinePaths(on, exec, { appHome: appHome() })).appHome;
                 const definition = await projectDefinition(
                   common,
                   cwd,
                   exec,
                   readTextFile,
-                  async () => {
-                    const paths = await machinePaths(on, exec, { appHome: appHome() });
-                    return `${paths.appHome}/herdr-project.json`;
-                  },
+                  async () => `${await configHome()}/herdr-project.json`,
                   on,
                 );
                 let name = configuredName(definition?.config);
@@ -380,6 +386,16 @@ export default class Spaces extends View {
                   name = configuredName(local?.config);
                 }
                 entry.name = name || fallback;
+                if (untracked.has(key)) {
+                  // Only the exact picker label is safe to adopt on first use.
+                  try {
+                    const path = `${await configHome()}/mods/pbogut-projects/projects.json`;
+                    const config = JSON.parse(await readTextFile(path, { on }));
+                    if (config?.root?.startsWith("/")) entry.pickerName = projectLabel(cwd, config);
+                  } catch {
+                    // Missing settings leave an existing named space alone.
+                  }
+                }
               }
               if (reload) {
                 for (const [otherKey, other] of this.projects) {
@@ -562,8 +578,8 @@ export default class Spaces extends View {
         exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, on }),
       );
       if (r.code !== 0 || common.code !== 0) {
-        // Only git's own "no" is remembered as no repo; anything else is asked again.
-        if (!/not a git repository/i.test(r.code !== 0 ? r.stderr : common.stderr)) {
+        // A bare repository also has no checked-out branch. Retry other errors.
+        if (!/not a git repository|must be run in a work tree/i.test(r.code !== 0 ? r.stderr : common.stderr)) {
           this.unsure.add(key);
           this.git[key] ??= null;
         } else this.git[key] = null;
@@ -640,11 +656,47 @@ export default class Spaces extends View {
     );
   }
 
+  // Mobile reads the space name from core, not the sidebar's display rows.
+  syncProjectNames(sp, ps) {
+    if (checking()) return;
+    const saved = shared("pbogut.projects.names") ?? {};
+    const updates = {};
+    for (const w of sp) {
+      if (!w.folder || !isProject(w)) continue;
+      const project = this.projects.get(projectKey(w));
+      const key = where(w, ps);
+      if (!project?.nameLoaded || !project.name || !(key in this.git) || this.unsure.has(key))
+        continue;
+      const branch = this.git[key]?.branch;
+      const name = branch ? `${project.name} · ${shortBranch(branch)}` : project.name;
+      // Strings are confirmed automatic names, null is a manual override.
+      // Finish the outstanding rename even if the desired branch has changed.
+      const previous = saved[w.id];
+      const expected = previous === undefined ? project.pickerName : (previous?.to ?? previous);
+      const current = w.named === false ? "" : w.name;
+      if (previous?.to && current === previous.from) {
+        if (Date.now() - previous.at < 1000) continue;
+        updates[w.id] = { ...previous, at: Date.now() };
+        run("space.rename", { id: w.id, name: previous.to });
+      } else if (current && current !== expected) {
+        if (previous !== null) updates[w.id] = null;
+      } else if (current !== name) {
+        updates[w.id] = { from: current, to: name, at: Date.now() };
+        run("space.rename", { id: w.id, name });
+      } else if (previous !== name) {
+        updates[w.id] = name;
+      }
+    }
+    if (Object.keys(updates).length)
+      setShared("pbogut.projects.names", { ...saved, ...updates });
+  }
+
   // Spaces in folder order, each worktree space under its main checkout's.
   // Updating core order also makes numbered and next/previous shortcuts agree.
   ordered() {
     const sp = spaces().filter(available().space),
       ps = panes();
+    this.syncProjectNames(sp, ps);
     const ready = (w) =>
       this.shown.has(w.id) ||
       where(w, ps) in this.git ||
@@ -1065,7 +1117,7 @@ export default class Spaces extends View {
   // The full Git branch remains available on hover; only its display is shortened.
   gitTail(g, t, showBranchTooltip) {
     const raw = g.branch ?? "(detached)";
-    const branch = raw.replace(/^\d{4}-\d{2}-\d{2}-(?=.)/, "");
+    const branch = shortBranch(raw);
     return h_flex()
       .flex_auto()
       .min_w(SIDE_MIN)

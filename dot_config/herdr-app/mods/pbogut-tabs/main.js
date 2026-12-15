@@ -229,7 +229,14 @@ export default class NamedTabs extends View {
 
   projectReady(request, space, created, cx) {
     if (this.pending === request) this.pending = null;
-    if (created) setShared(PROJECT_SPACES, { ...(shared(PROJECT_SPACES) ?? {}), [space.id]: true });
+    if (created) {
+      // Remember the exact name sent to space.new, including external launcher aliases.
+      setShared("pbogut.projects.names", {
+        ...(shared("pbogut.projects.names") ?? {}),
+        [space.id]: request.project.label ?? "",
+      });
+      setShared(PROJECT_SPACES, { ...(shared(PROJECT_SPACES) ?? {}), [space.id]: true });
+    }
     if (!isProject(space, shared(PROJECT_SPACES))) {
       this.drain(cx);
       return;
