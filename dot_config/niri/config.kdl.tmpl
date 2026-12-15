@@ -465,6 +465,7 @@ window-rule {
     default-column-width { proportion 0.5; }
 }
 window-rule {
+    match app-id="Element"
     match app-id="webcord"
     match app-id="ferdium"
     match app-id="Alacritty.mutt"
@@ -590,7 +591,8 @@ binds {
     Super+Alt+L hotkey-overlay-title="Lock the Screen" { spawn "dms" "ipc" "call" "lock" "lock"; }
     Mod+Ctrl+P hotkey-overlay-title="Open project in Herdr App" { spawn "herdr-app-project"; }
     Mod+B hotkey-overlay-title="Browser" { spawn "browser" "focus"; }
-    Mod+Ctrl+F hotkey-overlay-title="Ferdium" { spawn "focus-or-exec" "ferdium" "ferdium"; }
+    // Mod+Ctrl+F hotkey-overlay-title="Ferdium" { spawn "focus-or-exec" "ferdium" "ferdium"; }
+    Mod+Ctrl+F hotkey-overlay-title="Element" { spawn "focus-or-exec" "Element" "element-desktop"; }
     Mod+Ctrl+D hotkey-overlay-title="Discord" { spawn "discord"; }
     Mod+Ctrl+G hotkey-overlay-title="ChatGPT" { spawn "chatgpt"; }
     Mod+Ctrl+O hotkey-overlay-title="OpenCode Chat" { spawn "chat"; }
@@ -706,9 +708,9 @@ binds {
     // Mod+Shift+Ctrl+Left  { move-window-to-monitor-left; }
     // ...
 
-    Mod+Comma     { focus-monitor-left; }
-    Mod+Period    { focus-monitor-right; }
-    Mod+Ctrl+Comma    { move-workspace-to-monitor-left; }
+    Mod+Comma          { focus-monitor-left; }
+    Mod+Period         { focus-monitor-right; }
+    Mod+Ctrl+Comma     { move-workspace-to-monitor-left; }
     Mod+Ctrl+Period    { move-workspace-to-monitor-right; }
 
     Mod+Page_Down      { focus-workspace-down; }

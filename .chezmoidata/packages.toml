@@ -11,6 +11,7 @@ pacman = [
   "ddcutil",
   "difftastic",
   "dunst",
+  "element-desktop",
   "enca",
   "fakeroot",
   "firejail",
