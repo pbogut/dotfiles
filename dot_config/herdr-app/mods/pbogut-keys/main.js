@@ -22,6 +22,7 @@ import {
 } from "herdr";
 import { pickers, prefixBindings } from "./bindings.js";
 import { assignHints } from "./hints.js";
+import { openFileHint } from "./open-file.js";
 import { openSnoozePicker } from "./open-snooze.js";
 import { available } from "./availability.js";
 
@@ -90,6 +91,13 @@ export default class Shortcuts extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
+        if (command.startsWith("file@")) {
+          cx.spawn(async () => {
+            const { path, line, source } = JSON.parse(decodeURIComponent(command.slice(5)));
+            await openFileHint({ path, line }, source);
+          });
+          continue;
+        }
         if (["space-next", "space-prev", "agent-next", "agent-prev"].includes(command)) {
           navigate(command);
           continue;

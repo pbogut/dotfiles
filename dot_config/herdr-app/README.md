@@ -18,7 +18,7 @@ Choosing another layout in the app lasts until the next chezmoi apply.
 | --- | --- |
 | Ctrl+G | Bottom shortcut bar |
 | Alt+Esc | Copy mode |
-| Alt+U | Open a visible URL or relative file path |
+| Alt+U | Open a visible URL or file path |
 | Alt+O | Show space hints; tap again for the spaces picker |
 | Alt+I | Show agent hints; tap again for the agents picker |
 | Alt+H | Project task picker |
@@ -39,10 +39,15 @@ use Ctrl+J/K or Up/Down and Enter. Esc cancels. In narrow windows, Files and
 Changes switch to icons to leave more room for the active tab.
 
 In a single-pane tab, press Alt+U and type the letters drawn on a URL or file.
-Files must exist relative to the pane's working directory. Picking `src/main.lua`
-opens it in the space's `nvim` tab; `src/main.lua:20` and `src/main.lua:20-22`
-both jump to line 20. `src/main.lua#L20` and `src/main.lua#L20-L22` open at
-the same line. Both range formats also accept an en dash.
+Files must exist on the pane's machine. Absolute paths work directly, and
+relative paths use the pane's working directory. Enclose paths with spaces in
+quotes or parentheses, such as `(/tmp/My Screenshot.png)`. After you choose a
+hint, the overlay closes and the shortcut controller checks the file's MIME
+type with `file`. Images open with `xdg-open`. Other files open in the space's
+`nvim` tab.
+`src/main.lua:20` and `src/main.lua:20-22` both jump to line 20.
+`src/main.lua#L20` and `src/main.lua#L20-L22` open at the same line.
+Both range formats also accept an en dash.
 Backspace removes a letter; Esc cancels.
 URL hints use printed `http://` and `https://` addresses in the current viewport, including
 scrollback. A hyperlink whose destination is hidden behind a label is skipped.
@@ -84,6 +89,7 @@ Prefix bindings live in `mods/pbogut-keys/bindings.js`.
 All pickers call `assignHints(ids, options)` in `mods/pbogut-tabs/hints.js`.
 The Spaces and Agents sidebars reserve `j` and `k` for navigation. The folder filter uses the full key order, and tasks pass their configured hints in `assigned`.
 The `pbogut-keys/hints.js` source links to it so chezmoi installs the same file inside both mods.
+The controller shares `open-file.js` with `pbogut-links` the same way.
 
 | After Ctrl+G | Action |
 | --- | --- |
@@ -859,9 +865,10 @@ home directory, and core session under `/tmp/opencode`, sends keys only there,
 and stops those test processes on exit. Screenshots and logs remain in its
 printed sandbox directory.
 It checks both overflow menus, tab cycling shortcuts, Ctrl+Alt+D and Ctrl+G
-focus with 17 tabs in a narrow window. It also checks file Ctrl+click from an
-unfocused split with a recording editor launcher, plus blank and soft-wrapped
-line selections and 300 rows of history.
+focus with 17 tabs in a narrow window. Recording launchers check that Alt+U opens an
+absolute PNG path with `xdg-open` and a relative text file in Neovim.
+The test also checks Ctrl+click from an unfocused split, blank and
+soft-wrapped line selections, and 300 rows of history.
 The space-folder test also checks Alt+O's sidebar order and labels, folded spaces,
 search, current-space selection, Ctrl+J/K, arrow wrapping, scrolled-row clicks,
 empty results, and Escape in its isolated window.

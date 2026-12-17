@@ -6,7 +6,6 @@ import { existingTargets, grid, visibleLinks } from "./links.js";
 import { openCodeLinks } from "./opencode-wraps.js";
 import { lazygitLinks } from "./lazygit-wraps.js";
 import { rowLinks, visibleRows } from "./rows.js";
-import { openFile } from "./open-file.js";
 
 export default class LinkHints extends View {
   init(_props, cx) {
@@ -32,8 +31,7 @@ export default class LinkHints extends View {
         const visible = visibleRows(terminalRows, this.terminal, top, rows);
         if (this.closed) return;
         if (!visible) throw new Error("Terminal view is no longer available");
-        const targets = rowLinks(visible, cols, scanLinks,
-          Boolean(this.space && this.location.cwd));
+        const targets = rowLinks(visible, cols, scanLinks, Boolean(this.space));
         const links = await existingTargets(targets, exec, this.location);
         if (this.closed) return;
         if (!links.length) {
@@ -72,10 +70,10 @@ export default class LinkHints extends View {
     if (!checking()) run(`pbogut-keys.closed-${props().overlay}`);
   }
 
-  openFile(hit, cx) {
-    cx.spawn(() => openFile(hit, {
-      space: this.space.id, machine: this.space.machine, cwd: this.location.cwd,
-    }));
+  openFile({ path, line }) {
+    // The shortcut controller outlives this overlay, including during the MIME check.
+    const source = { space: this.space.id, machine: this.space.machine, cwd: this.location.cwd };
+    run(`pbogut-keys.file@${encodeURIComponent(JSON.stringify({ path, line, source }))}`);
   }
 
   render() {
@@ -93,7 +91,7 @@ export default class LinkHints extends View {
           this.prefix += k;
           const hit = this.labels.find((l) => l.key === this.prefix);
           if (hit) {
-            if (hit.path) this.openFile(hit, cx);
+            if (hit.path) this.openFile(hit);
             else cx.open_url(hit.url);
             this.dismiss();
             return;

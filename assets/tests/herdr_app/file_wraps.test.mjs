@@ -13,7 +13,53 @@ const panels = (left, right = left.map(() => "")) =>
   lazygitLinks(box(left).map((s, i) => s + box(right)[i]).join("\n"), 80, 0, 30, true);
 const resolve = (targets, ...existing) => existingTargets(targets, (_cmd, args) => ({
   code: 0, stdout: existing.filter((p) => args.includes(p)).join("\n"),
-}), {});
+}), { cwd: "/project" });
+
+test("OpenCode labels both absolute screenshot paths when the second wraps before png", async () => {
+  const dir = "/tmp/opencode/herdr-keyboard-6_pan__u";
+  const wide = `${dir}/wide-strip.png`, preview = `${dir}/preview.png`;
+  const first = `  Normal width (${wide}) · Narrow window (${dir}/preview.`;
+  const screen = [first, "  png)", "  ╹" + "▀".repeat(first.length - 1)];
+  const targets = openCodeLinks(screen.join("\n"), 140, 0, screen.length, true);
+  assert.deepEqual(await resolve(targets, wide, preview, "png"), [
+    { row: 0, col: first.indexOf(wide), path: wide, line: null },
+    { row: 0, col: first.lastIndexOf(dir), path: preview, line: null },
+  ]);
+});
+
+test("a wrapped path with spaces replaces hints on its individual words", async () => {
+  const path = "/tmp/My Screenshot.png";
+  for (const rows of [
+    ["  (/tmp/My", "  Screenshot.png)"],
+    ["  (/tmp/My Screens", "  hot.png)"],
+    ['  "/tmp/', '  My Screenshot.png"'],
+  ]) {
+    const targets = openCodeLinks([...rows, "  ╹" + "▀".repeat(18)].join("\n"), 80, 0, 3, true);
+    assert.deepEqual(await resolve(targets, path, "/tmp/My", "My", "Screens", "hot.png", "Screenshot.png"), [
+      { row: 0, col: 3, path, line: null },
+    ], rows.join("\n"));
+  }
+});
+
+test("a three-row screenshot path takes precedence over a wrapped filename inside it", async () => {
+  const path = "/tmp/My Screenshot.png";
+  for (const rows of [
+    ["  Preview (/tmp/", "  My Screenshot.", "  png)"],
+    ["  See (/tmp/My", "  Screenshot.p", "  ng)"],
+  ]) {
+    assert.deepEqual(await resolve(chat(rows), path, "Screenshot.png"), [
+      { row: 0, col: rows[0].indexOf("/tmp"), path, line: null },
+    ]);
+  }
+});
+
+test("a spaced path in a Lazygit panel leaves the neighboring panel's hints alone", async () => {
+  const targets = panels(["(/tmp/My Image.", "png)"], ["main.lua:7", ""]);
+  assert.deepEqual(await resolve(targets, "/tmp/My Image.png", "Image", "main.lua"), [
+    { row: 1, col: 2, path: "/tmp/My Image.png", line: null },
+    { row: 1, col: 19, path: "main.lua", line: 7 },
+  ]);
+});
 
 test("OpenCode joins three chat rows, measures wide glyphs, and ignores the sidebar", async () => {
   const screen = chat([

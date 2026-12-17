@@ -11,21 +11,40 @@ export function trimUrl(url) {
 }
 
 const web = /\bhttps?:\/\/[^\s<>"'`\x00-\x1f]+/gi;
-// Match a whole relative token between prose delimiters. Consume URLs first
-// so even a path in a URL's query string cannot get a file hint.
-const file = /(?<![^\s("'`[<{│┃|])([\p{L}\p{N}_.@+-][\p{L}\p{M}\p{N}_./@+-]*)(?::(\d+)(?:[-–]\d+)?|#L(\d+)(?:[-–]L\d+)?)?(?=[.,;:!?]*(?:[\s)"'`\]}>│┃|]|$))/iu;
-const webOrFile = new RegExp(`${web.source}|${file.source}`, "giu");
+// Only a line number can follow a colon inside a file token. Otherwise
+// a label like URL:https://example.test would consume the URL too.
+const word = /(?<![^\s("'`[<{│┃|])[\p{L}\p{N}_./@+-][\p{L}\p{M}\p{N}_./@+#–-]*(?::\d+(?:[-–]\d+)?)?(?=[.,;:!?]*(?:[\s)"'`\]}>│┃|]|$))/u;
+const webOrFile = new RegExp(`${web.source}|${word.source}`, "giu");
+const file = /^(\/?[\p{L}\p{N}_.@+-][\p{L}\p{M}\p{N}_./@+ -]*)(?::(\d+)(?:[-–]\d+)?|#L(\d+)(?:[-–]L\d+)?)?[.,;:!?]*$/iu;
+export const delimiters = { "(": ")", "[": "]", "{": "}", "<": ">", '"': '"', "'": "'", "`": "`" };
 
-function fileTarget(match) {
+export function parseFile(token) {
+  const match = file.exec(token);
+  if (!match) return;
   const path = match[1].replace(/\.+$/, ""), digits = match[2] ?? match[3];
   const line = digits === undefined ? null : Number(digits);
   if (path && (line === null || (Number.isSafeInteger(line) && line > 0)))
     return { path, line };
 }
 
-export function parseFile(token) {
-  const match = file.exec(token);
-  return match?.index === 0 && fileTarget(match);
+// Consume URLs first. Inside matching delimiters, try the whole path before
+// treating its words as independent files.
+function* lineLinks(line, files) {
+  let end = 0;
+  for (const { 0: token, index } of line.matchAll(files ? webOrFile : web)) {
+    if (index < end) continue;
+    if (/^https?:\/\//i.test(token)) {
+      const url = trimUrl(token);
+      if (/^https?:\/\/[^/?#]/i.test(url)) yield { index, target: { url } };
+      continue;
+    }
+    const close = delimiters[line[index - 1]];
+    const stop = close ? line.indexOf(close, index) : -1;
+    const full = stop > index + token.length && parseFile(line.slice(index, stop));
+    if (full) end = stop;
+    const target = full || parseFile(token);
+    if (target) yield { index, target };
+  }
 }
 
 // Text scanners count display cells rather than UTF-16 offsets. The native
@@ -35,21 +54,14 @@ export function visibleLinks(text, cols, top, rows, files = false, cellSize = ce
   let row = 0;
   for (const line of text.split("\n")) {
     if (row >= top + rows) break;
-    const matches = line.matchAll(files ? webOrFile : web);
+    const matches = lineLinks(line, files);
     let match = matches.next().value, col = 0, index = 0;
     for (const glyph of line.match(glyphs) ?? []) {
       const width = cellSize(glyph);
       if (col + width > cols) { row++; col = 0; }
       if (match?.index === index) {
         if (row >= top && row < top + rows) {
-          const pos = { row: row - top, col };
-          if (match[1]) {
-            const target = fileTarget(match);
-            if (target) found.push({ ...pos, ...target });
-          } else {
-            const url = trimUrl(match[0]);
-            if (/^https?:\/\/[^/?#]/i.test(url)) found.push({ ...pos, url });
-          }
+          found.push({ row: row - top, col, ...match.target });
         }
         match = matches.next().value;
       }
@@ -62,6 +74,7 @@ export function visibleLinks(text, cols, top, rows, files = false, cellSize = ce
 }
 
 export async function existingTargets(targets, exec, options) {
+  if (!options.cwd) targets = targets.filter((t) => t.url || t.path.startsWith("/"));
   const paths = [...new Set(targets.filter((t) => t.path).map((t) => t.path))];
   if (!paths.length) return targets;
   const result = await exec("sh", ["-c",
@@ -76,9 +89,22 @@ export async function existingTargets(targets, exec, options) {
   const joined = valid.filter((t) => t.wrap).sort((a, b) =>
     a.row - b.row || a.col - b.col || b.wrap.length - a.wrap.length);
   const used = new Set();
-  for (const { row, col, path, line, wrap } of joined) {
-    const key = cell({ row, col }), short = labels.get(key);
-    if (used.has(key) || short?.url) continue;
+  for (const { row, col, path, line, wrap, span } of joined) {
+    const key = cell({ row, col });
+    if (used.has(key) || labels.get(key)?.url) continue;
+    if (span) {
+      // Suppress both plain words and later joins starting inside this path.
+      const last = wrap.at(-1).row;
+      for (const hint of valid) {
+        if (hint.url || hint.row < row || hint.row > last) continue;
+        const from = hint.row === row ? col : span.left;
+        const to = hint.row === last ? span.end : span.right;
+        if (hint.col < from || hint.col >= to) continue;
+        labels.delete(cell(hint));
+        used.add(cell(hint));
+      }
+    }
+    const short = labels.get(key);
     const pos = short && short.path !== path ? wrap[0] : { row, col };
     used.add(key);
     for (const part of wrap) {

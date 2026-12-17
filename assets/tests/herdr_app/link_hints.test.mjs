@@ -14,6 +14,14 @@ test("only label visible printed links, keeping a wrapped URL whole", () => {
   ]);
 });
 
+test("a label touching the URL cannot absorb it into a file hint", () => {
+  const text = "URL:https://example.test\nlog.txt:7";
+  assert.deepEqual(visibleLinks(text, 80, 0, 2, true), [
+    { row: 0, col: 4, url: "https://example.test" },
+    { row: 1, col: 0, path: "log.txt", line: 7 },
+  ]);
+});
+
 test("labels use the cell pitch rather than accumulating the spare pixels", () => {
   assert.deepEqual(grid({left: 269, width: 1018, height: 730}, 101, 34, 1, 16),
     {left: 269, top: 8, w: 10, h: 21});
@@ -28,6 +36,38 @@ test("parenthesized file anchors use the first line; web URLs keep their fragmen
   assert.deepEqual(hints, [
     { row: 0, col: 1, path, line: 1231 }, { row: 1, col: 1, path, line: 49 },
     { row: 2, col: 1, path, line: 20 }, { row: 3, col: 0, url },
+  ]);
+});
+
+test("absolute paths work without a pane cwd and URL paths stay inside their URLs", async () => {
+  const path = "/srv/app/main.js", url = `https://host.test/?file=${path}`;
+  const text = [`(${path}#L20-L22)`, `${path}:7`, "main.js", url].join("\n");
+  const targets = await existingTargets(visibleLinks(text, 80, 0, 4, true), (_cmd, args, options) => {
+    assert.equal(options.on, "server");
+    assert.ok(!args.includes("main.js"));
+    return { code: 0, stdout: args.includes(path) ? `${path}\n` : "" };
+  }, { cwd: null, on: "server" });
+  assert.deepEqual(targets, [
+    { row: 0, col: 1, path, line: 20 },
+    { row: 1, col: 0, path, line: 7 },
+    { row: 3, col: 0, url },
+  ]);
+});
+
+test("matching delimiters keep spaces inside one path without consuming adjacent files or URLs", () => {
+  const text = [
+    "(/tmp/My Screenshot.png).",
+    '"src/My File.js:22-23" other.js',
+    "'My File.txt' `/tmp/My Dir/file#L7`",
+    "(https://example.test/a?file=/tmp/My%20File.png)",
+  ];
+  assert.deepEqual(visibleLinks(text.join("\n"), 80, 0, text.length, true), [
+    { row: 0, col: 1, path: "/tmp/My Screenshot.png", line: null },
+    { row: 1, col: 1, path: "src/My File.js", line: 22 },
+    { row: 1, col: text[1].indexOf("other"), path: "other.js", line: null },
+    { row: 2, col: 1, path: "My File.txt", line: null },
+    { row: 2, col: text[2].indexOf("/tmp"), path: "/tmp/My Dir/file", line: 7 },
+    { row: 3, col: 1, url: "https://example.test/a?file=/tmp/My%20File.png" },
   ]);
 });
 

@@ -254,20 +254,56 @@ def main():
         wait_for(lambda: not app("status")["overlays"], "Link hints close")
         app("do", "tab.close")
 
-    def file_click():
+    def file_links():
+        viewer = bindir / "xdg-open"
+        viewer.write_text(
+            '#!/bin/sh\nprintf "%s" "$1" > "$HOME/opened-image"\n'
+            'until [ -e "$HOME/close-viewer" ]; do sleep 0.1; done\n')
+        viewer.chmod(0o755)
         folder = root / "home/click-source"
         folder.mkdir()
         target = folder / "example.txt"
         target.write_text("first\nsecond\nthird\n")
+        preview = root / "My Screenshot.png"
+        Image.new("RGB", (2, 2)).save(preview)
+        (folder / "Screenshot.png").write_text("Not the selected file")
         # Mark the file's first cell so the mouse position comes from the
         # terminal itself, including after a split changes its size.
-        screen = "\033[3J\033[2J\033[2;2H\033[48;2;255;0;255m.\033[0m/example.txt:3\033[H"
+        screen = "\033[3J\033[2J\033[2;2H\033[48;2;255;0;255m.\033[0m/example.txt:3"
+        screen += f"\033[4;2H({preview})\033[H"
         program = f"input(); print({screen!r}, end='', flush=True); input()"
         source = app("do", "tab.new", "--name", "file-click", "--folder", str(folder), "--argv",
                      json.dumps([sys.executable, "-u", "-c", program]))["terminal"]
         wait_for(lambda: terminal_ready(source), "File-link source attached")
         key("Return")
-        wait_for(lambda: "example.txt:3" in call("hc", "read", source), "File-link text ready")
+        wait_for(lambda: str(preview) in call("hc", "read", source), "File-link text ready")
+        # The overlay exists before the filesystem check finishes. Wait for
+        # a painted hint before typing either letter.
+        colors = json.loads((SOURCE / "themes/tokyo-night.json").read_text())["colors"]
+        keycap = {ImageColor.getrgb(colors[k]) for k in ("surface", "accent")}
+
+        def hints_visible():
+            image = ImageGrab.grab(bbox=(269, 0, 330, 100), xdisplay=env["DISPLAY"]).convert("RGB")
+            return keycap <= {rgb for _, rgb in image.getcolors(image.width * image.height)}
+
+        image = root / "home/opened-image"
+        try:
+            key("alt+u")
+            wait_for(hints_visible, "Alt+U shows file hints")
+            key("j")
+            wait_for(lambda: image.exists() and image.read_text() == str(preview),
+                     "The absolute PNG hint opens through xdg-open")
+            wait_for(lambda: not app("status")["overlays"], "Hints close while the viewer is still running")
+        finally:
+            (root / "home/close-viewer").touch()
+            viewer.unlink()
+        opened = root / "home/opened-files"
+        key("alt+u")
+        wait_for(hints_visible, "File hints reopen")
+        key("f")
+        wait_for(lambda: opened.exists() and not app("status")["overlays"], "Text hint opens in Neovim")
+        assert json.loads(opened.read_text())["args"] == ["--line", "3", "--", "./example.txt"]
+        opened.unlink()
         # The right-hand pane is focused when clicking the left-hand file.
         app("do", "pane.split", "--direction", "right")
         space = app("status")["space"]
@@ -287,7 +323,6 @@ def main():
         x, y = marked_cell()
         call("xdotool", "mousemove", "--window", window, str(x), str(y),
              "keydown", "Control_L", "click", "1", "keyup", "Control_L")
-        opened = root / "home/opened-files"
         wait_for(lambda: opened.exists(), "Ctrl+click dispatches to the editor launcher")
         records = [json.loads(line) for line in opened.read_text().splitlines()]
         assert len(records) == 1, records
@@ -310,7 +345,7 @@ def main():
 
             tab_overflow()
             link_snapshot("links", 31, 80)
-            file_click()
+            file_links()
             call("xdotool", "windowsize", "--sync", window, "820", "600")
             link_snapshot("links-resized", 23, 36)
             app("do", "app.zoom_in")

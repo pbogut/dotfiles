@@ -23,8 +23,31 @@ async function fixture(exec = async () => ({ code: 0 })) {
   const handler = new vm.SourceTextModule(await readFile(new URL("link.js", root), "utf8"), { context });
   await handler.link(name => ({ herdr, "./open-file.js": helper })[name]);
   await handler.evaluate();
-  return { handleLink: handler.namespace.handleLink, calls, notices };
+  return { handleLink: handler.namespace.handleLink, openFileHint: helper.namespace.openFileHint, calls, notices };
 }
+
+test("relative image hints use the pane's machine and folder, even without an extension", async () => {
+  const { openFileHint, calls, notices } = await fixture(async cmd => cmd === "file"
+    ? { code: 0, stdout: "image/png\n" } : { code: 0 });
+  await openFileHint({ path: "-preview" }, { ...source, machine: "server" });
+  assert.equal(calls[0][1].at(-1), "/clicked/repo/-preview");
+  assert.equal(calls[0][2].on, "server");
+  assert.deepEqual(calls.slice(1), [["xdg-open", ["/clicked/repo/-preview"], { on: "server" }]]);
+  assert.deepEqual(notices, []);
+});
+
+test("absolute source hints keep line jumps and failed image launches never fall back to Neovim", async () => {
+  const { openFileHint, calls, notices } = await fixture(async (cmd, args) => {
+    if (cmd === "file") return { code: 0, stdout: args.at(-1) === file.path ? "text/plain\n" : "image/png\n" };
+    if (cmd === "xdg-open") return { code: 1, stderr: "Viewer failed\n" };
+    return { code: 0 };
+  });
+  await openFileHint(file, source);
+  assert.deepEqual(calls.at(-1)[1].slice(-5), ["herdr-app-vim", "--line", "12", "--", file.path]);
+  await openFileHint({ path: "/tmp/preview.png" }, source);
+  assert.equal(calls.at(-1)[0], "xdg-open");
+  assert.equal(notices[0].body, "Viewer failed");
+});
 
 test("native clicks open the clicked split's space and cwd through the named Neovim helper", async () => {
   const { handleLink, calls, notices } = await fixture();
