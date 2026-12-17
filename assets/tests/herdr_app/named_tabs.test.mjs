@@ -76,7 +76,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
         if (failures.has(name)) throw new Error(`${name} unavailable`);
         const operation = [name, JSON.parse(JSON.stringify(args ?? {}))];
         calls.push(operation);
-        if (!name.startsWith("pbogut-spaces.")) operations.push(operation);
+        if (!name.startsWith("pbogut-spaces.") && name !== "pbogut-tab-bar.reveal") operations.push(operation);
       },
     }),
     "./roles.js": new vm.SourceTextModule(await readFile(new URL("roles.js", root), "utf8"), { context }),

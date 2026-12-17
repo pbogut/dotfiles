@@ -1,7 +1,9 @@
 // Herdr's sheet tabs mirrored below the terminal, with project task status.
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
+import { roleOf } from "./roles.js";
 import {
+  keys,
   spaces,
   panes,
   terminals,
@@ -23,6 +25,25 @@ const MORE_WIDTH = 40;
 const MENU_ROW = 31;
 const TAB_HEIGHT = 35;
 const RADIUS = 9;
+const MIN_PIN = 42;
+
+function tabGroups(tabs) {
+  const shortcuts = new Set();
+  for (const { section, action } of keys()) {
+    if (section !== "layout:pbogut" && section !== "global") continue;
+    if (!action.startsWith("pbogut-tabs.")) continue;
+    const role = roleOf(action.slice("pbogut-tabs.".length));
+    if (role) shortcuts.add(role);
+  }
+  const pinned = [];
+  const scrolling = [];
+  for (const tab of tabs) {
+    // The shortcut controller picks the first named tab for each role.
+    if (tab.named && shortcuts.delete(roleOf(tab.name))) pinned.push(tab);
+    else scrolling.push(tab);
+  }
+  return { pinned, scrolling };
+}
 
 // Use the higher-contrast ink when a full-screen program supplies its own background.
 function inkOn(background) {
@@ -135,7 +156,9 @@ export default class Tabs extends View {
       return;
     }
     this.pressed = null;
+    this.pinScroll = ScrollHandle.new();
     this.ids = [];
+    this.tabsWidth = Infinity;
     this.stripWidth = Infinity;
     this.widths = new Map();
     this.hidden = { left: [], right: [] };
@@ -198,7 +221,8 @@ export default class Tabs extends View {
       if (x < start - 1) {
         next.left.push(this.ids[i]);
         if (x + width > start) next.fadeLeft = x + width - start;
-      } else if (x + width > end + 1) {
+      }
+      if (x + width > end + 1) {
         next.right.push(this.ids[i]);
         if (x < end) next.fadeRight = end - x;
       }
@@ -328,8 +352,10 @@ export default class Tabs extends View {
     const t = theme();
     const space = spaces().find((p) => p.active);
     const shown = space?.tabs ?? [];
-    const active = shown.findIndex((tab) => tab.active);
-    const selected = shown[active]?.id;
+    const selected = shown.find((tab) => tab.active)?.id;
+    const { pinned, scrolling } = tabGroups(shown);
+    const active = scrolling.findIndex((tab) => tab.active);
+    const activePin = pinned.findIndex((tab) => tab.active);
     const leads = new Map();
     const tasks = new Map();
     const labels = new Map(
@@ -343,30 +369,37 @@ export default class Tabs extends View {
         leads.set(p.tab, p);
       if (labels.has(p.terminal)) tasks.set(p.tab, labels.get(p.terminal));
     }
-    const contents = (row, c, ink = t.muted) => {
+    const contents = (row, c, ink = t.muted, pinWidth = Infinity) => {
       const lead = leads.get(c.id);
       const program = lead?.program;
-      const name = label(c, lead);
       const task = tasks.get(c.id),
         state = task?.["pbogut.task.state"];
       const spinning = task
         ? state === "running" && task["pbogut.task.progress"] === "true"
         : c.status === "working";
+      const finished = state === "success" || state === "failed";
+      // Keep the slot number and task status ahead of the optional icons.
+      // Compact pins use 12px icons and a 4px gap.
+      let room = pinWidth - (spinning || finished ? 16 : 0);
+      const dot = (c.status === "blocked" || c.status === "done") && room >= 28;
+      if (dot) room -= 10;
+      const zoomed = c.zoomed && room >= 44;
+      if (zoomed) room -= 16;
+      const icon = room >= 60 && program?.icon;
+      let name = room < 60 ? roleOf(c.name) : label(c, lead);
+      if (room < 40) name = name.replace(/^shell/, "sh");
+      if (room < 28) name = name.replace(/^oc-/, "o").replace(/^sh-/, "s");
       return row
-        .when(Boolean(program?.icon), (el) =>
+        .when(Boolean(icon), (el) =>
           el.child(
             div()
               .flex_none()
               .opacity(c.active || this.menu ? 1 : 0.6)
-              .child(
-                program.tint
-                  ? svg(program.icon).size(14).text_color(ink)
-                  : image(program.icon).size(14),
-              ),
+              .child(program.tint ? svg(icon).size(14).text_color(ink) : image(icon).size(14)),
           ),
         )
         .child(div().min_w(0).max_w(170).truncate().child(name))
-        .when(c.zoomed, (el) =>
+        .when(zoomed, (el) =>
           el.child(svg("mods/pane/unzoom.svg").size(12).flex_none().text_color(t.accent)),
         )
         .when(spinning, (el) =>
@@ -378,23 +411,25 @@ export default class Tabs extends View {
               .spin(900),
           ),
         )
-        .when(state === "success" || state === "failed", (el) =>
+        .when(finished, (el) =>
           el.child(
             div()
               .text_color(state === "success" ? t.ansi2 : t.ansi1)
               .child(state === "success" ? "✓" : "✗"),
           ),
         )
-        .when(c.status === "blocked" || c.status === "done", (el) =>
-          el.child(div().size(6).flex_none().rounded(3).bg(t[c.status])),
-        );
+        .when(dot, (el) => el.child(div().size(6).flex_none().rounded(3).bg(t[c.status])));
     };
     if (this.menu) {
       const tabs =
-        selected === props().selected ? shown.filter((tab) => this.menu.has(tab.id)) : [];
+        selected === props().selected ? scrolling.filter((tab) => this.menu.has(tab.id)) : [];
       return this.renderMenu(t, tabs, contents);
     }
-    const ids = shown.map((tab) => tab.id);
+    if (activePin >= 0 && (selected !== this.selected || activePin !== this.activePin))
+      this.pinScroll.scroll_to_item(activePin);
+    this.activePin = activePin;
+    // Only the second group contributes to the overflow menus and scroll indices.
+    const ids = scrolling.map((tab) => tab.id);
     if (
       selected !== this.selected ||
       ids.length !== this.ids.length ||
@@ -441,36 +476,47 @@ export default class Tabs extends View {
         .accessibility_label(`${count} more tabs on the ${side}`)
         .cursor_pointer();
     };
-    // Reserve room for a count on each side that has a neighbour.
-    const sides = Number(active > 0) + Number(active < shown.length - 1);
+    // Leave room for an ordinary tab and its counts even when a shortcut is active.
     const zoom = settings().zoom;
+    const split = pinned.length > 0 && scrolling.length > 0;
+    const counts = Math.min(2, Math.max(0, scrolling.length - 1));
+    const reserve = scrolling.length ? 110 + counts * (MORE_WIDTH + GAP) : 0;
+    const available = Math.max(0, this.tabsWidth / zoom - (split ? 1 + 2 * GAP : 0));
+    // At the minimum readable width, the pins can scroll independently.
+    const pinBudget = Math.max(Math.min(70, available / 3), available - reserve);
+    const maxPin = Math.max(
+      MIN_PIN,
+      Math.floor((pinBudget + GAP) / Math.max(1, pinned.length)) - GAP,
+    );
+    const sides = active < 0 ? 0 : Number(active > 0) + Number(active < scrolling.length - 1);
     const maxTab = Math.max(0, this.stripWidth / zoom - sides * (MORE_WIDTH + GAP));
     const visible = allPanes.filter((p) => p.tab === selected);
     const pane = visible.length === 1 ? visible[0] : visible.find((p) => p.zoomed);
     const background = pane?.program_background ?? t.background;
     const foreground = pane?.program_background ? inkOn(background) : t.foreground;
-    const item = (c, i) => {
+    const item = (c, i, group) => {
+      const pin = group === pinned;
       const ink = c.active ? foreground : t.muted;
-      const narrow = c.active && maxTab < 145;
-      const curved = c.active && maxTab >= 110;
-      const width = maxTab - (curved ? RADIUS * 2 : 0);
+      const limit = pin ? maxPin : maxTab;
+      const narrow = c.active ? limit < 145 : pin && limit < 94;
+      const curved = c.active && limit >= 110;
+      const width = limit - (curved ? RADIUS * 2 : 0);
+      const constrained = pin || c.active || scrolling.length === 1;
+      const padding = narrow ? (limit < 54 || c.active ? 4 : 7) : 13;
+      const gap = narrow ? 4 : 7;
       const row = h_flex()
         .id(`tab-${c.id}`)
         .h(TAB_HEIGHT)
-        .px(narrow ? 4 : 13)
-        .gap(narrow ? 4 : 7)
+        .px(padding)
+        .gap(gap)
         .rounded_b(RADIUS)
         .items_center()
         .flex_none()
         .text_size(12.5)
         .text_color(ink)
-        .when(c.active, (el) =>
-          el
-            .bg(background)
-            .font_medium()
-            .tooltip(label(c, leads.get(c.id))),
-        )
-        .when(c.active && Number.isFinite(width), (el) => el.max_w(width))
+        .when(c.active, (el) => el.bg(background).font_medium())
+        .when(constrained, (el) => el.tooltip(label(c, leads.get(c.id))))
+        .when(constrained && Number.isFinite(width), (el) => el.max_w(width))
         .when(!c.active, (el) => el.hover((s) => s.bg(t.hover)))
         .on_mouse_down("left", (e, cx) => {
           cx.stop_propagation();
@@ -480,8 +526,8 @@ export default class Tabs extends View {
         .on_mouse_up("left", () => {
           const from = this.pressed;
           this.pressed = null;
-          if (from && from !== c.id && shown.some((tab) => tab.id === from))
-            run("tab.move", { id: from, index: i + 1 });
+          if (from && from !== c.id && group.some((tab) => tab.id === from))
+            run("tab.move", { id: from, index: shown.indexOf(c) + 1 });
           else run("tab.select", { id: c.id });
         })
         .on_mouse_down("right", (_e, cx) => {
@@ -493,7 +539,9 @@ export default class Tabs extends View {
             props: { tab: "tab", target: { id: c.id, space: space.id } },
           });
         });
-      const tab = contents(row, c, ink).when(c.active && maxTab >= 100, (el) =>
+      const close = c.active && limit >= (pin ? 56 : 65);
+      const pinWidth = pin ? width - 2 * padding - (close ? 12 + gap : 0) : Infinity;
+      const tab = contents(row, c, ink, pinWidth).when(close, (el) =>
         el.child(
           div()
             .id(`close-${c.id}`)
@@ -512,10 +560,17 @@ export default class Tabs extends View {
       );
       // Include both curves in the scroll target and overflow measurements.
       return h_flex()
-        .id(`tab-slot-${c.id}`)
+        .id(`${pin ? "pin" : "tab"}-slot-${c.id}`)
         .items_start()
         .flex_none()
         .on_size_change(({ width }, cx) => {
+          if (pin) {
+            if (i <= activePin) {
+              this.pinScroll.scroll_to_item(activePin);
+              cx.notify();
+            }
+            return;
+          }
           this.widths.set(c.id, width);
           if (i <= active) {
             this.scroll.scroll_to_item(active);
@@ -544,12 +599,10 @@ export default class Tabs extends View {
     const enabled = shared("workspace.panels") ?? ["files", "changes"];
     this.syncPanel(space, panel, body, enabled);
     const room = (this.rowWidth ?? Infinity) / zoom - lightsPadding - 10;
-    const compact = room < 490;
-    // Let short tab lists keep the panel icons even in a narrow window.
-    const counts = Math.min(2, Math.max(0, shown.length - 1));
-    const tabRoom = room - 28 - GAP - counts * (MORE_WIDTH + GAP);
+    const tabRoom = room - 28 - GAP - pinned.length * (MIN_PIN + GAP);
+    const compact = tabRoom < 490;
     const icons = Number(enabled.includes("files")) + Number(enabled.includes("changes"));
-    const showPanels = tabRoom >= 110 + icons * (32 + GAP);
+    const showPanels = tabRoom >= reserve + icons * (32 + GAP);
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex()
@@ -577,31 +630,40 @@ export default class Tabs extends View {
         .child(svg(icon).size(14))
         .when(!compact, (el) => el.child(label));
     };
-    return h_flex()
-      .id("tab-row")
-      .size_full()
+    const groups = h_flex()
+      .id("tab-groups")
+      .flex_1()
       .min_w(0)
-      .px(10)
-      .pl(lightsPadding)
-      .pb(7)
-      .gap(GAP)
+      .h_full()
       .items_center()
-      .bg(t.chrome)
+      .gap(GAP)
       .on_size_change(({ width }, cx) => {
-        this.rowWidth = width;
+        this.tabsWidth = width;
         cx.notify();
       })
-      .on_window_mouse_move((e) => {
-        if (e.pressed_button !== "left") this.pressed = null;
-      })
-      .on_mouse_up("left", () => {
-        this.pressed = null;
-      })
-      .on_scroll_wheel((e, cx) => {
-        this.wheel(e);
-        this.measure(cx);
-      })
-      .child(
+      .when(pinned.length > 0, (el) =>
+        el.child(
+          h_flex()
+            .id("pinned-tabs")
+            .flex_none()
+            .h_full()
+            .items_center()
+            .gap(GAP)
+            .when(Number.isFinite(pinBudget), (row) => row.max_w(pinBudget))
+            .overflow_x_scroll()
+            .track_scroll(this.pinScroll)
+            .on_size_change((_size, cx) => {
+              if (activePin >= 0) {
+                this.pinScroll.scroll_to_item(activePin);
+                cx.notify();
+              }
+            })
+            .children(pinned.map(item)),
+        ),
+      )
+      .when(split, (el) => el.child(div().flex_none().w(1).h(18).bg(t.border)));
+    if (scrolling.length) {
+      groups.child(
         h_flex()
           .id("tab-strip")
           .relative()
@@ -640,7 +702,7 @@ export default class Tabs extends View {
                 }
                 this.measure(cx);
               })
-              .children(shown.map(item)),
+              .children(scrolling.map(item)),
           )
           .when(this.hidden.right.length > 0, (el) => el.child(more("right", this.hidden.right)))
           .when(Boolean(this.hidden.fadeLeft), (el) =>
@@ -649,7 +711,33 @@ export default class Tabs extends View {
           .when(Boolean(this.hidden.fadeRight), (el) =>
             el.child(fade("right", this.hidden.fadeRight, t.chrome)),
           ),
-      )
+      );
+    }
+    return h_flex()
+      .id("tab-row")
+      .size_full()
+      .min_w(0)
+      .px(10)
+      .pl(lightsPadding)
+      .pb(7)
+      .gap(GAP)
+      .items_center()
+      .bg(t.chrome)
+      .on_size_change(({ width }, cx) => {
+        this.rowWidth = width;
+        cx.notify();
+      })
+      .on_window_mouse_move((e) => {
+        if (e.pressed_button !== "left") this.pressed = null;
+      })
+      .on_mouse_up("left", () => {
+        this.pressed = null;
+      })
+      .on_scroll_wheel((e, cx) => {
+        this.wheel(e);
+        this.measure(cx);
+      })
+      .child(groups)
       .child(
         button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), () =>
           openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }),

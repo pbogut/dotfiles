@@ -33,10 +33,15 @@ Choosing another layout in the app lasts until the next chezmoi apply.
 The searchable pickers accept Ctrl+J to move down and Ctrl+K to move up while
 their search field is focused. Up/Down also work; Enter selects a result.
 
-When tabs overflow, `‹ 3` or `5 ›` counts the tabs hidden in full or in part
-on that side. Click a count to list those tabs in tab order. Click a row or
-use Ctrl+J/K or Up/Down and Enter. Esc cancels. In narrow windows, Files and
-Changes switch to icons to leave more room for the active tab.
+Open tabs with a direct [named-tab shortcut](#named-tabs) stay on the left.
+Only the tabs after the divider appear in the `‹ 3` and `5 ›` overflow menus.
+For example, `oc-4` stays pinned and `oc-5` scrolls with the other tabs.
+Click a count to list the tabs hidden in full or in part on that side. Click
+a row or use Ctrl+J/K or Up/Down and Enter. Esc cancels.
+
+In narrow windows, Files and Changes switch to icons and pinned labels get
+shorter. If the pins still don't fit, scroll them separately or use a tab's
+shortcut to bring it into view. Drag to reorder within either group.
 
 In a single-pane tab, press Alt+U and type the letters drawn on a URL or file.
 Files must exist on the pane's machine. Absolute paths work directly, and
@@ -806,7 +811,6 @@ herdr-app check dot_config/herdr-app/mods/pbogut-copy
 herdr-app check dot_config/herdr-app/mods/pbogut-tabs
 herdr-app check dot_config/herdr-app/mods/pbogut-task-picker
 node --test assets/tests/herdr_app/task_hints.test.mjs
-herdr-app check dot_config/herdr-app/mods/pbogut-tab-bar
 shellcheck dot_config/herdr-app/mods/pbogut-tabs/task.sh
 herdr-app check dot_config/herdr-app/mods/pbogut-projects
 herdr-app check dot_config/herdr-app/mods/pbogut-picker
@@ -822,8 +826,9 @@ python3 -B assets/tests/herdr_agents/agents_test.py
 python3 -B assets/tests/herdr_agents/push.py
 # Herdr checks imports inside the mod directory. Copy the shared source as chezmoi does.
 checkdir=$(mktemp -d /tmp/opencode/herdr-check-XXXXXX)
-cp -RL dot_config/herdr-app/mods/pbogut-spaces "$checkdir/"
+cp -RL dot_config/herdr-app/mods/pbogut-{spaces,tab-bar} "$checkdir/"
 herdr-app check "$checkdir/pbogut-spaces"
+herdr-app check "$checkdir/pbogut-tab-bar"
 node --experimental-vm-modules --test assets/tests/herdr_app/shortcuts.test.mjs
 node --test assets/tests/herdr_app/words.test.mjs
 node --test assets/tests/herdr_app/link_hints.test.mjs
@@ -865,7 +870,9 @@ home directory, and core session under `/tmp/opencode`, sends keys only there,
 and stops those test processes on exit. Screenshots and logs remain in its
 printed sandbox directory.
 It checks both overflow menus, tab cycling shortcuts, Ctrl+Alt+D and Ctrl+G
-focus with 17 tabs in a narrow window. Recording launchers check that Alt+U opens an
+focus with 17 tabs in a narrow window. It checks that shortcuts cross the
+divider, horizontal scrolling keeps shortcut tabs visible, and renaming a tab
+updates the pinned group. Recording launchers check that Alt+U opens an
 absolute PNG path with `xdg-open` and a relative text file in Neovim.
 The test also checks Ctrl+click from an unfocused split, blank and
 soft-wrapped line selections, and 300 rows of history.

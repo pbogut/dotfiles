@@ -140,8 +140,9 @@ def main():
             image = ImageGrab.grab(bbox=(x, 732, x + 1, 741), xdisplay=env["DISPLAY"])
             return image.getpixel((0, 8))[2] > image.getpixel((0, 0))[2] + 20
 
-        def menu(side):
-            x = 299 if side == "left" else 589
+        def menu(side, x=None):
+            if x is None:
+                x = 299 if side == "left" else 589
             wait_for(lambda: painted(x), f"Hidden tab count on the {side}")
             call("xdotool", "mousemove", "--window", window, str(x), "744", "click", "1")
             wait_for(lambda: app("status")["overlays"] == ["pbogut-tab-bar"], f"Open {side} tab menu")
@@ -178,9 +179,63 @@ def main():
         menu("left")
         switch(original, "Return")
         wait_for(lambda: not painted(299), "Reselecting the scrolled-off tab reveals it")
-        for tab in added:
-            app("do", "tab.close", "--id", tab)
+
+        # Only direct shortcuts belong before the divider. oc-5 is a named
+        # role too, but has no shortcut in this layout.
         call("xdotool", "windowsize", "--sync", window, "1280", "800")
+        roles = {name: app("do", "tab.new", "--name", name)["tab"]
+                 for name in ("nvim", "shell", "shell-2", "dev", "sql", "rest", "git",
+                              "oc-1", "oc-2", "oc-3", "oc-4", "oc-5")}
+        theme = json.loads((SOURCE / "themes/tokyo-night.json").read_text())
+        border = ImageColor.getrgb(theme["colors"]["border"])
+
+        def divider():
+            # The update toast's shadow darkens the divider in narrow windows.
+            strip = ImageGrab.grab(bbox=(279, 738, 900, 745), xdisplay=env["DISPLAY"])
+            return next((279 + x for x in range(strip.width)
+                         if all(abs(strip.getpixel((x, y))[2] - border[2]) <= 3 for y in range(strip.height))), 0)
+
+        app("do", "tab.select", "--id", added[-1])
+        wait_for(lambda: divider() and painted(divider() + 23), "Overflow starts after the shortcut tabs")
+        edge = divider()
+        menu("left", edge + 23)
+        switch(roles["oc-5"], "Return")
+        switch(roles["oc-4"], "alt+p")
+        switch(roles["oc-5"], "ctrl+Tab")
+        switch(roles["shell"], "alt+k")
+        switch(roles["oc-4"], "ctrl+alt+semicolon")
+        switch(roles["oc-5"], "alt+n")
+        wait_for(lambda: divider() == edge and not painted(edge + 23), "First unpinned tab is visible")
+        call("xdotool", "mousemove", "--window", window, str(edge + 150), "744", "click", "--repeat", "4", "7")
+        wait_for(lambda: painted(edge + 23), "Horizontal scrolling leaves the shortcut tabs in place")
+        call("xdotool", "mousemove", "--window", window, str(edge - 25), "744", "click", "1")
+        wait_for(lambda: app("status")["tab"] == roles["oc-4"], "Last shortcut tab stays clickable")
+        switch(roles["oc-5"], "ctrl+alt+d")
+
+        # Scroll the active pin out of view, then repeat its own shortcut.
+        # Its tab ID doesn't change, so check the sheet background by the divider.
+        call("xdotool", "windowsize", "--sync", window, "720", "800")
+        switch(roles["oc-4"], "ctrl+alt+semicolon")
+        wait_for(lambda: 279 < divider() < 520, "Pins have their own narrow viewport")
+        x = divider() - 13
+
+        def last_pin_visible():
+            image = ImageGrab.grab(bbox=(x, 735, x + 1, 736), xdisplay=env["DISPLAY"])
+            return image.getpixel((0, 0)) == ImageColor.getrgb(theme["background"])
+
+        wait_for(last_pin_visible, "The shortcut reveals the last pin")
+        call("xdotool", "mousemove", "--window", window, "365", "744", "click", "--repeat", "4", "6")
+        wait_for(lambda: not last_pin_visible(), "Scroll away from the active pin")
+        switch(roles["oc-4"], "ctrl+alt+semicolon")
+        wait_for(last_pin_visible, "Repeating the shortcut reveals the active pin")
+
+        call("xdotool", "windowsize", "--sync", window, "1280", "800")
+        switch(roles["oc-5"], "alt+n")
+        wait_for(lambda: divider() == edge, "The pins fit again")
+        app("do", "tab.rename", "--id", roles["oc-4"], "--name", "scratch")
+        wait_for(lambda: 0 < divider() < edge, "Renaming a shortcut tab moves the boundary")
+        for tab in [*added, *roles.values()]:
+            app("do", "tab.close", "--id", tab)
         wait_for(lambda: len(app("ls")["spaces"][0]["tabs"]) == 1, "Back to the original tab")
 
     def bar_snapshot(name, width, height, zoom=1, sidebar=True):

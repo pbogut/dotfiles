@@ -456,6 +456,8 @@ export default class NamedTabs extends View {
       this.closeInitial(request, space);
     } else if (space.active || request.explicit) {
       run("tab.select", { id: tab.id });
+      // Repeating a shortcut doesn't change selection, but its pin may be offscreen.
+      if (space.active && tab.active) run("pbogut-tab-bar.reveal");
     }
   }
 
