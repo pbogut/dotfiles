@@ -1,18 +1,90 @@
-// Based on Herdr App's tabs mod. Task status comes from the attached terminal.
-import { View, div, svg, image } from "gpui-kit";
-import { h_flex, ScrollHandle } from "gpui-base";
+// Herdr's sheet tabs mirrored below the terminal, with project task status.
+import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
+import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import {
   spaces,
   panes,
   terminals,
+  checking,
+  nextCommand,
   run,
   openOverlay,
+  closeOverlay,
+  props,
   theme,
   window,
   shared,
   layout,
   settings,
 } from "herdr";
+
+const GAP = 3;
+const MORE_WIDTH = 40;
+const MENU_ROW = 31;
+const TAB_HEIGHT = 35;
+const RADIUS = 9;
+
+// Use the higher-contrast ink when a full-screen program supplies its own background.
+function inkOn(background) {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const v = parseInt(background.slice(i, i + 2), 16) / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  const light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return (light + 0.05) / 0.05 >= 1.05 / (light + 0.05) ? "#000000" : "#ffffff";
+}
+
+// The bottom bar joins the terminal along the tab's top edge.
+function shoulder(side, color) {
+  const left = side === "left";
+  const edge = left ? "100%" : "0%";
+  const path = PathBuilder.fill()
+    .move_to(left ? "0%" : "100%", 0)
+    .arc_to("100%", "100%", 0, false, left, edge, "100%")
+    .line_to(edge, 0)
+    .close()
+    .build();
+  return globalThis.window.paint_path(path, color).size(RADIUS).flex_none();
+}
+
+function openMenu(hidden, selected) {
+  const { x, y } = globalThis.window.mouse_position();
+  const viewport = globalThis.window.viewport_size();
+  const zoom = settings().zoom;
+  const width = Math.min(260, viewport.width / zoom - 16);
+  const height = Math.min(300, hidden.length * MENU_ROW + 12, Math.max(43, y / zoom - 32));
+  // Closing a native popup would steal focus from a Ctrl+G or copy-mode window.
+  openOverlay({
+    mod: "pbogut-tab-bar",
+    kind: "window",
+    width,
+    height,
+    at: {
+      x: Math.max(8, Math.min(x - (width * zoom) / 2, viewport.width - width * zoom - 8)),
+      y: Math.max(8, y - (height + 24) * zoom),
+    },
+    props: { hidden, selected },
+  });
+}
+
+function fade(side, width, color) {
+  const rect = PathBuilder.fill()
+    .move_to("0%", "0%")
+    .line_to("100%", "0%")
+    .line_to("100%", "100%")
+    .line_to("0%", "100%")
+    .close()
+    .build();
+  const gradient = Background.linear_gradient(side === "left" ? 270 : 90, `${color}00`, color);
+  return globalThis.window
+    .paint_path(rect, gradient)
+    .absolute()
+    .top(0)
+    .h_full()
+    .w(Math.min(28, width))
+    .when(side === "left", (el) => el.left(MORE_WIDTH + GAP))
+    .when(side === "right", (el) => el.right(MORE_WIDTH + GAP));
+}
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -50,9 +122,23 @@ function label(tab, lead) {
 }
 
 export default class Tabs extends View {
-  init() {
-    this.pressed = null;
+  init(_props, cx) {
     this.scroll = ScrollHandle.new();
+    if (props()?.hidden) {
+      this.menu = new Set(props().hidden);
+      this.focus = cx.focus_handle();
+      this.focus.focus();
+      // Only watch for shortcuts opening another overlay while the menu is up.
+      this.watchFocus = cx.timer.every(75, () => {
+        if (!this.focus.is_focused() || !window().active) closeOverlay(props().overlay);
+      });
+      return;
+    }
+    this.pressed = null;
+    this.ids = [];
+    this.stripWidth = Infinity;
+    this.widths = new Map();
+    this.hidden = { left: [], right: [] };
     try {
       this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
     } catch {
@@ -61,6 +147,64 @@ export default class Tabs extends View {
     if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels))
       this.panels = {};
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
+    if (!checking())
+      cx.spawn(async (cx) => {
+        for (;;) {
+          if ((await nextCommand()) !== "reveal") continue;
+          // Picking the current tab after scrolling it away doesn't change its ID.
+          this.selected = null;
+          cx.notify();
+        }
+      });
+  }
+
+  close() {
+    this.watchFocus?.cancel();
+    this.measuring?.cancel();
+  }
+
+  // scroll_to_item takes effect on the next frame. Resizing can trigger another
+  // reveal, so measure after the last size change, not the first.
+  measure(cx) {
+    this.measuring?.cancel();
+    if (!this.ids.length) return;
+    this.measuring = cx.timer.after(50, (cx) => {
+      this.measuring = null;
+      const next = this.overflow();
+      if (JSON.stringify(next) !== JSON.stringify(this.hidden)) {
+        this.hidden = next;
+        cx.notify();
+      }
+    });
+  }
+
+  overflow() {
+    const zoom = settings().zoom;
+    const content = this.scroll.content_size().width;
+    const next = { left: [], right: [] };
+    // Remove both buttons as soon as the tabs fit without them.
+    if (this.ids.length < 2 || !this.stripWidth || content <= this.stripWidth / zoom + 1)
+      return next;
+    if (this.widths.size < this.ids.length) return this.hidden;
+
+    const start = this.scroll.offset().x;
+    const end = start + this.scroll.viewport_size().width;
+    // GPUI rounds gaps at fractional zoom. A fraction per tab adds up across a long row.
+    const widths = this.ids.map((id) => this.widths.get(id) / zoom);
+    const gap = (content - widths.reduce((a, b) => a + b, 0)) / (widths.length - 1);
+    let x = 0;
+    for (const [i, width] of widths.entries()) {
+      // Fade only the clipped portion, never the active tab beside it.
+      if (x < start - 1) {
+        next.left.push(this.ids[i]);
+        if (x + width > start) next.fadeLeft = x + width - start;
+      } else if (x + width > end + 1) {
+        next.right.push(this.ids[i]);
+        if (x < end) next.fadeRight = end - x;
+      }
+      x += width + gap;
+    }
+    return next;
   }
 
   // One tab per wheel notch. A touchpad or smooth-scrolling mouse sends many
@@ -120,43 +264,87 @@ export default class Tabs extends View {
     localStorage.setItem("panels", JSON.stringify(this.panels));
   }
 
-  render() {
+  renderMenu(t, tabs, contents) {
+    const close = () => closeOverlay(props().overlay);
+    this.selected ??= tabs[0]?.id;
+    const at = tabs.findIndex((tab) => tab.id === this.selected);
+    if (at < 0) {
+      close();
+      return div();
+    }
+    const pick = (id) => {
+      close();
+      if (id === props().selected) run("pbogut-tab-bar.reveal");
+      else run("tab.select", { id });
+    };
+    return v_flex()
+      .id("hidden-tabs")
+      .track_focus(this.focus)
+      .size_full()
+      .min_h(0)
+      .p(5)
+      .bg(t.popover)
+      .text_size(12.8)
+      .overflow_y_scrollbar()
+      .mode("hover")
+      .track_scroll(this.scroll)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_mouse_down_out(close)
+      .on_key_down(({ keystroke }, cx) => {
+        if (keystroke === "escape") close();
+        else if (keystroke === "enter") pick(this.selected);
+        else {
+          const down = keystroke === "down" || keystroke === "ctrl-j";
+          if (!down && keystroke !== "up" && keystroke !== "ctrl-k") return;
+          const index = tabs.findIndex((tab) => tab.id === this.selected);
+          const next = (index + (down ? 1 : -1) + tabs.length) % tabs.length;
+          this.selected = tabs[next].id;
+          this.scroll.scroll_to_item(next);
+          cx.notify();
+        }
+        cx.stop_propagation();
+      })
+      .children(
+        tabs.map((tab, i) => {
+          const row = h_flex()
+            .id(`hidden-tab-${tab.id}`)
+            .h(MENU_ROW)
+            .px(8)
+            .gap(7)
+            .rounded(7)
+            .items_center()
+            .flex_none()
+            .text_color(t.foreground)
+            .when(i === at, (el) => el.bg(t.selected))
+            .hover((s) => s.bg(t.hover))
+            .cursor_pointer()
+            .on_click(() => pick(tab.id));
+          return contents(row, tab);
+        }),
+      );
+  }
+
+  render(cx) {
     const t = theme();
     const space = spaces().find((p) => p.active);
     const shown = space?.tabs ?? [];
     const active = shown.findIndex((tab) => tab.active);
     const selected = shown[active]?.id;
-    if (selected !== this.selected || active !== this.selectedIndex) {
-      this.selected = selected;
-      this.selectedIndex = active;
-      if (active >= 0) this.scroll.scroll_to_item(active);
-    }
-    const stop = (_e, cx) => cx.stop_propagation();
-    const button = (id, label, action) =>
-      div()
-        .id(id)
-        .size(26)
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(6)
-        .text_color(t.dim)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_mouse_down("left", stop)
-        .on_click(action)
-        .child(label);
+    const leads = new Map();
     const tasks = new Map();
     const labels = new Map(
       terminals()
         .filter((t) => t.labels?.["pbogut.task"])
         .map((t) => [t.address, t.labels]),
     );
-    for (const p of panes()) if (labels.has(p.terminal)) tasks.set(p.tab, labels.get(p.terminal));
-    const item = (c, i) => {
-      const lead =
-        panes().find((p) => p.tab === c.id && p.program?.agent) ??
-        panes().find((p) => p.tab === c.id);
+    const allPanes = panes();
+    for (const p of allPanes) {
+      if (!leads.has(p.tab) || (p.program?.agent && !leads.get(p.tab).program?.agent))
+        leads.set(p.tab, p);
+      if (labels.has(p.terminal)) tasks.set(p.tab, labels.get(p.terminal));
+    }
+    const contents = (row, c, ink = t.muted) => {
+      const lead = leads.get(c.id);
       const program = lead?.program;
       const name = label(c, lead);
       const task = tasks.get(c.id),
@@ -164,98 +352,180 @@ export default class Tabs extends View {
       const spinning = task
         ? state === "running" && task["pbogut.task.progress"] === "true"
         : c.status === "working";
-      return (
-        h_flex()
-          .id(`tab-${c.id}`)
-          .h(29)
-          .px(10)
-          .gap(7)
-          .rounded(7)
-          .items_center()
-          .flex_none()
-          .text_size(12.8)
-          // A rename or status dot on this or an earlier tab can push the active one out.
-          .when(i <= active, (el) =>
-            el.on_size_change((_size, cx) => {
-              this.scroll.scroll_to_item(active);
-              cx.notify();
-            }),
-          )
-          .border(1)
-          .border_color(c.active ? t.border : t.chrome)
-          .bg(c.active ? t.raised : t.chrome)
-          .text_color(c.active ? t.foreground : t.muted)
-          .hover((s) => s.bg(t.hover))
-          .on_mouse_down("left", (e, cx) => {
-            cx.stop_propagation();
-            this.pressed = i;
-            if (e.click_count === 2) run("tab.rename", { id: c.id });
-          })
-          .on_mouse_up("left", () => {
-            const from = this.pressed;
-            this.pressed = null;
-            if (from !== null && from !== i)
-              run("tab.move", {
-                id: shown[from].id,
-                index: space.tabs.findIndex((x) => x.id === c.id) + 1,
-              });
-            else run("tab.select", { id: c.id });
-          })
-          .on_mouse_down("right", (_e, cx) => {
-            cx.stop_propagation();
-            openOverlay({
-              mod: "menu",
-              kind: "popup",
-              width: 200,
-              props: { tab: "tab", target: { id: c.id, space: space.id } },
-            });
-          })
-          .when(Boolean(program?.icon), (el) =>
-            el.child(
-              program.tint
-                ? svg(program.icon).size(14).text_color(t.muted)
-                : image(program.icon).size(14),
-            ),
-          )
-          .child(
+      return row
+        .when(Boolean(program?.icon), (el) =>
+          el.child(
             div()
-              .max_w(170)
-              .truncate()
-              .child(c.zoomed ? `${name} Z` : name),
-          )
-          .when(spinning, (el) =>
-            el.child(
-              svg("mods/workspace-chrome/spinner.svg")
-                .size(12)
-                .flex_none()
-                .text_color(t.working)
-                .spin(900),
-            ),
-          )
-          .when(state === "success" || state === "failed", (el) =>
-            el.child(
-              div()
-                .text_color(state === "success" ? t.ansi2 : t.ansi1)
-                .child(state === "success" ? "✓" : "✗"),
-            ),
-          )
-          .when(c.status === "blocked" || c.status === "done", (el) =>
-            el.child(div().size(6).rounded(3).bg(t[c.status])),
-          )
-          .when(c.active, (el) =>
-            el.child(
-              div()
-                .id(`close-${c.id}`)
-                .text_color(t.dim)
-                .on_mouse_down("left", stop)
-                .on_click((_e, cx) => {
-                  cx.stop_propagation();
-                  run("tab.close", { id: c.id });
-                })
-                .child(svg("mods/pane/close.svg").size(12)),
-            ),
-          )
+              .flex_none()
+              .opacity(c.active || this.menu ? 1 : 0.6)
+              .child(
+                program.tint
+                  ? svg(program.icon).size(14).text_color(ink)
+                  : image(program.icon).size(14),
+              ),
+          ),
+        )
+        .child(div().min_w(0).max_w(170).truncate().child(name))
+        .when(c.zoomed, (el) =>
+          el.child(svg("mods/pane/unzoom.svg").size(12).flex_none().text_color(t.accent)),
+        )
+        .when(spinning, (el) =>
+          el.child(
+            svg("mods/workspace-chrome/spinner.svg")
+              .size(12)
+              .flex_none()
+              .text_color(t.working)
+              .spin(900),
+          ),
+        )
+        .when(state === "success" || state === "failed", (el) =>
+          el.child(
+            div()
+              .text_color(state === "success" ? t.ansi2 : t.ansi1)
+              .child(state === "success" ? "✓" : "✗"),
+          ),
+        )
+        .when(c.status === "blocked" || c.status === "done", (el) =>
+          el.child(div().size(6).flex_none().rounded(3).bg(t[c.status])),
+        );
+    };
+    if (this.menu) {
+      const tabs =
+        selected === props().selected ? shown.filter((tab) => this.menu.has(tab.id)) : [];
+      return this.renderMenu(t, tabs, contents);
+    }
+    const ids = shown.map((tab) => tab.id);
+    if (
+      selected !== this.selected ||
+      ids.length !== this.ids.length ||
+      ids.some((id, i) => id !== this.ids[i])
+    ) {
+      this.selected = selected;
+      this.ids = ids;
+      const live = new Set(ids);
+      for (const id of this.widths.keys()) if (!live.has(id)) this.widths.delete(id);
+      this.hidden = {
+        left: this.hidden.left.filter((id) => live.has(id)),
+        right: this.hidden.right.filter((id) => live.has(id)),
+      };
+      if (active >= 0) this.scroll.scroll_to_item(active);
+      this.measure(cx);
+    }
+    const stop = (_e, cx) => cx.stop_propagation();
+    const button = (id, icon, action) =>
+      div()
+        .id(id)
+        .size(28)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(6)
+        .text_color(t.muted)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_mouse_down("left", stop)
+        .on_click(action)
+        .child(icon);
+    const more = (side, hidden) => {
+      const count = hidden.length;
+      return button(`more-${side}`, side === "left" ? `‹ ${count}` : `${count} ›`, () => {
+        const current = this.overflow()[side];
+        if (current.length) openMenu(current, selected);
+      })
+        .w(MORE_WIDTH)
+        .h(22)
+        .rounded(11)
+        .bg(t.raised)
+        .text_size(11.5)
+        .font_medium()
+        .accessibility_label(`${count} more tabs on the ${side}`)
+        .cursor_pointer();
+    };
+    // Reserve room for a count on each side that has a neighbour.
+    const sides = Number(active > 0) + Number(active < shown.length - 1);
+    const zoom = settings().zoom;
+    const maxTab = Math.max(0, this.stripWidth / zoom - sides * (MORE_WIDTH + GAP));
+    const visible = allPanes.filter((p) => p.tab === selected);
+    const pane = visible.length === 1 ? visible[0] : visible.find((p) => p.zoomed);
+    const background = pane?.program_background ?? t.background;
+    const foreground = pane?.program_background ? inkOn(background) : t.foreground;
+    const item = (c, i) => {
+      const ink = c.active ? foreground : t.muted;
+      const narrow = c.active && maxTab < 145;
+      const curved = c.active && maxTab >= 110;
+      const width = maxTab - (curved ? RADIUS * 2 : 0);
+      const row = h_flex()
+        .id(`tab-${c.id}`)
+        .h(TAB_HEIGHT)
+        .px(narrow ? 4 : 13)
+        .gap(narrow ? 4 : 7)
+        .rounded_b(RADIUS)
+        .items_center()
+        .flex_none()
+        .text_size(12.5)
+        .text_color(ink)
+        .when(c.active, (el) =>
+          el
+            .bg(background)
+            .font_medium()
+            .tooltip(label(c, leads.get(c.id))),
+        )
+        .when(c.active && Number.isFinite(width), (el) => el.max_w(width))
+        .when(!c.active, (el) => el.hover((s) => s.bg(t.hover)))
+        .on_mouse_down("left", (e, cx) => {
+          cx.stop_propagation();
+          this.pressed = c.id;
+          if (e.click_count === 2) run("tab.rename", { id: c.id });
+        })
+        .on_mouse_up("left", () => {
+          const from = this.pressed;
+          this.pressed = null;
+          if (from && from !== c.id && shown.some((tab) => tab.id === from))
+            run("tab.move", { id: from, index: i + 1 });
+          else run("tab.select", { id: c.id });
+        })
+        .on_mouse_down("right", (_e, cx) => {
+          cx.stop_propagation();
+          openOverlay({
+            mod: "menu",
+            kind: "popup",
+            width: 200,
+            props: { tab: "tab", target: { id: c.id, space: space.id } },
+          });
+        });
+      const tab = contents(row, c, ink).when(c.active && maxTab >= 100, (el) =>
+        el.child(
+          div()
+            .id(`close-${c.id}`)
+            .flex_none()
+            .accessibility_label("Close tab")
+            .tooltip("Close tab")
+            .text_color(pane?.program_background ? ink : t.dim)
+            .hover((s) => s.text_color(ink))
+            .on_mouse_down("left", stop)
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              run("tab.close", { id: c.id });
+            })
+            .child(svg("mods/pane/close.svg").size(12)),
+        ),
       );
+      // Include both curves in the scroll target and overflow measurements.
+      return h_flex()
+        .id(`tab-slot-${c.id}`)
+        .items_start()
+        .flex_none()
+        .on_size_change(({ width }, cx) => {
+          this.widths.set(c.id, width);
+          if (i <= active) {
+            this.scroll.scroll_to_item(active);
+            cx.notify();
+          }
+          this.measure(cx);
+        })
+        .when(curved, (el) => el.child(shoulder("left", background)))
+        .child(tab)
+        .when(curved, (el) => el.child(shoulder("right", background)));
     };
     const root = layout(),
       sidebar = find(root, "sidebar"),
@@ -273,18 +543,27 @@ export default class Tabs extends View {
       body = find(root, "panel-body");
     const enabled = shared("workspace.panels") ?? ["files", "changes"];
     this.syncPanel(space, panel, body, enabled);
+    const room = (this.rowWidth ?? Infinity) / zoom - lightsPadding - 10;
+    const compact = room < 490;
+    // Let short tab lists keep the panel icons even in a narrow window.
+    const counts = Math.min(2, Math.max(0, shown.length - 1));
+    const tabRoom = room - 28 - GAP - counts * (MORE_WIDTH + GAP);
+    const icons = Number(enabled.includes("files")) + Number(enabled.includes("changes"));
+    const showPanels = tabRoom >= 110 + icons * (32 + GAP);
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex()
         .id(`panel-${id}`)
-        .h(26)
-        .px(8)
-        .gap(5)
+        .accessibility_label(label)
+        .when(compact, (el) => el.tooltip(label))
+        .h(28)
+        .px(9)
+        .gap(6)
         .flex_none()
         .items_center()
-        .rounded(6)
-        .text_size(12)
-        .bg(on ? t.selected : t.chrome)
+        .rounded(7)
+        .text_size(12.5)
+        .when(on, (el) => el.bg(t.selected))
         .text_color(on ? t.foreground : t.muted)
         .hover((s) => s.bg(t.hover))
         .on_mouse_down("left", stop)
@@ -296,78 +575,93 @@ export default class Tabs extends View {
           }
         })
         .child(svg(icon).size(14))
-        .child(label);
+        .when(!compact, (el) => el.child(label));
     };
     return h_flex()
+      .id("tab-row")
       .size_full()
       .min_w(0)
       .px(10)
       .pl(lightsPadding)
-      .gap(3)
+      .pb(7)
+      .gap(GAP)
       .items_center()
       .bg(t.chrome)
-      .border_b(1)
-      .border_color(t.border)
+      .on_size_change(({ width }, cx) => {
+        this.rowWidth = width;
+        cx.notify();
+      })
+      .on_window_mouse_move((e) => {
+        if (e.pressed_button !== "left") this.pressed = null;
+      })
       .on_mouse_up("left", () => {
         this.pressed = null;
       })
-      .on_scroll_wheel((e) => this.wheel(e))
+      .on_scroll_wheel((e, cx) => {
+        this.wheel(e);
+        this.measure(cx);
+      })
       .child(
         h_flex()
-          .id("tab-scroll")
+          .id("tab-strip")
+          .relative()
           .flex_1()
           .min_w(0)
           .h_full()
           .items_center()
-          .gap(3)
-          .overflow_x_scrollbar()
-          .track_scroll(this.scroll)
-          .on_size_change((_size, cx) => {
-            if (active >= 0) {
-              this.scroll.scroll_to_item(active);
-              cx.notify();
-            }
+          .gap(GAP)
+          .on_size_change(({ width }, cx) => {
+            this.stripWidth = width;
+            if (active >= 0) this.scroll.scroll_to_item(active);
+            this.measure(cx);
+            cx.notify();
           })
-          .children(shown.map(item)),
+          .when(this.hidden.left.length > 0, (el) => el.child(more("left", this.hidden.left)))
+          .child(
+            h_flex()
+              .id("tab-scroll")
+              .flex_1()
+              .min_w(0)
+              .h_full()
+              .items_center()
+              .gap(GAP)
+              .overflow_x_scroll()
+              .track_scroll(this.scroll)
+              .on_size_change(({ width }, cx) => {
+                // Reveal a visible selection if a count takes its space. Don't
+                // pull it back when the user scrolled it out of view.
+                const shrank = width < this.viewportWidth;
+                this.viewportWidth = width;
+                const { left, right } = this.hidden;
+                const offscreen = left.includes(selected) || right.includes(selected);
+                if (shrank && active >= 0 && !offscreen) {
+                  this.scroll.scroll_to_item(active);
+                  cx.notify();
+                }
+                this.measure(cx);
+              })
+              .children(shown.map(item)),
+          )
+          .when(this.hidden.right.length > 0, (el) => el.child(more("right", this.hidden.right)))
+          .when(Boolean(this.hidden.fadeLeft), (el) =>
+            el.child(fade("left", this.hidden.fadeLeft, t.chrome)),
+          )
+          .when(Boolean(this.hidden.fadeRight), (el) =>
+            el.child(fade("right", this.hidden.fadeRight, t.chrome)),
+          ),
       )
       .child(
-        button("tab-new", "+", () =>
+        button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), () =>
           openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }),
-        ),
+        )
+          .accessibility_label("New tab")
+          .tooltip("New tab"),
       )
-      .when(enabled.includes("files"), (el) =>
+      .when(showPanels && enabled.includes("files"), (el) =>
         el.child(panelButton("files", "Files", "mods/files/file.svg")),
       )
-      .when(enabled.includes("changes"), (el) =>
+      .when(showPanels && enabled.includes("changes"), (el) =>
         el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")),
-      )
-      .when(w?.buttons, (el) =>
-        el
-          .child(
-            button(
-              "minimize",
-              w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−",
-              () => run("window.minimize"),
-            ),
-          )
-          .child(
-            button(
-              "maximize",
-              w.platform === "windows"
-                ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16)
-                : "□",
-              () => run("window.maximize"),
-            ),
-          )
-          .child(
-            button(
-              "close-window",
-              w.platform === "windows"
-                ? svg("mods/tabs/win-close.svg").size(16)
-                : svg("mods/pane/close.svg").size(13),
-              () => run("window.close"),
-            ),
-          ),
       );
   }
 }

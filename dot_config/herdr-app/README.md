@@ -33,6 +33,11 @@ Choosing another layout in the app lasts until the next chezmoi apply.
 The searchable pickers accept Ctrl+J to move down and Ctrl+K to move up while
 their search field is focused. Up/Down also work; Enter selects a result.
 
+When tabs overflow, `‹ 3` or `5 ›` counts the tabs hidden in full or in part
+on that side. Click a count to list those tabs in tab order. Click a row or
+use Ctrl+J/K or Up/Down and Enter. Esc cancels. In narrow windows, Files and
+Changes switch to icons to leave more room for the active tab.
+
 In a single-pane tab, press Alt+U and type the letters drawn on a URL or file.
 Files must exist relative to the pane's working directory. Picking `src/main.lua`
 opens it in the space's `nvim` tab; `src/main.lua:20` and `src/main.lua:20-22`
@@ -459,9 +464,10 @@ or `✗` unless you set `close: true`, which closes the tab on either exit statu
 Select a retained task to confirm a fresh run, or press Esc
 to keep its output. Pressing Enter inside the finished terminal closes it.
 
-`mods/pbogut-tab-bar` copies Herdr App 0.1.16's `tabs` mod to show the task
-status beside its name. When upgrading Herdr, merge upstream tab bar changes
-into that copy.
+`mods/pbogut-tab-bar` adapts Herdr App 0.1.21's `sheet-tabs` styling and
+overflow to the bottom bar. The active tab curves into the terminal above
+it and matches its background. Task status appears in both the bar and the
+hidden tab menu. Check `sheet-tabs` and `tabs` when upgrading Herdr.
 
 ### Setup hooks
 
@@ -852,8 +858,10 @@ It starts its own window,
 home directory, and core session under `/tmp/opencode`, sends keys only there,
 and stops those test processes on exit. Screenshots and logs remain in its
 printed sandbox directory.
-It also checks file Ctrl+click from an unfocused split with a recording editor
-launcher, plus blank and soft-wrapped line selections and 300 rows of history.
+It checks both overflow menus, tab cycling shortcuts, Ctrl+Alt+D and Ctrl+G
+focus with 17 tabs in a narrow window. It also checks file Ctrl+click from an
+unfocused split with a recording editor launcher, plus blank and soft-wrapped
+line selections and 300 rows of history.
 The space-folder test also checks Alt+O's sidebar order and labels, folded spaces,
 search, current-space selection, Ctrl+J/K, arrow wrapping, scrolled-row clicks,
 empty results, and Escape in its isolated window.

@@ -128,6 +128,61 @@ def main():
     def bar_open():
         return "pbogut-keys" in app("status")["overlays"]
 
+    def tab_overflow():
+        # A narrow window puts both ends of this space well outside the strip.
+        original = app("status")["tab"]
+        added = [app("do", "tab.new", "--name", f"overflow tab {i:02}")["tab"] for i in range(16)]
+        call("xdotool", "windowsize", "--sync", window, "720", "800")
+
+        def painted(x):
+            # Compare the count's fill to the bar above it, clear of the text
+            # and the update toast that can cover the bottom of the bar.
+            image = ImageGrab.grab(bbox=(x, 732, x + 1, 741), xdisplay=env["DISPLAY"])
+            return image.getpixel((0, 8))[2] > image.getpixel((0, 0))[2] + 20
+
+        def menu(side):
+            x = 299 if side == "left" else 589
+            wait_for(lambda: painted(x), f"Hidden tab count on the {side}")
+            call("xdotool", "mousemove", "--window", window, str(x), "744", "click", "1")
+            wait_for(lambda: app("status")["overlays"] == ["pbogut-tab-bar"], f"Open {side} tab menu")
+
+        def switch(target, *keys):
+            key(*keys)
+            wait_for(lambda: app("status")["tab"] == target and not app("status")["overlays"],
+                     f"{keys} focus the expected tab and leave no popup")
+
+        menu("left")
+        switch(added[-1], "Escape")
+        menu("left")
+        key("ctrl+g")
+        wait_for(lambda: app("status")["overlays"] == ["pbogut-keys"], "Ctrl+G replaces the tab menu")
+        switch(added[-1], "Escape")
+        menu("left")
+        switch(added[0], "ctrl+j", "Return")
+        switch(original, "alt+p")
+        menu("right")
+        switch(added[-1], "ctrl+k", "Return")
+        switch(original, "ctrl+alt+d")
+        switch(added[-1], "ctrl+alt+d")
+        menu("left")
+        switch(added[-2], "alt+p")
+        for forward, back in [("alt+n", "alt+p"), ("ctrl+Tab", "ctrl+shift+Tab"),
+                              ("ctrl+Next", "ctrl+Prior"), ("alt+bracketright", "alt+bracketleft")]:
+            switch(added[-1], forward)
+            switch(added[-2], back)
+        menu("left")
+        switch(original, "Down", "Up", "Return")
+        wait_for(lambda: not painted(299), "The first tab is fully visible")
+        # A horizontal wheel step reveals the left count without changing tabs.
+        call("xdotool", "mousemove", "--window", window, "430", "744", "click", "7")
+        menu("left")
+        switch(original, "Return")
+        wait_for(lambda: not painted(299), "Reselecting the scrolled-off tab reveals it")
+        for tab in added:
+            app("do", "tab.close", "--id", tab)
+        call("xdotool", "windowsize", "--sync", window, "1280", "800")
+        wait_for(lambda: len(app("ls")["spaces"][0]["tabs"]) == 1, "Back to the original tab")
+
     def bar_snapshot(name, width, height, zoom=1, sidebar=True):
         colors = json.loads((SOURCE / "themes/tokyo-night.json").read_text())
         top = round(height - (28 + 36) * zoom)
@@ -246,13 +301,14 @@ def main():
     with (root / "app.log").open("w") as log:
         process = subprocess.Popen(["herdr-app"], env=env, stdout=log, stderr=log)
         try:
-            window = call("xdotool", "search", "--sync", "--pid", str(process.pid)).splitlines()[0]
+            window = call("xdotool", "search", "--sync", "--onlyvisible", "--pid", str(process.pid)).splitlines()[0]
             call("xdotool", "windowfocus", window)
             app("do", "layout.switch", "--name", "pbogut")
             app("do", "space.new", "--name", "keyboard-test", "--folder", str(root / "home"))
             wait_for(lambda: app("status")["focused_pane"] is not None, "Initial terminal focus")
             assert app("status")["overlays"] == []
 
+            tab_overflow()
             link_snapshot("links", 31, 80)
             file_click()
             call("xdotool", "windowsize", "--sync", window, "820", "600")
