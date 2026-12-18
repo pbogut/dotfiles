@@ -15,6 +15,24 @@
       "words": "custom command herdr-project.json"
     },
     {
+      "command": "pbogut-tabs.suspend",
+      "group": "Space",
+      "title": "Suspend space…",
+      "words": "suspend workspace current project sleep close tabs"
+    },
+    {
+      "command": "pbogut-tabs.suspend-other",
+      "group": "Space",
+      "title": "Suspend another space…",
+      "words": "hidden project worktree"
+    },
+    {
+      "command": "pbogut-tabs.wake",
+      "group": "Space",
+      "title": "Wake up space",
+      "words": "wake workspace current unsnooze resume project restore tabs"
+    },
+    {
       "command": "pbogut-tabs.close-project",
       "group": "Space",
       "title": "Close project",

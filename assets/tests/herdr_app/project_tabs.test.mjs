@@ -29,6 +29,20 @@ test("custom task hints accept lowercase letters and reject ambiguous shortcuts"
   }
 });
 
+test("suspend resolves on the worktree machine independently of teardown", async () => {
+  const suspend = { script: "scripts/stop project's services.sh" };
+  for (const value of [null, [], "stop.sh", {}, { script: " " }, { script: "bad\0path" }])
+    assert.throws(() => projectConfig({ suspend: value }), /"suspend"/);
+  const exec = async () => ({ code: 0, stdout: "/repo/.bare\n" });
+  const load = local => loadProjectConfig("/repo/main", exec, async (path, { on }) => {
+    assert.equal(on, "vps");
+    return path === defaults ? JSON.stringify({ suspend }) : local;
+  }, defaults, "vps");
+  assert.deepEqual((await load(null)).suspend, { ...suspend, directory: "/config/herdr-app" });
+  assert.deepEqual((await load(JSON.stringify({ suspend }))).suspend, { ...suspend, directory: "/repo" });
+  assert.equal((await load('{"teardown":{"script":"remove.sh"}}')).suspend, undefined);
+});
+
 test("teardown validates its script and follows whole-file fallback precedence", async () => {
   const teardown = { script: "scripts/cleanup project's.sh" };
   assert.deepEqual(projectConfig({ teardown }), { tabs: [], teardown });

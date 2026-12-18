@@ -102,9 +102,17 @@ test("project commands are discovered from the source manifest, searchable, and 
   assert.deepEqual(projects.map(e => [e.name, e.title, e.group]), [
     ["pbogut-tabs.reload-project", "Reload project config", "Space"],
     ["pbogut-tabs.tasks", "Run project task", "Space"],
+    ["pbogut-tabs.suspend", "Suspend space…", "Space"],
+    ["pbogut-tabs.suspend-other", "Suspend another space…", "Space"],
+    ["pbogut-tabs.wake", "Wake up space", "Space"],
     ["pbogut-tabs.close-project", "Close project", "Space"],
   ]);
   for (const [query, name] of [
+    ["snooze space", "pbogut-keys.snooze-current"],
+    ["snooze workspace", "pbogut-keys.snooze-current"],
+    ["suspend space", "pbogut-tabs.suspend"],
+    ["suspend another", "pbogut-tabs.suspend-other"],
+    ["wake up", "pbogut-tabs.wake"],
     ["refresh", "pbogut-tabs.reload-project"],
     ["custom command", "pbogut-tabs.tasks"],
     ["teardown", "pbogut-tabs.close-project"],

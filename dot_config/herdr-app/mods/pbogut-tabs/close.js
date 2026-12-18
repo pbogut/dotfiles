@@ -13,6 +13,7 @@ import {
   terminals,
 } from "herdr";
 import { PROJECT_SPACES, isProject, loadProjectConfig, machinePaths } from "./project.js";
+import { clearSnooze, saveSuspension, suspended } from "./snooze-state.js";
 
 export default class ProjectClose {
   constructor() {
@@ -222,6 +223,13 @@ export default class ProjectClose {
             for (const id of job.siblings) run("tab.close", { id });
           }
           if (space.tabs.some((tab) => job.siblings.includes(tab.id))) continue;
+          // A confirmed teardown has closed the placeholder. Do not restart
+          // the saved programs if the script fails or the app restarts.
+          const saved = suspended()[space.id];
+          if (saved) {
+            saveSuspension(space.id, null);
+            clearSnooze(saved.key);
+          }
           job.started = true;
           cx.spawn(async (cx) => {
             try {

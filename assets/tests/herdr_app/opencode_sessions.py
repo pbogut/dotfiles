@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 def main():
-    root = Path(tempfile.mkdtemp(prefix="herdr-opencode-", dir="/tmp/opencode"))
+    root = Path(tempfile.mkdtemp(prefix="herdr-opencode-", dir="/tmp/pbogut/opencode"))
     print(f"OpenCode restoration sandbox: {root}", flush=True)
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("HC_", "HERDR_")) and k not in ("WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "ZDOTDIR")}
@@ -35,17 +35,26 @@ def main():
     shutil.copy2(shutil.which("hc"), bindir / "hc")
     shutil.copyfile(ROOT / "dot_scripts/executable_herdr-app-opencode", bindir / "herdr-app-opencode")
     (bindir / "herdr-app-opencode").chmod(0o700)
+    shutil.copyfile(ROOT / "dot_scripts/executable_herdr-app-tab", bindir / "herdr-app-tab")
+    (bindir / "herdr-app-tab").chmod(0o700)
     extension = root / "config/opencode/extensions/herdr-subject"
     shutil.copytree(ROOT / "dot_config/opencode/extensions/herdr-subject", extension)
-    shutil.copytree(ROOT / "dot_config/herdr-app", root / "app")
-    settings_path = root / "app/settings.json"
+    # The palette can only discover mod manifests under the sandbox HOME.
+    app_home = root / "home/app"
+    shutil.copytree(ROOT / "dot_config/herdr-app", app_home)
+    layout_path = app_home / "layouts/pbogut.json"
+    layout = json.loads(layout_path.read_text())
+    work = layout["children"][1]["children"]
+    work[:] = [node for node in work if node["id"] != "agent-status"]
+    layout_path.write_text(json.dumps(layout))
+    settings_path = app_home / "settings.json"
     settings = json.loads(settings_path.read_text())
     settings.update(core=str(bindir / "hc"), telemetry=False, sounds={"enabled": False})
     settings_path.write_text(json.dumps(settings))
-    (root / "app/shared.json").write_text('{"frame.welcomed":"skipped"}')
+    (app_home / "shared.json").write_text('{"frame.welcomed":"skipped"}')
     (root / "home/.zshrc").write_text(
         f"source {shlex.quote(str(ROOT / 'dot_zshrc.d/herdr-app-opencode.zsh'))}\n")
-    env.update(HERDR_APP_HOME=str(root / "app"), HC_SESSION="opencode-test", HERDR_ENV="1",
+    env.update(HERDR_APP_HOME=str(app_home), HC_SESSION="opencode-test", HERDR_ENV="1",
                HERDR_PANE_ID="stale", HERDR_SOCKET_PATH="/nonexistent",
                HERDR_TELEMETRY="0", SHELL="/usr/bin/zsh", MANGOHUD="0",
                PATH=f"{bindir}:{env['PATH']}", OC_LOG=str(root / "launches.jsonl"),
@@ -131,9 +140,22 @@ for await (const line of createInterface({ input: process.stdin })) {
 
     def start():
         process = subprocess.Popen(["herdr-app"], env=env, stdout=log, stderr=log)
-        call("xdotool", "search", "--sync", "--pid", str(process.pid))
+        window = call("xdotool", "search", "--sync", "--pid", str(process.pid)).splitlines()[0]
+        call("xdotool", "windowfocus", window)
         app("do", "layout.switch", "--name", "pbogut")
         return process
+
+    def key(*keys):
+        call("xdotool", "key", "--clearmodifiers", "--delay", "100", *keys)
+
+    def palette(query, dialog=True):
+        key("ctrl+shift+p")
+        wait(lambda: "pbogut-palette" in app("status")["overlays"], "Open the command palette")
+        call("xdotool", "type", "--clearmodifiers", "--delay", "45", query)
+        call("herdr-app", "shot", str(root / f"{query}.png"))
+        key("Return")
+        if dialog:
+            wait(lambda: "pbogut-spaces" in app("status")["overlays"], query)
 
     with (root / "app.log").open("w") as log:
         call("hc", "server", "start")
@@ -263,8 +285,82 @@ for await (const line of createInterface({ input: process.stdin })) {
                 wait(marker.exists, "Restored shell accepts commands")
                 assert not rpc("terminal.get", {"terminal": terminal})["labels"].get("pbogut.oc.resume-dir")
             assert len(launches()) == count + 1
+
+            # Mark this sandbox space as a project and give it a dev server.
+            app("do", "window.close")
+            process.wait(timeout=5)
+            shared = app_home / "shared.json"
+            state = json.loads(shared.read_text())
+            state["pbogut.projects.spaces"] = {space: True}
+            shared.write_text(json.dumps(state))
+            hook = app_home / "stop project's services.sh"
+            hook.write_text('touch "$HERDR_WORKTREE_DIR/attempt"\nexit 17\n')
+            (app_home / "herdr-project.json").write_text(json.dumps({
+                "tabs": ["git"], "dev": ["bash", "-c", "echo started >> dev.log; read -r line"],
+                "suspend": {"script": hook.name}, "teardown": {"script": "never-run.sh"},
+            }))
+            process = start()
+            app("do", "pbogut-tabs.dev")
+            wait(lambda: (project / "dev.log").exists(), "Dev starts")
+            _, first = open_slot("oc-1")
+            _, second = open_slot("oc-2")
+            before = tabs()
+            key("ctrl+g", "shift+s", "j")
+            call("herdr-app", "shot", str(root / "confirm-snooze.png"))
+            key("c")
+            wait(lambda: (project / "attempt").exists() and tabs() == before,
+                 "Failed suspend leaves every original tab running")
+            palette("snooze space")
+            key("j", "k")
+            schedules = lambda: json.loads(shared.read_text()).get("pbogut.spaces.snoozes", {})
+            wait(schedules, "Keep running saves the timer")
+            deadline = schedules()
+            assert tabs() == before
+            hook.write_text('printf "%s\\n" "$HERDR_PROJECT_DIR" "$HERDR_WORKTREE_DIR" "$PWD" > suspend.log\n'
+                            f'hc get {first} --json > before-close.json\n')
+            palette("suspend space")
+            key("c")
+            wait(lambda: [t["name"] for t in tabs()] == ["Suspended"], "Suspend an already hidden project")
+            assert not tabs()[0]["terminals"] and schedules() == deadline
+            assert json.loads((project / "before-close.json").read_text())["state"] == "live"
+            assert (project / "suspend.log").read_text().splitlines() == [str(app_home), str(project), str(project)]
+            wait(lambda: not json.loads(call("hc", "ls", "--json"))["terminals"], "No terminals remain")
+            call("herdr-app", "shot", str(root / "snoozed.png"))
+            app("do", "window.close")
+            process.wait(timeout=5)
+            call("hc", "server", "stop")
+            call("hc", "server", "start")
+            process = start()
+            assert [t["name"] for t in tabs()] == ["Suspended"]
+            count = len(launches())
+            key("alt+t")  # Palette actions must also work with the sidebar unloaded.
+            palette("wake up space", dialog=False)
+            wait(lambda: len(launches()) == count + 2, "Wake restores both numbered slots")
+            assert {r["selected"] for r in launches()[count:]} == {"root-c", "root-b"}
+            wait(lambda: (project / "dev.log").read_text().splitlines() == ["started", "started"],
+                 "Dev restarts exactly once")
+            assert [t["name"] for t in tabs()] == [t["name"] for t in before], tabs()
+            assert next(t["name"] for t in tabs() if t["active"]) == "oc-2"
+            restored = next(t for t in tabs() if t["name"] == "renamed")["terminals"][0]["terminal"]
+            assert rpc("terminal.get", {"terminal": restored})["cwd"] == str(nested)
+            key("alt+t")
+            wait(lambda: not schedules(), "Visiting the returned space clears its bell")
+            hook.write_text('pwd >> suspend.log\n')
+            palette("suspend space")
+            call("herdr-app", "shot", str(root / "confirm-suspend.png"))
+            key("c")
+            wait(lambda: not json.loads(call("hc", "ls", "--json"))["terminals"], "Suspend in place")
+            assert app("status")["space"] == space
+            assert not schedules() and [t["name"] for t in tabs()] == ["Suspended"]
+            call("herdr-app", "shot", str(root / "suspended.png"))
+            other = app("do", "space.new", "--folder", str(root), "--name", "Other")["space"]
+            assert app("status")["space"] == other and not tabs()[0]["terminals"]
+            app("do", "space.select", "--id", space)
+            wait(lambda: len(launches()) == count + 4, "First visit wakes a space suspended in place")
+            assert [t["name"] for t in tabs()] == [t["name"] for t in before]
+            assert not schedules()
             assert not app("status")["errors"], app("status")
-            print("PASS: selected roots, custom tabs, separate slots, recreation, live reconnect, process loss, core shutdown, existing-tab adoption, and normal exits.", flush=True)
+            print("PASS: OpenCode recovery, suspend failure, palette snooze, restart, wake and suspend in place.", flush=True)
         except Exception as error:
             if isinstance(error, subprocess.CalledProcessError):
                 print(error.output, flush=True)

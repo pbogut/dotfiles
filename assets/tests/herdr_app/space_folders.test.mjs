@@ -149,6 +149,8 @@ async function sidebar(spaces, storage = new Map(), shared = new Map()) {
   mods["./hints.js"] = new vm.SourceTextModule(await readFile(new URL("hints.js", source), "utf8"), { context });
   mods["./snooze-calendar.js"] = new vm.SourceTextModule(await readFile(new URL("snooze-calendar.js", source), "utf8"), { context });
   mods["./snooze.js"] = new vm.SourceTextModule(await readFile(new URL("snooze.js", source), "utf8"), { context });
+  for (const name of ["snooze-state.js", "roles.js"])
+    mods[`./${name}`] = new vm.SourceTextModule(await readFile(new URL(name, source), "utf8"), { context });
   mods["./definition.js"] = new vm.SourceTextModule(await readFile(new URL("definition.js", source), "utf8"), { context });
   mods["./projects.js"] = new vm.SourceTextModule(await readFile(new URL("projects.js", source), "utf8"), { context });
   const folders = new vm.SourceTextModule(await readFile(new URL("folders.js", source), "utf8"), { context });
@@ -469,7 +471,7 @@ test("Use matching rules resets all local worktrees while retaining remote assig
   const popup = app.popup();
   await app.flush();
   assert.deepEqual(Array.from(popup.popup.items(), item => item[0]), [
-    "Use matching rules", "Rename", "New worktree", "Open worktree", "Remove worktree", "Snooze…", "Close",
+    "Use matching rules", "Rename", "New worktree", "Open worktree", "Remove worktree", "Snooze…", "Suspend…", "Close",
   ]);
   popup.render(app.cx).attrs.on_key_down[0]({ key: "enter" }, app.cx);
   assert.deepEqual(spaces.map(s => app.view.folderFor(s)), ["work", "work", "personal"]);
@@ -497,7 +499,7 @@ test("an in-flight drop is discarded if its space closes before repository resol
 
 test("snoozing a worktree preserves its home folder, sibling, filter preferences and focus", async () => {
   const main = { id: "main", name: "Main", folder: "/repo/main", active: true };
-  const task = { id: "task", name: "Task", folder: "/repo/task" };
+  const task = { id: "task", name: "Task", folder: "/repo/task", tabs: [{ id: "shell", named: true, name: "shell" }] };
   const spaces = [main, task];
   const shared = new Map([
     ["pbogut.projects.spaces", { main: true, task: true }],
@@ -524,6 +526,8 @@ test("snoozing a worktree preserves its home folder, sibling, filter preferences
   assert.equal(app.view.folderFor(task), "personal");
   choose(task, "Snooze…");
   press(app.popup(), "enter");
+  assert.equal(app.view.folderFor(task), "personal", "Choosing a duration waits for confirmation");
+  press(app.popup(), "k");
   let tree = app.view.render(app.cx);
   assert.ok(find(tree, "space-main"));
   assert.equal(find(tree, "space-task"), undefined);
@@ -549,6 +553,7 @@ test("snoozing a worktree preserves its home folder, sibling, filter preferences
   find(tree, 'folder-[null,"snoozed"]').attrs["on_mouse_up:left"](null, app.cx);
   assert.equal(app.view.folderFor(task), "personal", "Dropping waits for a snooze choice");
   press(app.popup(), "enter");
+  press(app.popup(), "k");
   assert.equal(app.view.folderFor(main), "personal");
   assert.equal(app.view.folderFor(task), "snoozed");
   tree = app.view.render(app.cx);
@@ -560,9 +565,85 @@ test("snoozing a worktree preserves its home folder, sibling, filter preferences
   await app.flush();
 });
 
+test("the project menu suspends and wakes the clicked worktree without moving or focusing it", async () => {
+  const task = { id: "task", name: "Task", folder: "/repo/task", tabs: [{ id: "shell", name: "shell", named: true }] };
+  const other = { id: "other", name: "Other", active: true };
+  const app = await sidebar([other, task]);
+  app.shared.set("pbogut.projects.spaces", { task: true });
+  const menu = (space) => {
+    app.view.menu(space);
+    return app.popup().popup;
+  };
+  const choose = (space, action) => {
+    const popup = menu(space);
+    const at = popup.items().findIndex(item => item[0] === action);
+    assert.notEqual(at, -1);
+    popup.choose(at);
+  };
+  assert.ok(menu(other).items().every(item => item[1] !== "suspend"));
+  choose(task, "Suspend…");
+  assert.equal("until" in app.state.overlays.at(-1).props.confirmSnooze, false);
+  const confirm = app.popup();
+  const panel = confirm.render(app.cx);
+  assert.ok(find(panel, "snooze-c").nodes.includes("Suspend"));
+  assert.equal(find(panel, "snooze-k"), undefined);
+  confirm.popup.choose("c");
+  const request = JSON.parse(decodeURIComponent(app.state.commands.at(-1).command.split("@")[1]));
+  assert.equal(request.id, task.id);
+  assert.equal(request.key, assignmentKey(null, task.folder));
+  assert.equal("until" in request, false);
+  app.shared.set("pbogut.spaces.suspended", { task: request });
+  const row = app.view.ordered().find(r => r.w.id === task.id);
+  assert.equal(row.folder, "other");
+  const hasMoon = el => el?.attrs?.accessibility_label?.[0] === "Suspended" || el?.nodes?.some(hasMoon);
+  assert.ok(hasMoon(app.view.row(row, {})));
+  assert.ok(hasMoon(app.view.compact(row, {})));
+  choose(task, "Wake up");
+  assert.equal(app.state.commands.at(-1).command, "pbogut-tabs.restore@task");
+  assert.equal(app.shared.has("pbogut.spaces.snoozes"), false);
+  assert.ok(app.state.commands.every(c => c.command !== "space.select"));
+});
+
+test("snooze confirmation binds the original tabs and rescheduling preserves a suspended layout", async () => {
+  const task = { id: "task", name: "Task", tabs: [{ id: "original", named: true, name: "oc-4", active: true }] };
+  const app = await sidebar([task]);
+  const key = spaceAssignmentKey(null, task.id);
+  const press = hint => app.popup().render(app.cx).attrs.on_key_down[0]({ key: hint, keystroke: hint }, app.cx);
+  const choose = () => {
+    app.view.assignFolder(task, "snoozed", app.cx);
+    press("f");
+  };
+  choose();
+  press("escape");
+  assert.equal(app.shared.has("pbogut.spaces.snoozes"), false);
+  assert.deepEqual(app.state.commands, []);
+  choose();
+  const panel = app.popup().render(app.cx);
+  assert.ok(find(panel, "snooze-c").nodes.includes("Suspend and snooze"));
+  assert.ok(find(panel, "snooze-k").nodes.includes("Just snooze (keep tabs running)"));
+  const focused = find(panel, "snooze-tabs").nodes[0];
+  assert.equal(focused.attrs.tooltip[0], "Focused on wake");
+  assert.equal(focused.nodes[0].nodes[0], "oc-4");
+  task.tabs.push({ id: "added" });
+  press("c");
+  const [command] = app.state.commands;
+  assert.match(command.command, /^pbogut-tabs\.suspend@/);
+  const request = JSON.parse(decodeURIComponent(command.command.split("@")[1]));
+  assert.deepEqual(request.tabs.map(tab => [tab.id, tab.role]), [["original", "oc-4"]]);
+  assert.equal(app.shared.has("pbogut.spaces.snoozes"), false, "Only the controller can finish suspension");
+  app.shared.set("pbogut.spaces.suspended", { task: request });
+  choose();
+  assert.equal(app.shared.get("pbogut.spaces.snoozes")[key], null);
+  assert.equal(app.state.commands.length, 1);
+  app.state.overlays.push({ props: { suspendedSpace: task.id } });
+  find(app.popup().render(app.cx), "snooze-wake").attrs.on_click[0]();
+  assert.equal(app.state.commands.at(-1).command, "pbogut-tabs.restore@task");
+  assert.equal(app.shared.get("pbogut.spaces.snoozes")[key], "returned");
+});
+
 test("timed and manual returns keep their bell until the actual space is focused", async () => {
   const main = { id: "main", name: "Main", active: true };
-  const task = { id: "task", name: "Task" };
+  const task = { id: "task", name: "Task", tabs: [{ id: "tab" }] };
   const app = await sidebar([main, task]);
   const key = spaceAssignmentKey(null, task.id);
   const start = new Date(2026, 11, 31, 23, 45).getTime();
@@ -571,6 +652,7 @@ test("timed and manual returns keep their bell until the actual space is focused
     app.view.assignFolder(task, "snoozed", app.cx);
     const dialog = app.popup().popup;
     dialog.render().attrs.on_key_down[0]({ key: hint, keystroke: hint }, app.cx);
+    if (hint !== "k") app.popup().popup.choose("k");
     return hint === "k" ? app.popup().popup : dialog;
   };
   const saved = () => app.shared.get("pbogut.spaces.snoozes")?.[key];
@@ -591,6 +673,7 @@ test("timed and manual returns keep their bell until the actual space is focused
   click("hour-more");
   click("minute-less");
   click("snooze-save");
+  app.popup().popup.choose("k");
   assert.equal(saved(), new Date(2027, 1, 28, 10, 59).getTime());
   choose("j");
   const deadline = start + 3600000;

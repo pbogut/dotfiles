@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import vm from "node:vm";
 
-async function picker() {
+async function picker(spaceAction) {
   const state = {
     machines: [],
     spaces: [
@@ -11,7 +11,7 @@ async function picker() {
       { id: "first", name: "First", status: null },
     ],
     rows: [{ id: "first", name: "Project", branch: "main" }, { id: "second", name: "Project", branch: "feature" }],
-    calls: [], scrolled: [],
+    calls: [], scrolled: [], suspended: {}, hidden: [],
   };
   const context = vm.createContext({ window: { viewport_size: () => ({ height: 800 }) } });
   const element = () => {
@@ -30,7 +30,11 @@ async function picker() {
     for (const [key, value] of Object.entries(values)) this.setExport(key, value);
   }, { context });
   const modules = {
-    "./snooze.js": mock({ returnBell: element, snoozeClock: element }),
+    "./snooze.js": mock({ returnBell: element, snoozeClock: element, sleepIcon: element }),
+    "./snooze-state.js": mock({
+      suspended: () => state.suspended,
+      confirmSnooze: (space, until) => state.calls.push(["suspend", space.id, until]),
+    }),
     "gpui-kit": mock({ View: class {}, div: element, svg: element }),
     "gpui-base": mock({
       v_flex: element, h_flex: element, InputState: { new: () => input }, Input: { new: element },
@@ -39,7 +43,8 @@ async function picker() {
     }),
     herdr: mock({
       machines: () => state.machines,
-      spaces: () => state.spaces, shared: () => state.rows, props: () => ({ overlay: "spaces" }),
+      spaces: () => state.spaces, shared: key => key === "pbogut.folders.hidden" ? state.hidden : state.rows,
+      props: () => ({ overlay: "spaces" }),
       settings: () => ({ zoom: 1 }), theme: () => ({}),
       closeOverlay: () => state.calls.push(["close"]),
       run: (command, args) => state.calls.push([command, args.id]),
@@ -51,7 +56,7 @@ async function picker() {
   await main.link(name => modules[name]);
   await main.evaluate();
   const cx = { focus_handle() {}, notify() {}, stop_propagation() {} };
-  const view = new main.namespace.default({ overlay: "spaces" }, cx);
+  const view = new main.namespace.default({ overlay: "spaces", spaceAction }, cx);
   view.render();
   return {
     view, state,
@@ -61,6 +66,19 @@ async function picker() {
     submit: () => events.submit(),
   };
 }
+
+test("Suspend another space includes hidden snoozes without focusing them or setting a deadline", async () => {
+  const app = await picker("suspend");
+  app.state.rows[0].folder = "snoozed";
+  app.state.hidden = ["snoozed"];
+  app.state.spaces.push({ id: "asleep", name: "Sleeping" });
+  app.state.suspended.asleep = {};
+  assert.deepEqual(app.ids(), ["first"]);
+  app.search("snoozed");
+  assert.deepEqual(app.ids(), ["first"]);
+  app.submit();
+  assert.deepEqual(app.state.calls, [["close"], ["suspend", "first", undefined]]);
+});
 
 test("stale sidebar rows and newly discovered spaces on disconnected machines stay out", async () => {
   const app = await picker();
@@ -76,6 +94,8 @@ test("stale sidebar rows and newly discovered spaces on disconnected machines st
 
 test("space results follow the sidebar rather than activity, and filtering retains that order", async () => {
   const app = await picker();
+  app.state.suspended.first = {};
+  assert.deepEqual(Array.from(app.view.rows(), row => row.asleep), [true, false]);
   assert.deepEqual(app.ids(), ["first", "second"]);
   assert.equal(app.view.selected, "second");
   app.search("project");

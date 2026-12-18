@@ -1,18 +1,13 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { closeOverlay, setShared, shared, spaces, theme } from "herdr";
+import { closeOverlay, notify, run, setShared, spaces, theme } from "herdr";
 import SnoozeCalendar from "./snooze-calendar.js";
 import { assignHints } from "./hints.js";
 import { openSnoozePicker } from "./open-snooze.js";
-export { openSnoozePicker };
-
-// null is an indefinite snooze, a timestamp is a scheduled wake, and a
-// returned space keeps its bell until the user visits it.
-const SNOOZES = "pbogut.spaces.snoozes";
-export const RETURNED = "returned";
-export const snoozes = () => shared(SNOOZES) ?? {};
-export const isSnoozed = (value) => value === null || Number.isFinite(value);
-export const setSnooze = (key, value) => setShared(SNOOZES, { ...snoozes(), [key]: value });
+import {
+  SNOOZES, RETURNED, confirmSnooze, isSnoozed, setSnooze, snoozeKey, snoozes, suspended, wake,
+} from "./snooze-state.js";
+export { openSnoozePicker, RETURNED, isSnoozed, snoozes, wake };
 
 export function refreshSnoozes(entries, now, viewedKey) {
   let nextWake = Infinity;
@@ -45,6 +40,10 @@ export const returnBell = (t, size) =>
 export const snoozeClock = (t, size) =>
   svg("mods/pbogut-spaces/clock.svg").size(size).flex_none().text_color(t.muted);
 
+export const sleepIcon = (t, size) =>
+  div().flex_none().tooltip("Suspended").accessibility_label("Suspended")
+    .child(svg("mods/pbogut-spaces/moon.svg").size(size).text_color(t.accent));
+
 export function snoozeTooltip(until) {
   if (until === null) return "Snoozed until you unsnooze it";
   return Number.isFinite(until) ? `Wakes ${localTime(until)}` : null;
@@ -56,10 +55,101 @@ export function localTime(timestamp) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function tabList(tabs, t) {
+  return v_flex()
+    .id("snooze-tabs").h(Math.min(168, tabs.length * 24)).flex_none().overflow_y_scrollbar()
+    .children(tabs.map(({ name, role, active }, index) =>
+      h_flex().h(24).px(6).rounded(4).items_center().gap(12)
+        .when(active, (el) => el.bg(t.selected).tooltip("Focused on wake"))
+        .child(div().flex_1().truncate()
+          .when(active, (el) => el.font_semibold().text_color(t.accent))
+          .child(name || `Tab ${index + 1}`))
+        .child(div().text_size(12).text_color(t.muted).child(
+          role?.startsWith("oc-") ? "Resume conversation" :
+          !role || role.startsWith("shell") ? "Fresh shell" : "Restart program",
+        )),
+    ));
+}
+
+export class ConfirmSnooze {
+  constructor(props, cx) {
+    this.request = props.confirmSnooze;
+    this.overlay = props.overlay;
+    this.handle = cx.focus_handle();
+    this.handle.focus();
+  }
+
+  choose(action) {
+    if (this.closed) return;
+    this.closed = true;
+    closeOverlay(this.overlay);
+    const { id, key, until, tabs } = this.request;
+    if (action === "escape" || !spaces().some((s) => s.id === id)) return;
+    if (Number.isFinite(until) && until <= Date.now())
+      return notify({ title: "The snooze time has passed. Choose a new time.", level: "info" });
+    if (action === "k") setSnooze(key, until);
+    else run(`pbogut-tabs.suspend@${encodeURIComponent(JSON.stringify({ id, key, until, tabs }))}`);
+  }
+
+  render() {
+    const t = theme();
+    const { tabs, until, name, key } = this.request;
+    const suspendOnly = until === undefined;
+    const deadline = suspendOnly ? snoozes()[key] : until;
+    const choices = [
+      ["c", suspendOnly ? "Suspend" : "Suspend and snooze"],
+      ...(suspendOnly ? [] : [["k", "Just snooze (keep tabs running)"]]),
+      ["escape", "Cancel"],
+    ];
+    return v_flex()
+      .id("confirm-snooze").track_focus(this.handle).w_full().p(16).gap(6)
+      .bg(t.popover).text_color(t.foreground).text_size(13)
+      .on_key_down((event, cx) => {
+        cx.stop_propagation();
+        const key = event.keystroke ?? event.key;
+        if (!event.is_held && choices.some(([action]) => action === key)) this.choose(key);
+      })
+      .child(div().font_semibold().truncate().child(`${suspendOnly ? "Suspend" : "Snooze"} ${name}?`))
+      .child(div().text_color(t.muted).child(
+        deadline === null || deadline > Date.now() ? snoozeTooltip(deadline)
+          : "Stays in this folder. Tabs reopen on your next visit.",
+      ))
+      .child(tabList(tabs, t))
+      .child(div().text_color(t.blocked).child("Suspending stops jobs and discards unsaved edits and splits."))
+      .child(div().text_color(t.muted).child("If configured, the suspend script runs before tabs close."))
+      .children(choices.map(([key, title]) =>
+        h_flex().id(`snooze-${key}`).h(28).px(8).gap(8).rounded(5).items_center()
+          .cursor_pointer().hover((el) => el.bg(t.hover)).on_click(() => this.choose(key))
+          .child(div().w(30).text_color(t.accent).child(key === "escape" ? "Esc" : key.toUpperCase()))
+          .child(title),
+      ));
+  }
+}
+
+export class Suspended {
+  constructor(id) {
+    this.id = id;
+  }
+
+  render() {
+    const t = theme(), saved = suspended()[this.id];
+    const space = spaces().find((s) => s.id === this.id);
+    const until = saved && snoozeTooltip(snoozes()[saved.key]);
+    return v_flex().size_full().items_center().justify_center().text_color(t.foreground)
+      .child(v_flex().w(360).gap(12).text_size(14)
+        .child(div().text_size(20).font_semibold().truncate().child(space?.name || "Suspended"))
+        .when(saved, (el) => el
+          .child(div().text_color(t.muted).child(until || "Suspended"))
+          .child(tabList(saved.tabs, t))
+          .child(div().id("snooze-wake").rounded(6).px(12).py(8).bg(t.selected).cursor_pointer()
+            .hover((el) => el.bg(t.hover)).on_click(() => wake(this.id, saved.key))
+            .child("Wake up"))));
+  }
+}
+
 export class SnoozePicker {
-  constructor(props, cx, snoozeKey) {
+  constructor(props, cx) {
     this.spaceId = props.snooze.id;
-    this.snoozeKey = snoozeKey;
     this.overlay = props.overlay;
     this.at = 0;
     this.handle = cx.focus_handle();
@@ -91,8 +181,10 @@ export class SnoozePicker {
       return;
     }
     const space = spaces().find((s) => s.id === this.spaceId);
-    if (space) setSnooze(this.snoozeKey(space), until);
     closeOverlay(this.overlay);
+    if (!space) return;
+    if (suspended()[space.id]) setSnooze(snoozeKey(space), until);
+    else confirmSnooze(space, until);
   }
 
   choose(index, cx) {

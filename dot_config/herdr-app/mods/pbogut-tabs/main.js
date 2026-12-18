@@ -6,6 +6,7 @@ import {
   home,
   nextCommand,
   notify,
+  openOverlay,
   panes,
   readTextFile,
   run,
@@ -24,6 +25,8 @@ import {
 } from "./project.js";
 import ProjectClose from "./close.js";
 import ProjectTasks from "./tasks.js";
+import Suspension from "./suspend.js";
+import { confirmSnooze, isSnoozed, snoozeKey, snoozes, suspended, wake } from "./snooze-state.js";
 
 export default class NamedTabs extends View {
   init(_props, cx) {
@@ -32,11 +35,47 @@ export default class NamedTabs extends View {
     this.setupSerial = 0;
     this.closer = new ProjectClose();
     this.tasks = new ProjectTasks();
+    this.suspension = new Suspension();
     if (checking()) return;
     this.syncTabs();
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
+        if (command === "suspend-other") {
+          openOverlay({
+            mod: "pbogut-spaces", kind: "dialog", width: 680, height: 0.7,
+            props: { spaceAction: "suspend" },
+          });
+          continue;
+        }
+        if (command === "suspend" || command === "wake") {
+          const space = spaces().find((s) => s.active);
+          if (!space) continue;
+          const saved = suspended()[space.id];
+          const key = saved?.key ?? snoozeKey(space);
+          if (command === "suspend") {
+            if (saved) notify({ title: "This space is already suspended", level: "info" });
+            else confirmSnooze(space);
+          } else if (saved || isSnoozed(snoozes()[key])) wake(space.id, key);
+          else notify({ title: "This space is already awake", level: "info" });
+          continue;
+        }
+        if (command.startsWith("suspend@") || command.startsWith("restore@")) {
+          try {
+            const request = command.startsWith("suspend@")
+              ? JSON.parse(decodeURIComponent(command.slice(8))) : null;
+            const id = request ? request.id : command.slice(8);
+            const space = spaces().find((s) => s.id === id);
+            if (!space) continue;
+            if (this.setups.has(id) || this.closer.busy(id) ||
+                this.closer.hook(space, "setup", "running") || this.closer.hook(space, "teardown", "running"))
+              throw new Error("Wait for project setup or teardown to finish.");
+            this.suspension.start(id, request, cx);
+          } catch (error) {
+            notify({ title: "Could not change snooze", body: String(error.message ?? error), level: "error" });
+          }
+          continue;
+        }
         if (command === "last" || command === "last-oc") {
           const recent = this.syncTabs();
           if (!recent) continue;
@@ -51,6 +90,7 @@ export default class NamedTabs extends View {
           continue;
         }
         if (command === "tasks" || command.startsWith("task@")) {
+          if (this.asleep(spaces().find((space) => space.active)?.id)) continue;
           cx.spawn(async () => {
             try {
               await this.tasks.handle(command);
@@ -115,13 +155,14 @@ export default class NamedTabs extends View {
           const space = spaces().find((space) =>
             target === undefined ? space.active : space.id === target,
           );
-          if (space) this.closer.close(space, this.setups.has(space.id), cx, extra === "confirmed");
+          if (space && !this.suspension.busy.has(space.id))
+            this.closer.close(space, this.setups.has(space.id), cx, extra === "confirmed");
           continue;
         }
         const role = roleOf(name);
         if (!role || extra !== undefined) continue;
         const space = target === undefined ? spaces().find((space) => space.active)?.id : target;
-        if (!space) continue;
+        if (!space || this.asleep(space)) continue;
         if (
           ![this.pending, ...this.queue].some(
             (request) => !request?.layout && request?.space === space && request.role === role,
@@ -132,6 +173,12 @@ export default class NamedTabs extends View {
         this.drain(cx);
       }
     });
+  }
+
+  asleep(id) {
+    if (!suspended()[id] && !this.suspension.busy.has(id)) return false;
+    notify({ title: "Wake the space before opening tabs", level: "info" });
+    return true;
   }
 
   openProject(request, cx) {
@@ -179,7 +226,8 @@ export default class NamedTabs extends View {
       );
       if (existing) {
         if (!request.reload) run("space.select", { id: existing.id });
-        if (request.failed) {
+        // Selecting a sleeping project must not start setup or fill default tabs.
+        if (request.failed || suspended()[existing.id] || this.suspension.busy.has(existing.id)) {
           this.pending = null;
           this.drain(cx);
         } else this.projectReady(request, existing, false, cx);
@@ -440,7 +488,8 @@ export default class NamedTabs extends View {
         }
       }
       this.tabsBySpace.set(space.id, { ids, recent });
-      if (space.tabs.some((tab) => !known?.ids.has(tab.id))) this.sortTabs(space);
+      if (!this.suspension.busy.has(space.id) && space.tabs.some((tab) => !known?.ids.has(tab.id)))
+        this.sortTabs(space);
     }
     return active;
   }
@@ -530,7 +579,7 @@ export default class NamedTabs extends View {
         continue;
       }
       const space = spaces().find((space) => space.id === request.space);
-      if (!space) continue;
+      if (!space || this.suspension.busy.has(space.id) || suspended()[space.id]) continue;
       const tab = space.tabs.find((tab) => tab.named && roleOf(tab.name) === request.role);
       if (tab) {
         if (tab.name !== request.role) run("tab.rename", { id: tab.id, name: request.role });
@@ -576,6 +625,7 @@ export default class NamedTabs extends View {
     this.syncTabs();
     this.closer.update(cx);
     this.updateSetups(cx);
+    this.suspension.update(cx, this.closer);
     if (this.pending) {
       const request = this.pending;
       if (request.loading) return div().h(0);

@@ -8,12 +8,14 @@ import {
   VirtualListScrollHandle,
 } from "gpui-base";
 import { closeOverlay, run, settings, shared, spaces, theme } from "herdr";
-import { returnBell, snoozeClock } from "./snooze.js";
+import { returnBell, sleepIcon, snoozeClock } from "./snooze.js";
+import { confirmSnooze, suspended } from "./snooze-state.js";
 import { available } from "./availability.js";
 
 export default class SpacePicker {
   constructor(props, cx) {
     this.overlay = props.overlay;
+    this.suspend = props.spaceAction === "suspend";
     this.query = "";
     this.at = 0;
     this.scroll = VirtualListScrollHandle.new();
@@ -44,8 +46,12 @@ export default class SpacePicker {
     const words = this.query.toLowerCase().trim().split(/\s+/).filter(Boolean);
     const hidden = new Set(shared("pbogut.folders.hidden") ?? []);
     const fallback = shared("pbogut.spaces.folders")?.fallback ?? "other";
+    const saved = suspended();
     return rows.filter((row) => {
-      if (hidden.has(row.folder ?? fallback)) return false;
+      row.asleep = !!saved[row.w.id];
+      if (this.suspend) {
+        if (row.w.active || row.asleep) return false;
+      } else if (hidden.has(row.folder ?? fallback)) return false;
       const text = [row.name, row.w.name, row.w.folder, row.w.machine, row.folder, row.branch]
         .join(" ")
         .toLowerCase();
@@ -61,11 +67,13 @@ export default class SpacePicker {
   open(row) {
     if (!row || this.closed || !available().space(row.w) || !spaces().some((w) => w.id === row.w.id)) return;
     this.dismiss();
-    run("space.select", { id: row.w.id });
+    if (!this.suspend) return run("space.select", { id: row.w.id });
+    if (!suspended()[row.w.id]) confirmSnooze(row.w);
   }
 
   render() {
     const t = theme();
+    const title = this.suspend ? "Suspend another space" : "Spaces";
     const rows = this.rows();
     const index =
       this.selected === undefined
@@ -112,7 +120,7 @@ export default class SpacePicker {
           .items_center()
           .justify_between()
           .flex_none()
-          .child(div().text_size(15).font_semibold().child("Spaces"))
+          .child(div().text_size(15).font_semibold().child(title))
           .child(
             div()
               .text_size(11)
@@ -187,6 +195,7 @@ export default class SpacePicker {
                                 .when(row.w.active, (el) => el.font_semibold())
                                 .child(row.name),
                             )
+                            .when(row.asleep, (el) => el.child(sleepIcon(t, 14)))
                             .when(row.snoozeTip, (el) => el.child(snoozeClock(t, 13)))
                             .when(row.returned, (el) => el.child(returnBell(t, 13)))
                             .when(row.ahead > 0, (el) =>
@@ -235,7 +244,7 @@ export default class SpacePicker {
           .flex_none()
           .text_size(11)
           .text_color(t.dim)
-          .child("↑↓ / Ctrl+J/K choose · Enter switch · Esc close"),
+          .child(`↑↓ / Ctrl+J/K choose · Enter ${this.suspend ? "select" : "switch"} · Esc close`),
       );
   }
 }

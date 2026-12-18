@@ -522,6 +522,33 @@ successful hash twice.
 The old `version` field is ignored. Version-based completion records require one
 fresh run per worktree to save the script's hash.
 
+### Suspend hooks
+
+If a project starts services outside its terminals, add a `suspend` script to
+`herdr-project.json`:
+
+```json
+{
+  "suspend": { "script": "herdr-suspend.sh" }
+}
+```
+
+For example, `herdr-suspend.sh` can run `docker compose stop` for the
+worktree's Compose project. Keep the worktree and its data in place.
+The `dev` tab can start the services again when it reopens.
+
+**Suspend** and **Suspend and snooze** run this script before closing terminals.
+It runs every time you suspend the project, even if the script hasn't changed.
+**Just snooze** and changes to a suspended space's wake time skip the script.
+Ordinary spaces skip project hooks altogether.
+
+Herdr runs the script with Bash on the project's machine, from the worktree
+root. As with setup, relative script paths resolve beside the selected JSON
+file. The script receives `HERDR_PROJECT_DIR` and `HERDR_WORKTREE_DIR`.
+Use a noninteractive script. A nonzero exit stops suspension. Herdr reports
+the error and leaves running tabs open. If the script already stopped a
+program, reopen its tab manually. Herdr never runs teardown on snooze.
+
 ### Teardown hooks
 
 Add a teardown script to the project definition:
@@ -652,6 +679,20 @@ The header highlights when it can accept the drop. Use the empty-folder toggle
 to reveal a destination with no spaces. Drops stay within the source machine;
 dragging between space rows reorders only within their existing folder.
 
+Snoozing moves a space to the `snoozed` folder. Suspending saves its tabs
+and closes their terminals. You can do either or both.
+
+Ctrl+Shift+P opens the command palette. **Snooze space…**, **Suspend space…**
+and **Wake up space** act on the current space. To suspend a different
+worktree, use **Suspend another space…**. Its search includes hidden folders.
+You can also right-click a project in the sidebar and choose **Suspend…** or
+**Wake up** without switching spaces.
+
+**Suspend…** keeps the worktree in its current folder. If it's already
+snoozed, its deadline stays the same. Otherwise, its tabs reopen when you
+next visit it. If you suspend the active space, it stays suspended until
+you leave and return or choose **Wake up**.
+
 Press Ctrl+G, then Shift+S, to snooze the current space. Right-clicking a space
 and choosing **Snooze…**, or dragging it onto `snoozed`, opens the same picker.
 Press `f` to snooze indefinitely, `j` for one hour, `d` for tomorrow at 09:00,
@@ -659,20 +700,36 @@ or `k` to pick a date and time. In the calendar, click a day, adjust the local h
 and minute with `−` and `+`, then click **Snooze**. With the keyboard, use the
 arrows to choose the day and Page Up/Down to change months. Tab or Shift+Tab
 cycles through date, hour, and minute. Up/Down adjusts the time, Enter saves,
-and Esc cancels. Only that worktree moves; its tabs keep running and its usual
-folder assignment stays in place.
+and Esc cancels. Only that worktree moves. It keeps its usual folder assignment.
+
+Check the tab list before confirming:
+
+- `c` selects **Suspend and snooze**. Herdr saves the list of open tabs
+  and the selected tab, runs the optional [suspend hook](#suspend-hooks),
+  then closes the terminals. A single **Suspended** tab shows the saved
+  tabs and wake time. The highlighted row gets focus on wake.
+- `k` selects **Just snooze**. The tabs keep running in the `snoozed` folder.
+- Esc cancels without changing the space or its schedule.
+
+Save your work first. Closing tabs ends their programs. Unsaved edits, jobs,
+split layouts and scrollback are lost. Numbered OpenCode slots resume their
+saved conversations. Program tabs such as `nvim`, `git` and `dev` restart
+fresh. Shell and custom tabs reopen as shells in their saved directories.
+Herdr never replays task commands. Restoring uses the saved tabs and skips
+project setup, even if the configured list of startup tabs has changed.
 
 The shared folder filter hides `snoozed` by default. Show it with Ctrl+G, then
-`f`, to browse snoozed worktrees. A clock marks snoozed spaces in the sidebar,
-compact rail, and Spaces picker. Hover anywhere on the row to see its local
-wake date and time, or “Snoozed until you unsnooze it” for an indefinite snooze.
-To wake a space early, choose **Unsnooze now** or drag it back to its usual
-folder. If `snoozed` is empty, use the empty-folder toggle to show its drop target.
+`f`, to browse snoozed worktrees. A clock marks snoozed spaces and a crescent
+moon marks suspended spaces in the sidebar, compact rail and Spaces picker.
+Hover over a snoozed row to see its wake time. To end a snooze early, choose
+**Wake up** or **Unsnooze now**, or drag the space back to its usual folder.
+If `snoozed` is empty, use the empty-folder toggle to show its drop target.
 
-When a snooze ends, the space returns to its usual folder without taking focus.
-A bell beside its name stays until you focus the space. Restarting Herdr keeps
-the schedule and any unread bells; a snooze that expired while Herdr was closed
-returns on launch.
+When a timer expires, the space returns to its usual folder without taking focus.
+A bell beside its name stays until you focus the space. Suspended tabs restart
+on the first visit. Waking the space manually restores the tabs immediately.
+Restarting Herdr keeps the saved tabs, schedule and unread bells. A snooze
+that expired while Herdr was closed returns on launch.
 
 Manual assignments override path rules, including an explicit move to `other`.
 Herdr's shared state keeps them under `pbogut.folders.assignments`.
@@ -789,9 +846,10 @@ picker wraps at the ends; the palette stops at the ends, matching their
 original behavior. The palette has its own recent-command history.
 
 The palette includes upstream discovery of each mod's `mod.json` `palette`
-list when opened. `mods/pbogut-tabs/mod.json` declares **Reload project config**,
-**Run project task**, and **Close project** in the Space group, with their search
-keywords. These entries also appear in Herdr's built-in palette.
+list when opened. `mods/pbogut-keys/mod.json` declares **Snooze space…**.
+`mods/pbogut-tabs/mod.json` declares **Reload project config**, **Run project
+task**, **Suspend space…**, **Suspend another space…**, **Wake up space**
+and **Close project**. These entries also appear in Herdr's built-in palette.
 Unreadable manifests and invalid entries are skipped; duplicate commands with
 the same arguments appear only once.
 
@@ -808,7 +866,6 @@ Run from the chezmoi source directory:
 ```sh
 herdr-app check dot_config/herdr-app/mods/pbogut-keys
 herdr-app check dot_config/herdr-app/mods/pbogut-copy
-herdr-app check dot_config/herdr-app/mods/pbogut-tabs
 herdr-app check dot_config/herdr-app/mods/pbogut-task-picker
 node --test assets/tests/herdr_app/task_hints.test.mjs
 shellcheck dot_config/herdr-app/mods/pbogut-tabs/task.sh
@@ -826,8 +883,9 @@ python3 -B assets/tests/herdr_agents/agents_test.py
 python3 -B assets/tests/herdr_agents/push.py
 # Herdr checks imports inside the mod directory. Copy the shared source as chezmoi does.
 checkdir=$(mktemp -d /tmp/opencode/herdr-check-XXXXXX)
-cp -RL dot_config/herdr-app/mods/pbogut-{spaces,tab-bar} "$checkdir/"
+cp -RL dot_config/herdr-app/mods/pbogut-{spaces,tabs,tab-bar} "$checkdir/"
 herdr-app check "$checkdir/pbogut-spaces"
+herdr-app check "$checkdir/pbogut-tabs"
 herdr-app check "$checkdir/pbogut-tab-bar"
 node --experimental-vm-modules --test assets/tests/herdr_app/shortcuts.test.mjs
 node --test assets/tests/herdr_app/words.test.mjs
@@ -847,6 +905,7 @@ node --experimental-vm-modules --test assets/tests/herdr_app/project_machines.te
 node --test assets/tests/herdr_app/project_tabs.test.mjs
 python3 -B assets/tests/herdr_app/setup_test.py
 shellcheck dot_config/herdr-app/mods/pbogut-tabs/setup.sh
+shellcheck dot_config/herdr-app/mods/pbogut-tabs/suspend.sh
 python3 -B assets/tests/herdr_app/teardown_test.py
 shellcheck dot_config/herdr-app/mods/pbogut-tabs/teardown.sh
 node --test assets/tests/herdr_app/worktrees.test.mjs
@@ -891,6 +950,8 @@ The OpenCode test runs the real App/core and local TUI extension with a small
 session-cache fixture instead of an OpenCode account. It checks separate slots,
 root selection, normal exit/reopening, window reconnection, process loss,
 durable core-shutdown recovery, and adoption of existing named tabs.
+It also tests a failed suspend hook, suspending with and without a timer,
+terminal cleanup, a manual wake after restart and restoration on the next visit.
 The project-picker test copies the source `ls-project` script into its sandbox
 and checks discovery among 600 projects, alias search, and opening or focusing
 marked projects. It also checks that ordinary spaces are absent from the picker,

@@ -15,7 +15,8 @@ import {
   setShared,
 } from "herdr";
 import { ASSIGNMENTS } from "./folders.js";
-import { RETURNED, isSnoozed, openSnoozePicker, setSnooze, snoozes } from "./snooze.js";
+import { isSnoozed, openSnoozePicker, snoozes, wake } from "./snooze.js";
+import { confirmSnooze, suspended } from "./snooze-state.js";
 
 export class FolderFilter {
   constructor(props, cx) {
@@ -149,6 +150,9 @@ export default class SpaceMenu {
   items() {
     const { id, folderKey, snoozeKey } = this.target;
     const assigned = folderKey && (shared(ASSIGNMENTS) ?? {})[folderKey] !== undefined;
+    const project = shared("pbogut.projects.spaces")?.[id] === true;
+    const asleep = !!suspended()[id];
+    const snoozed = isSnoozed(snoozes()[snoozeKey]);
     return [
       ...(assigned ? [["Use matching rules", "folder.reset", {}, "folder"]] : []),
       ["Rename", "space.rename", { id }, "square-pen"],
@@ -161,9 +165,10 @@ export default class SpaceMenu {
       ...(this.git === "linked"
         ? [["Remove worktree", "worktree", { space: id, action: "remove" }, "git-branch"]]
         : []),
-      isSnoozed(snoozes()[snoozeKey])
-        ? ["Unsnooze now", "unsnooze", {}, "folder"]
-        : ["Snooze…", "snooze", {}, "folder"],
+      snoozed && !(project && asleep)
+        ? ["Unsnooze now", "wake", {}, "clock"]
+        : [snoozed ? "Change snooze…" : "Snooze…", "snooze", {}, "clock"],
+      ...(project ? [asleep ? ["Wake up", "wake", {}, "sun"] : ["Suspend…", "suspend", {}, "moon"]] : []),
       ["Close", "space.close", { id }, "x"],
     ];
   }
@@ -176,11 +181,13 @@ export default class SpaceMenu {
       const assignments = { ...(shared(ASSIGNMENTS) ?? {}) };
       delete assignments[this.target.folderKey];
       setShared(ASSIGNMENTS, assignments);
-    } else if (item[1] === "snooze" || item[1] === "unsnooze") {
+    } else if (["snooze", "suspend", "wake"].includes(item[1])) {
       const { id, snoozeKey } = this.target;
-      if (!spaces().some((s) => s.id === id)) return;
+      const space = spaces().find((s) => s.id === id);
+      if (!space) return;
       if (item[1] === "snooze") openSnoozePicker(id);
-      else setSnooze(snoozeKey, RETURNED);
+      else if (item[1] === "suspend") confirmSnooze(space);
+      else wake(id, snoozeKey);
     } else if (item[1] === "worktree") {
       openOverlay({
         mod: "worktree",
@@ -213,6 +220,7 @@ export default class SpaceMenu {
       .children(
         list.map((item, index) => {
           const shortcut = keys().find((key) => key.section === "global" && key.action === item[1]);
+          const icons = ["clock", "sun", "moon"].includes(item[3]) ? "pbogut-spaces" : "workspace-chrome";
           return v_flex()
             .when(item[1] === "space.close", (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(
@@ -228,7 +236,7 @@ export default class SpaceMenu {
                 .hover((el) => el.bg(t.hover))
                 .on_click(() => this.choose(index))
                 .child(
-                  svg(`mods/workspace-chrome/${item[3]}.svg`)
+                  svg(`mods/${icons}/${item[3]}.svg`)
                     .size(14)
                     .flex_none()
                     .text_color(t.muted),

@@ -78,6 +78,8 @@ async function fixture(spaces, exec, readTextFile = async () => null, marked = O
   modules["./open-snooze.js"] = new vm.SourceTextModule(await readFile(new URL("open-snooze.js", source), "utf8"), { context });
   modules["./hints.js"] = new vm.SourceTextModule(await readFile(new URL("hints.js", source), "utf8"), { context });
   modules["./snooze.js"] = new vm.SourceTextModule(await readFile(new URL("snooze.js", source), "utf8"), { context });
+  for (const name of ["snooze-state.js", "roles.js"])
+    modules[`./${name}`] = new vm.SourceTextModule(await readFile(new URL(name, source), "utf8"), { context });
   const folders = new vm.SourceTextModule(await readFile(new URL("folders.js", source), "utf8"), { context });
   await folders.link(() => {});
   const menu = new vm.SourceTextModule(await readFile(new URL("menu.js", source), "utf8"), { context });

@@ -18,6 +18,8 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
   ];
   if (marked) persisted.set("pbogut.projects.spaces", { one: true, two: true });
   const creation = {};
+  const screen = { active: true };
+  const machines = [{ name: null, layout: "ready" }];
   let receive, serial = 0;
   const context = vm.createContext({});
   const element = { h: () => element };
@@ -30,6 +32,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
     "gpui-kit": mock({ View: class {}, div: () => element }),
     herdr: mock({
       checking: () => checking, spaces: () => structuredClone(spaces), terminals: () => structuredClone(native),
+      machines: () => machines, window: () => screen,
       hc: async (args) => {
         if (args[0] === "send") {
           sends.push({ terminal: args[1], command: args[2], spaces: structuredClone(spaces) });
@@ -47,6 +50,17 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
       exec: async (name, args, options) => {
         executions.push([name, [...args], { ...options }]);
         if (name === "env") {
+          if (args[3] === "tab.new") {
+            const options = JSON.parse(args[4]);
+            calls.push(["tab.new", options]);
+            if (failures.has(options.name)) return { code: 1, stderr: "tab failed" };
+            const id = `new-${++serial}`;
+            spaces.find(s => s.id === options.space).tabs.push({
+              id, name: options.name, named: !!options.name, panes: 1,
+            });
+            extraPanes.push({ tab: id, pane: `pane-${serial}`, mod: options.mod });
+            return { code: 0, stdout: JSON.stringify({ tab: id }) };
+          }
           assert.deepEqual([...args.slice(0, 4)], ["HERDR_APP_HOME=/config/herdr-app", "herdr-app", "do", "space.new"]);
           if (failures.has("space.new")) throw new Error("space.new unavailable");
           const options = JSON.parse(args[4]);
@@ -85,16 +99,23 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
     "./hints.js": new vm.SourceTextModule(await readFile(new URL("hints.js", root), "utf8"), { context }),
     "./close.js": new vm.SourceTextModule(await readFile(new URL("close.js", root), "utf8"), { context }),
     "./tasks.js": new vm.SourceTextModule(await readFile(new URL("tasks.js", root), "utf8"), { context }),
+    "./suspend.js": new vm.SourceTextModule(await readFile(new URL("suspend.js", root), "utf8"), { context }),
+    "./snooze-state.js": new vm.SourceTextModule(await readFile(new URL("snooze-state.js", root), "utf8"), { context }),
+    "./folders.js": new vm.SourceTextModule(await readFile(new URL("folders.js", root), "utf8"), { context }),
   };
   const main = new vm.SourceTextModule(await readFile(new URL("main.js", root), "utf8"), { context });
   await main.link((name) => modules[name]);
   await main.evaluate();
-  const cx = { spawn: (fn) => fn(cx), notify: () => view.render(cx), timer: { after: (_ms, fn) => timers.push(fn) } };
+  const cx = { spawn: (fn) => fn(cx), notify: () => {
+    // Queued commands take effect before the next native render.
+    if (!operations.length) view.render(cx);
+  }, timer: { after: (_ms, fn) => timers.push(fn) } };
   let view = new main.namespace.default();
   view.init({}, cx);
   return {
     calls, spaces, timers, files, reads, overlays, failures, persisted, native, extraPanes, executions, setupChecks, coreResults, sends, creation,
     roles: modules["./roles.js"].namespace,
+    snooze: modules["./snooze-state.js"].namespace, machines, screen,
     render: () => view.render(cx),
     async confirm() {
       const overlay = overlays.pop();
@@ -747,6 +768,194 @@ const settle = async (app) => {
   await new Promise(setImmediate);
   app.flush();
 };
+
+function suspendCommand(app, until) {
+  const space = app.spaces[0];
+  return `suspend@${encodeURIComponent(JSON.stringify({
+    id: space.id, key: "schedule", until, tabs: app.snooze.tabPlan(space),
+  }))}`;
+}
+
+test("palette Suspend and Wake up target only the active space, including a running snooze", async () => {
+  const app = await fixture();
+  const [first, second] = app.spaces;
+  first.active = false;
+  second.active = true;
+  const key = app.snooze.snoozeKey(second);
+  app.snooze.setSnooze(key, null);
+  await app.command("wake");
+  assert.equal(app.snooze.snoozes()[key], "returned");
+  assert.deepEqual(app.overlays, []);
+  await app.command("suspend");
+  const request = app.overlays.pop().props.confirmSnooze;
+  assert.equal(request.id, second.id);
+  assert.equal(request.until, undefined);
+  assert.deepEqual(request.tabs.map(t => t.id), ["other"]);
+  await app.command(`suspend@${encodeURIComponent(JSON.stringify(request))}`);
+  await settle(app);
+  assert.deepEqual(second.tabs.map(t => t.name), ["Suspended"]);
+  await app.command("wake");
+  assert.equal(app.calls.at(-1)[0], "pbogut-tabs.restore@two");
+  assert.deepEqual(app.overlays, []);
+  assert.equal(first.tabs[0].id, "original");
+});
+
+test("suspending the current worktree in place waits for a new visit, even after restart", async () => {
+  const app = await fixture();
+  const [space, other] = app.spaces;
+  await app.command(suspendCommand(app));
+  await settle(app);
+  assert.equal(app.persisted.has("pbogut.spaces.snoozes"), false);
+  assert.deepEqual(space.tabs.map(t => t.name), ["Suspended"]);
+  app.restart();
+  app.render();
+  await settle(app);
+  assert.deepEqual(space.tabs.map(t => t.name), ["Suspended"]);
+  space.active = false;
+  other.active = true;
+  app.render();
+  space.active = true;
+  other.active = false;
+  app.render();
+  await settle(app);
+  assert.equal(app.snooze.suspended().one, undefined);
+  assert.equal(space.tabs.length, 1);
+  assert.equal(space.tabs[0].named, false);
+  assert.equal(app.persisted.has("pbogut.spaces.snoozes"), false);
+});
+
+test("suspension leaves a running snooze alone, including after the timer expired with no sidebar", async () => {
+  for (const until of [null, Date.now() + 60000, Date.now() - 60000]) {
+    const app = await fixture();
+    app.snooze.setSnooze("schedule", until);
+    await app.command(suspendCommand(app));
+    await settle(app);
+    assert.equal(app.snooze.snoozes().schedule, until);
+    assert.deepEqual(app.spaces[0].tabs.map(t => t.name), ["Suspended"]);
+    await app.command("restore@one");
+    await settle(app);
+    assert.equal(app.snooze.suspended().one, undefined);
+  }
+});
+
+test("suspension waits for a successful remote script, preserves the timer and restores on first visit", async () => {
+  const app = await fixture(false, ["dev", "oc-2", "my shell"].map(name =>
+    ({ name, named: true, id: name, active: name === "oc-2" })));
+  const [space, other] = app.spaces;
+  space.machine = "vps";
+  app.machines.push({ name: "vps", layout: "ready" });
+  app.extraPanes.push({ tab: "my shell", pane: "p1", cwd: "/tmp/sub" });
+  app.files.set("vps:/project one/herdr-project.json", JSON.stringify({
+    tabs: ["nvim"], dev: ["start-dev"], setup: { script: "unused" },
+    suspend: { script: "stop.sh" }, teardown: { script: "never" },
+  }));
+  const deadline = Date.now() + 100000;
+  app.snooze.setSnooze("schedule", deadline);
+  app.setupChecks.set("vps:/project one", { code: 17, stderr: "stop failed" });
+  await app.command(suspendCommand(app, deadline));
+  app.flush();
+  assert.deepEqual(space.tabs.map(t => t.id), ["dev", "oc-2", "my shell"]);
+  assert.equal(app.snooze.suspended().one, undefined);
+  assert.equal(app.calls.find(([name]) => name === "notify")[1].body, "stop failed");
+  app.setupChecks.set("vps:/project one", { code: 0 });
+  await app.command(suspendCommand(app, deadline));
+  app.flush();
+  assert.equal(app.snooze.snoozes().schedule, deadline);
+  assert.deepEqual(space.tabs.map(t => t.name), ["Suspended"]);
+  assert.deepEqual(app.executions.filter(([cmd]) => cmd === "bash"), Array(2).fill([
+    "bash", ["/remote/app/mods/pbogut-tabs/suspend.sh", "/project one", "stop.sh"],
+    { cwd: space.folder, on: "vps", timeout: 600000 },
+  ]));
+  await app.command("reload-project");
+  app.flush();
+  assert.deepEqual(space.tabs.map(t => t.name), ["Suspended"]);
+  space.active = false;
+  other.active = true;
+  app.restart();
+  app.snooze.setSnooze("schedule", "returned");
+  app.render();
+  await settle(app);
+  assert.deepEqual(space.tabs.map(t => t.name), ["Suspended"]);
+  app.screen.active = false;
+  space.active = true;
+  other.active = false;
+  app.render();
+  await settle(app);
+  assert.equal(space.tabs.length, 1);
+  app.screen.active = true;
+  app.render();
+  await settle(app);
+  assert.deepEqual(space.tabs.map(t => t.name), ["dev", "oc-2", "my shell"]);
+  assert.equal(space.selected, space.tabs[1].id);
+  assert.equal(app.snooze.suspended().one, undefined);
+  const [dev, oc, shell] = creations(app).slice(-3);
+  assert.deepEqual(dev.argv, devArgv(space, "start-dev"));
+  assert.deepEqual(oc.argv.slice(-3), ["herdr-app-opencode", "--start", "oc-2"]);
+  assert.equal(shell.folder, "/tmp/sub");
+  assert.equal(shell.argv, undefined);
+  assert.equal(app.executions.filter(([cmd]) => cmd === "bash").length, 2);
+});
+
+test("manual background wake retries missing tabs without stealing focus or reading ordinary project configs", async () => {
+  const app = await fixture(false, [{ id: "original", active: true }, { id: "tool", name: "git", named: true }], false);
+  const [space, other] = app.spaces;
+  space.active = false;
+  other.active = true;
+  await app.command(suspendCommand(app));
+  app.flush();
+  app.failures.add("git");
+  app.snooze.setSnooze("schedule", "returned");
+  await app.command("restore@one");
+  app.flush();
+  assert.ok(app.snooze.suspended().one);
+  assert.equal(space.tabs.length, 2);
+  app.failures.clear();
+  await app.command("restore@one");
+  app.flush();
+  assert.equal(space.tabs.length, 2);
+  assert.equal(creations(app).filter(tab => !tab.name).length, 1);
+  assert.deepEqual(app.reads, []);
+  assert.ok(other.active);
+  assert.ok(app.calls.every(([name]) => name !== "tab.select" && name !== "space.select"));
+  app.restart();
+  app.render();
+  app.flush();
+  assert.ok(other.active);
+  space.active = true;
+  other.active = false;
+  app.render();
+  app.flush();
+  assert.equal(space.selected, space.tabs.find(tab => !tab.named).id);
+});
+
+test("rescheduling a failed wake enables automatic restore at the next deadline", async () => {
+  const app = await fixture(false, [{ id: "git", named: true, name: "git" }]);
+  await app.command(suspendCommand(app));
+  await settle(app);
+  app.failures.add("git");
+  await app.command("restore@one");
+  await settle(app);
+  assert.ok(app.snooze.suspended().one);
+  app.failures.clear();
+  app.snooze.setSnooze("schedule", Date.now() + 60000);
+  app.render();
+  app.snooze.setSnooze("schedule", "returned");
+  app.render();
+  await settle(app);
+  assert.deepEqual(app.spaces[0].tabs.map(t => t.name), ["git"]);
+});
+
+test("new splits after confirmation and unavailable machines prevent tab closure", async () => {
+  const app = await fixture();
+  const command = suspendCommand(app);
+  app.extraPanes.push({ tab: "original", pane: "added" });
+  await app.command(command);
+  app.machines[0].layout = "unavailable";
+  await app.command(suspendCommand(app));
+  assert.deepEqual(app.calls.map(([name]) => name), ["notify", "notify"]);
+  assert.equal(app.snooze.suspended().one, undefined);
+});
+
 function setupResult(app, space, state) {
   const tab = space.tabs.find(tab => tab.name === "setup");
   app.native.find(terminal => terminal.address === tab.terminal).labels["pbogut.setup.state"] = state;
@@ -962,6 +1171,25 @@ test("confirming a project close rechecks setup before touching tabs", async () 
   assert.equal(app.spaces.length, 2);
   assert.ok(app.calls.some(([name, args]) => name === "notify" && args.title === "Project setup is running"));
   assert.ok(app.calls.every(([name]) => name !== "space.close" && name !== "tab.close"));
+});
+
+test("confirmed teardown replaces suspended tabs and allows shortcuts even if teardown fails", async () => {
+  const app = await fixture(false, [{ id: "dev", name: "dev", named: true }]);
+  app.files.set("/project one/herdr-project.json", withTeardown());
+  await app.command(suspendCommand(app, null));
+  await settle(app);
+  await app.command("close-project");
+  await settle(app);
+  assert.ok(app.snooze.suspended().one);
+  await app.confirm();
+  await settle(app);
+  assert.equal(app.snooze.suspended().one, undefined);
+  assert.equal(app.snooze.snoozes().schedule, undefined);
+  await app.command("git");
+  app.flush();
+  teardownResult(app, app.spaces[0], "failed");
+  await settle(app);
+  assert.deepEqual(app.spaces[0].tabs.map(t => t.name), ["git", "teardown"]);
 });
 
 test("teardown runs only on explicit close and success closes its original space", async () => {

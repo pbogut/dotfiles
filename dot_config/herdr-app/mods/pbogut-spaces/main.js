@@ -39,9 +39,10 @@ import {
 } from "./folders.js";
 import SpaceMenu, { FolderFilter } from "./menu.js";
 import {
-  RETURNED, SnoozePicker, isSnoozed, openSnoozePicker, refreshSnoozes,
-  returnBell, setSnooze, snoozeClock, snoozeTooltip, snoozes,
+  RETURNED, ConfirmSnooze, Suspended, SnoozePicker, isSnoozed, openSnoozePicker, refreshSnoozes,
+  returnBell, sleepIcon, wake, snoozeClock, snoozeTooltip, snoozes,
 } from "./snooze.js";
+import { snoozeKey, suspended } from "./snooze-state.js";
 import SpacePicker from "./picker.js";
 import { configuredName, machinePaths, projectDefinition, readDefinition } from "./definition.js";
 import { projectLabel } from "./projects.js";
@@ -76,8 +77,6 @@ const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 const shortBranch = (branch) => branch.replace(/^\d{4}-\d{2}-\d{2}-(?=.)/, "");
 const projectKey = (s) => JSON.stringify([s.machine ?? null, s.folder]);
 const isProject = (s) => shared("pbogut.projects.spaces")?.[s.id] === true;
-const snoozeKey = (s) =>
-  isProject(s) && s.folder ? assignmentKey(s.machine, s.folder) : spaceAssignmentKey(s.machine, s.id);
 
 function projectName(common, folder, fallback = "") {
   const repo = common.replace(/\/+$/, "").replace(/\/\.(git|bare)$/, "");
@@ -122,6 +121,14 @@ export function tone(t, status) {
 
 export default class Spaces extends View {
   init(_props, cx) {
+    if (props()?.suspendedSpace) {
+      this.popup = new Suspended(props().suspendedSpace);
+      return;
+    }
+    if (props()?.confirmSnooze) {
+      this.popup = new ConfirmSnooze(props(), cx);
+      return;
+    }
     if (props()?.folderFilter) {
       this.popup = new FolderFilter(props(), cx);
       return;
@@ -131,7 +138,7 @@ export default class Spaces extends View {
       return;
     }
     if (props()?.snooze) {
-      this.popup = new SnoozePicker(props(), cx, snoozeKey);
+      this.popup = new SnoozePicker(props(), cx);
       return;
     }
     if (props()?.overlay) {
@@ -261,7 +268,7 @@ export default class Spaces extends View {
       return;
     }
     if (isSnoozed(snoozes()[snooze]) && this.homeFolder(space) === folder) {
-      setSnooze(snooze, RETURNED);
+      wake(space.id, snooze);
       return;
     }
     const project = isProject(space);
@@ -297,7 +304,7 @@ export default class Spaces extends View {
         )
           return;
         setShared(ASSIGNMENTS, { ...(shared(ASSIGNMENTS) ?? {}), [key]: folder });
-        if (isSnoozed(snoozes()[snooze])) setSnooze(snooze, RETURNED);
+        if (isSnoozed(snoozes()[snooze])) wake(space.id, snooze);
         this.foldersFolded.delete(JSON.stringify([space.machine ?? null, folder]));
         localStorage.setItem("pbogut.folders.folded", JSON.stringify([...this.foldersFolded]));
         cx.notify();
@@ -703,13 +710,14 @@ export default class Spaces extends View {
       Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
     const entries = snoozes();
+    const saved = suspended();
     const viewed = window()?.active && sp.find((w) => w.active);
     this.nextWake = refreshSnoozes(entries, Date.now(), viewed && snoozeKey(viewed));
     const list = sp.map((w, i) => {
       const g = this.git[where(w, ps)] ?? null;
       const snooze = entries[snoozeKey(w)];
       const folder = isSnoozed(snooze) ? SNOOZED : this.homeFolder(w);
-      return { w, i, g, folder, snooze, group: g && JSON.stringify([g.repo, folder]) };
+      return { w, i, g, folder, snooze, asleep: !!saved[w.id], group: g && JSON.stringify([g.repo, folder]) };
     });
     const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.group));
     const nested = (r) => r.g?.linked && mains.has(r.group);
@@ -1145,7 +1153,7 @@ export default class Spaces extends View {
     return this.hintState ? this.hintState.selected === w.id : w.active;
   }
 
-  row({ w, i, g, tree, snooze }, t, fromIndex = -1) {
+  row({ w, i, g, tree, snooze, asleep }, t, fromIndex = -1) {
     const tip = snoozeTooltip(snooze);
     const on = this.isSelected(w);
     const name = this.name(w);
@@ -1237,6 +1245,7 @@ export default class Spaces extends View {
               .text_color(t.foreground)
               .child(name),
           )
+          .when(asleep, (el) => el.child(sleepIcon(t, 14)))
           .when(tip, (el) => el.child(snoozeClock(t, 13)))
           .when(snooze === RETURNED, (el) => el.child(returnBell(t, 13)))
           .child(g ? this.gitTail(g, t, !tip) : div().flex_1()),
@@ -1270,7 +1279,7 @@ export default class Spaces extends View {
       .child(hints[id].toUpperCase());
   }
 
-  compact({ w, i, snooze }, t) {
+  compact({ w, i, snooze, asleep }, t) {
     const tip = snoozeTooltip(snooze);
     return railCell(
       h_flex()
@@ -1290,7 +1299,9 @@ export default class Spaces extends View {
             .text_color(w.active ? t.foreground : t.muted)
             .child(String(i + 1)),
         )
-        .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status)))
+        .child(asleep
+          ? div().absolute().right(0).top(0).child(sleepIcon(t, 11))
+          : div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status)))
         .when(tip, (el) => el.child(div().absolute().left(0).top(0).child(snoozeClock(t, 10))))
         .when(snooze === RETURNED, (el) =>
           el.child(div().absolute().left(0).top(0).child(returnBell(t, 10))),

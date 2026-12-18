@@ -6,6 +6,7 @@ export { machinePaths } from "./definition.js";
 export const PROJECT_SPACES = "pbogut.projects.spaces";
 export const isProject = (space, marked) => marked?.[space?.id] === true;
 export const folderKey = (folder) => (folder ?? "").replace(/\/+$/, "") || "/";
+const hooks = ["setup", "suspend", "teardown"];
 
 export function projectTabs(config) {
   if (!config || typeof config !== "object" || Array.isArray(config)) {
@@ -84,33 +85,20 @@ export function projectConfig(config) {
       throw new Error(`tasks: ${error.message}`);
     }
   }
-  if (config.setup !== undefined) {
-    const setup = config.setup;
+  for (const hook of hooks) {
+    const value = config[hook];
+    if (value === undefined) continue;
     if (
-      !setup ||
-      typeof setup !== "object" ||
-      Array.isArray(setup) ||
-      typeof setup.script !== "string" ||
-      !setup.script.trim() ||
-      setup.script.includes("\0")
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value) ||
+      typeof value.script !== "string" ||
+      !value.script.trim() ||
+      value.script.includes("\0")
     ) {
-      throw new Error('"setup" requires a non-empty "script" path.');
+      throw new Error(`"${hook}" requires a non-empty "script" path.`);
     }
-    result.setup = { script: setup.script };
-  }
-  if (config.teardown !== undefined) {
-    const teardown = config.teardown;
-    if (
-      !teardown ||
-      typeof teardown !== "object" ||
-      Array.isArray(teardown) ||
-      typeof teardown.script !== "string" ||
-      !teardown.script.trim() ||
-      teardown.script.includes("\0")
-    ) {
-      throw new Error('"teardown" requires a non-empty "script" path.');
-    }
-    result.teardown = { script: teardown.script };
+    result[hook] = { script: value.script };
   }
   return result;
 }
@@ -136,7 +124,7 @@ export async function loadProjectConfig(folder, exec, readTextFile, defaultPath,
   const { path } = definition;
   try {
     const config = projectConfig(definition.config);
-    for (const hook of ["setup", "teardown"]) {
+    for (const hook of hooks) {
       if (config[hook]) config[hook].directory = path.slice(0, path.lastIndexOf("/")) || "/";
     }
     return config;
