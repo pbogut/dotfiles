@@ -71,9 +71,6 @@ set $wsgame    7:  gaming
 set $wsdocs    7:  docs
 set $ws3d       3d
 
-bindsym $mod+d exec "dunstctl context"
-bindsym $mod+Shift+d exec "dunstctl close"
-
 # change focus
 set $focus exec sway-focus
 bindsym $mod+h $focus left

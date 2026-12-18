@@ -10,7 +10,6 @@ pacman = [
   "dbus-broker",
   "ddcutil",
   "difftastic",
-  "dunst",
   "element-desktop",
   "enca",
   "fakeroot",
