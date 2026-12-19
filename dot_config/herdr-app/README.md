@@ -537,17 +537,21 @@ For example, `herdr-suspend.sh` can run `docker compose stop` for the
 worktree's Compose project. Keep the worktree and its data in place.
 The `dev` tab can start the services again when it reopens.
 
-**Suspend** and **Suspend and snooze** run this script before closing terminals.
-It runs every time you suspend the project, even if the script hasn't changed.
-**Just snooze** and changes to a suspended space's wake time skip the script.
+**Suspend** and **Suspend and snooze** save the tab list, close the tabs and
+wait for their terminals to stop before running the script. If the tabs or
+terminals take more than 15 seconds to close, Herdr skips the script and
+reports a timeout. If you choose **Wake up** while the script is running,
+Herdr waits for it to finish before reopening tabs.
+
+**Just snooze** and changes to a suspended space's snooze deadline skip the script.
 Ordinary spaces skip project hooks altogether.
 
 Herdr runs the script with Bash on the project's machine, from the worktree
 root. As with setup, relative script paths resolve beside the selected JSON
 file. The script receives `HERDR_PROJECT_DIR` and `HERDR_WORKTREE_DIR`.
-Use a noninteractive script. A nonzero exit stops suspension. Herdr reports
-the error and leaves running tabs open. If the script already stopped a
-program, reopen its tab manually. Herdr never runs teardown on snooze.
+Use a noninteractive script. If it fails, Herdr reports the error and keeps
+the space suspended with its saved tabs and any snooze deadline. Choose
+**Wake up** to reopen the tabs. Herdr never runs teardown on snooze.
 
 ### Teardown hooks
 
@@ -682,19 +686,17 @@ dragging between space rows reorders only within their existing folder.
 Snoozing moves a space to the `snoozed` folder. Suspending saves its tabs
 and closes their terminals. You can do either or both.
 
-Ctrl+Shift+P opens the command palette. **Snooze space…**, **Unsnooze space**,
-**Suspend space…** and **Wake up space** act on the current space. To suspend a different
-worktree, use **Suspend another space…**. Its search includes hidden folders.
-You can also right-click a project in the sidebar and choose **Suspend…** or
-**Wake up** without switching spaces.
+Ctrl+Shift+P opens the command palette. **Snooze space**, **Unsnooze space**,
+**Suspend space** and **Wake up space** act on the current space. To suspend
+or wake another project without switching spaces, right-click it in the
+sidebar and choose **Suspend** or **Wake up**.
 
-**Suspend…** keeps the worktree in its current folder. If it's already
-snoozed, its deadline stays the same. Otherwise, its tabs reopen when you
-next visit it. If you suspend the active space, it stays suspended until
-you leave and return or choose **Wake up**.
+**Suspend** keeps the worktree in its current folder and preserves any snooze
+deadline. Only **Wake up** reopens suspended tabs. You can visit a suspended
+space to see its saved tabs and use the **Wake up** button there.
 
 Press Ctrl+G, then Shift+S, to snooze the current space. Right-clicking a space
-and choosing **Snooze…**, or dragging it onto `snoozed`, opens the same picker.
+and choosing **Snooze**, or dragging it onto `snoozed`, opens the same picker.
 Press `f` to snooze indefinitely, `j` for one hour, `d` for tomorrow at 09:00,
 or `k` to pick a date and time. In the calendar, click a day, adjust the local hour
 and minute with `−` and `+`, then click **Snooze**. With the keyboard, use the
@@ -705,9 +707,9 @@ and Esc cancels. Only that worktree moves. It keeps its usual folder assignment.
 Check the tab list before confirming:
 
 - `c` selects **Suspend and snooze**. Herdr saves the list of open tabs
-  and the selected tab, runs the optional [suspend hook](#suspend-hooks),
-  then closes the terminals. A single **Suspended** tab shows the saved
-  tabs and wake time. The highlighted row gets focus on wake.
+  and the selected tab, closes their terminals, then runs the optional
+  [suspend hook](#suspend-hooks). A single **Suspended** tab shows the saved
+  tabs and snooze deadline. The highlighted row gets focus on wake.
 - `k` selects **Just snooze**. The tabs keep running in the `snoozed` folder.
 - Esc cancels without changing the space or its schedule.
 
@@ -726,15 +728,15 @@ snoozed and suspended, its context menu offers two actions:
 
 - **Wake up** restores tabs immediately and keeps the project in `snoozed`
   with its original deadline, including an indefinite snooze.
-- **Unsnooze now** returns the project to its usual folder and restores any
-  suspended tabs immediately. Running tabs stay open.
+- **Unsnooze now** returns the project to its usual folder. Suspended tabs
+  stay suspended and running tabs stay open.
 
-Dragging a snoozed space back to its usual folder also unsnoozes it.
+Dragging a space out of `snoozed` also ends the snooze without waking it.
 If `snoozed` is empty, use the empty-folder toggle to show its drop target.
 
 When a timer expires, the space returns to its usual folder without taking focus.
-A bell beside its name stays until you focus the space. Suspended tabs restart
-on the first visit.
+A bell beside its name stays until you focus the space. Clearing the bell
+leaves suspended tabs closed.
 Restarting Herdr keeps the saved tabs, schedule and unread bells. A snooze
 that expired while Herdr was closed returns on launch.
 
@@ -845,7 +847,7 @@ sidebar resolves their order. The list scrolls to the keyboard selection.
 `mods/pbogut-picker` copies Herdr App 0.1.16's `mods/picker`.
 `mods/pbogut-palette` copies its `frame/palette` as a regular native mod.
 Ctrl+Shift+K opens the customized Go to picker; Ctrl+Shift+P opens the
-customized palette. The palette's "Go to space or tab…" entry opens
+customized palette. The palette's "Go to space or tab" entry opens
 `pbogut-picker` too.
 
 Both copies add Ctrl+J/K to the existing arrow-key handling. The space/tab
@@ -853,11 +855,10 @@ picker wraps at the ends; the palette stops at the ends, matching their
 original behavior. The palette has its own recent-command history.
 
 The palette includes upstream discovery of each mod's `mod.json` `palette`
-list when opened. `mods/pbogut-keys/mod.json` declares **Snooze space…**.
+list when opened. `mods/pbogut-keys/mod.json` declares **Snooze space**.
 `mods/pbogut-tabs/mod.json` declares **Reload project config**, **Run project
-task**, **Suspend space…**, **Suspend another space…**, **Wake up space**,
-**Unsnooze space** and **Close project**. These entries also appear in Herdr's
-built-in palette.
+task**, **Suspend space**, **Wake up space**, **Unsnooze space** and **Close
+project**. These entries also appear in Herdr's built-in palette.
 Unreadable manifests and invalid entries are skipped; duplicate commands with
 the same arguments appear only once.
 
@@ -959,7 +960,8 @@ session-cache fixture instead of an OpenCode account. It checks separate slots,
 root selection, normal exit/reopening, window reconnection, process loss,
 durable core-shutdown recovery, and adoption of existing named tabs.
 It also tests a failed suspend hook, suspending with and without a timer,
-terminal cleanup, a manual wake after restart and restoration on the next visit.
+terminal cleanup and manual wake. It checks that unsnoozing, visiting a space
+and restarting Herdr after the snooze expires all leave its tabs suspended.
 The project-picker test copies the source `ls-project` script into its sandbox
 and checks discovery among 600 projects, alias search, and opening or focusing
 marked projects. It also checks that ordinary spaces are absent from the picker,

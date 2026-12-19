@@ -38,10 +38,9 @@ export function wake(id) {
   return true;
 }
 
-export function unsnooze(id, key) {
+export function unsnooze(key) {
   if (!isSnoozed(snoozes()[key])) return false;
   setSnooze(key, RETURNED);
-  wake(id);
   return true;
 }
 

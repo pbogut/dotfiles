@@ -471,7 +471,7 @@ test("Use matching rules resets all local worktrees while retaining remote assig
   const popup = app.popup();
   await app.flush();
   assert.deepEqual(Array.from(popup.popup.items(), item => item[0]), [
-    "Use matching rules", "Rename", "New worktree", "Open worktree", "Remove worktree", "Snooze…", "Suspend…", "Close",
+    "Use matching rules", "Rename", "New worktree", "Open worktree", "Remove worktree", "Snooze", "Suspend", "Close",
   ]);
   popup.render(app.cx).attrs.on_key_down[0]({ key: "enter" }, app.cx);
   assert.deepEqual(spaces.map(s => app.view.folderFor(s)), ["work", "work", "personal"]);
@@ -520,11 +520,11 @@ test("snoozing a worktree preserves its home folder, sibling, filter preferences
     menu.choose(index);
   };
   assert.deepEqual(Array.from(shared.get("pbogut.folders.hidden")), ["other", "snoozed"]);
-  choose(task, "Snooze…");
+  choose(task, "Snooze");
   const press = (view, key) => view.render(app.cx).attrs.on_key_down[0]({ key }, app.cx);
   press(app.popup(), "escape");
   assert.equal(app.view.folderFor(task), "personal");
-  choose(task, "Snooze…");
+  choose(task, "Snooze");
   press(app.popup(), "enter");
   assert.equal(app.view.folderFor(task), "personal", "Choosing a duration waits for confirmation");
   press(app.popup(), "k");
@@ -581,7 +581,7 @@ test("the project menu suspends and wakes the clicked worktree without moving or
     popup.choose(at);
   };
   assert.ok(menu(other).items().every(item => item[1] !== "suspend"));
-  choose(task, "Suspend…");
+  choose(task, "Suspend");
   assert.equal("until" in app.state.overlays.at(-1).props.confirmSnooze, false);
   const confirm = app.popup();
   const panel = confirm.render(app.cx);
@@ -608,13 +608,17 @@ test("the project menu suspends and wakes the clicked worktree without moving or
   choose(task, "Wake up");
   assert.equal(schedule(), deadline);
   assert.equal(app.view.folderFor(task), "snoozed");
+  assert.deepEqual(app.state.commands.map(c => c.command), ["pbogut-tabs.restore@task"]);
+  app.state.commands.length = 0;
   choose(task, "Unsnooze now");
   assert.equal(schedule(), "returned");
   assert.equal(app.view.folderFor(task), "other");
+  assert.deepEqual(app.state.commands, [], "Unsnooze leaves the worktree suspended");
   app.shared.set("pbogut.spaces.snoozes", { [request.key]: null });
   app.view.assignFolder(task, "other", app.cx);
   assert.equal(schedule(), "returned");
-  assert.deepEqual(app.state.commands.map(c => c.command), Array(3).fill("pbogut-tabs.restore@task"));
+  assert.deepEqual(app.state.commands, [], "Dragging out of snoozed leaves the worktree suspended");
+  assert.equal(app.shared.get("pbogut.spaces.suspended").task, request);
   app.shared.set("pbogut.spaces.snoozes", { [request.key]: deadline });
   const popup = menu(task);
   const index = popup.items().findIndex(item => item[0] === "Wake up");

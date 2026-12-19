@@ -9,13 +9,12 @@ import {
 } from "gpui-base";
 import { closeOverlay, run, settings, shared, spaces, theme } from "herdr";
 import { returnBell, sleepIcon, snoozeClock } from "./snooze.js";
-import { confirmSnooze, suspended } from "./snooze-state.js";
+import { suspended } from "./snooze-state.js";
 import { available } from "./availability.js";
 
 export default class SpacePicker {
   constructor(props, cx) {
     this.overlay = props.overlay;
-    this.suspend = props.spaceAction === "suspend";
     this.query = "";
     this.at = 0;
     this.scroll = VirtualListScrollHandle.new();
@@ -49,9 +48,7 @@ export default class SpacePicker {
     const saved = suspended();
     return rows.filter((row) => {
       row.asleep = !!saved[row.w.id];
-      if (this.suspend) {
-        if (row.w.active || row.asleep) return false;
-      } else if (hidden.has(row.folder ?? fallback)) return false;
+      if (hidden.has(row.folder ?? fallback)) return false;
       const text = [row.name, row.w.name, row.w.folder, row.w.machine, row.folder, row.branch]
         .join(" ")
         .toLowerCase();
@@ -67,13 +64,11 @@ export default class SpacePicker {
   open(row) {
     if (!row || this.closed || !available().space(row.w) || !spaces().some((w) => w.id === row.w.id)) return;
     this.dismiss();
-    if (!this.suspend) return run("space.select", { id: row.w.id });
-    if (!suspended()[row.w.id]) confirmSnooze(row.w);
+    run("space.select", { id: row.w.id });
   }
 
   render() {
     const t = theme();
-    const title = this.suspend ? "Suspend another space" : "Spaces";
     const rows = this.rows();
     const index =
       this.selected === undefined
@@ -120,7 +115,7 @@ export default class SpacePicker {
           .items_center()
           .justify_between()
           .flex_none()
-          .child(div().text_size(15).font_semibold().child(title))
+          .child(div().text_size(15).font_semibold().child("Spaces"))
           .child(
             div()
               .text_size(11)
@@ -244,7 +239,7 @@ export default class SpacePicker {
           .flex_none()
           .text_size(11)
           .text_color(t.dim)
-          .child(`↑↓ / Ctrl+J/K choose · Enter ${this.suspend ? "select" : "switch"} · Esc close`),
+          .child("↑↓ / Ctrl+J/K choose · Enter switch · Esc close"),
       );
   }
 }

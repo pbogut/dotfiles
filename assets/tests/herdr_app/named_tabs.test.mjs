@@ -59,6 +59,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
               id, name: options.name, named: !!options.name, panes: 1,
             });
             extraPanes.push({ tab: id, pane: `pane-${serial}`, mod: options.mod });
+            creation.beforeReturn?.();
             return { code: 0, stdout: JSON.stringify({ tab: id }) };
           }
           assert.deepEqual([...args.slice(0, 4)], ["HERDR_APP_HOME=/config/herdr-app", "herdr-app", "do", "space.new"]);
@@ -109,7 +110,10 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
   const cx = { spawn: (fn) => fn(cx), notify: () => {
     // Queued commands take effect before the next native render.
     if (!operations.length) view.render(cx);
-  }, timer: { after: (_ms, fn) => timers.push(fn) } };
+  }, timer: { after: (_ms, fn) => {
+    timers.push(fn);
+    return { cancel: () => timers.splice(timers.indexOf(fn), 1) };
+  } } };
   let view = new main.namespace.default();
   view.init({}, cx);
   return {
@@ -769,10 +773,10 @@ const settle = async (app) => {
   app.flush();
 };
 
-function suspendCommand(app, until) {
+function suspendCommand(app, until, key = "schedule") {
   const space = app.spaces[0];
   return `suspend@${encodeURIComponent(JSON.stringify({
-    id: space.id, key: "schedule", until, tabs: app.snooze.tabPlan(space),
+    id: space.id, key, until, tabs: app.snooze.tabPlan(space),
   }))}`;
 }
 
@@ -810,7 +814,23 @@ test("palette Wake up preserves the active space's snooze until Unsnooze ends it
   assert.equal(first.tabs[0].id, "original");
 });
 
-test("suspending the current worktree in place waits for a new visit, even after restart", async () => {
+test("palette Unsnooze ends the snooze without requesting a wake", async () => {
+  const app = await fixture();
+  const [space] = app.spaces;
+  const key = app.snooze.snoozeKey(space);
+  await app.command(suspendCommand(app, null, key));
+  await settle(app);
+  const snapshot = app.snooze.suspended().one;
+  await app.command("unsnooze");
+  assert.equal(app.snooze.snoozes()[key], "returned");
+  assert.ok(!app.calls.some(([name]) => name.startsWith("pbogut-tabs.restore@")));
+  app.render();
+  await settle(app);
+  assert.deepEqual(app.snooze.suspended().one, snapshot);
+  assert.deepEqual(space.tabs.map(t => t.name), ["Suspended"]);
+});
+
+test("a worktree suspended in place stays asleep across restarts and visits until Wake up", async () => {
   const app = await fixture();
   const [space, other] = app.spaces;
   await app.command(suspendCommand(app));
@@ -828,19 +848,28 @@ test("suspending the current worktree in place waits for a new visit, even after
   other.active = false;
   app.render();
   await settle(app);
+  assert.deepEqual(space.tabs.map(t => t.name), ["Suspended"]);
+  assert.equal(app.snooze.suspended().one.tabs[0].id, "original");
+  await app.command("restore@one");
+  await settle(app);
   assert.equal(app.snooze.suspended().one, undefined);
   assert.equal(space.tabs.length, 1);
   assert.equal(space.tabs[0].named, false);
   assert.equal(app.persisted.has("pbogut.spaces.snoozes"), false);
 });
 
-test("suspension leaves a running snooze alone, including after the timer expired with no sidebar", async () => {
+test("suspension preserves a running snooze and viewing an expired one without a sidebar only clears the bell", async () => {
   for (const until of [null, Date.now() + 60000, Date.now() - 60000]) {
     const app = await fixture();
+    app.screen.active = false;
     app.snooze.setSnooze("schedule", until);
     await app.command(suspendCommand(app));
     await settle(app);
     assert.equal(app.snooze.snoozes().schedule, until);
+    app.screen.active = true;
+    app.render();
+    await settle(app);
+    assert.equal(app.snooze.snoozes().schedule, until === null || until > Date.now() ? until : undefined);
     assert.deepEqual(app.spaces[0].tabs.map(t => t.name), ["Suspended"]);
     await app.command("restore@one");
     await settle(app);
@@ -848,7 +877,111 @@ test("suspension leaves a running snooze alone, including after the timer expire
   }
 });
 
-test("suspension waits for a successful remote script, preserves the timer and restores on first visit", async () => {
+test("suspend waits for every original tab and split terminal before running the hook once", async () => {
+  const app = await fixture(false, [{ id: "a" }, { id: "b" }]);
+  app.files.set("/project one/herdr-project.json", '{"suspend":{"script":"stop.sh"}}');
+  app.setupChecks.set(":/project one", { code: 0 });
+  app.extraPanes.push({ tab: "a", pane: "p1", terminal: "t1" }, { tab: "a", pane: "p2", terminal: "t2" });
+  app.native.push({ address: "t1", state: "live" }, { address: "t2", state: "live" },
+    { address: "unrelated", state: "live" });
+  const hooks = () => app.executions.filter(([cmd]) => cmd === "bash").length;
+  await app.command(suspendCommand(app));
+  assert.deepEqual(app.snooze.suspended().one.tabs.map(t => t.id), ["a", "b"]);
+  assert.equal(hooks(), 0, "Tab closes are still queued");
+  await settle(app);
+  assert.deepEqual(app.spaces[0].tabs.map(t => t.name), ["Suspended"]);
+  assert.equal(hooks(), 0, "The core still has live terminals");
+  app.native.shift();
+  app.render();
+  await settle(app);
+  assert.equal(hooks(), 0, "The second split is still live");
+  app.native[0].state = "killed";
+  app.render();
+  app.render();
+  await settle(app);
+  assert.equal(hooks(), 1);
+});
+
+test("suspend waits for a terminal whose tab closed while the placeholder was opening", async () => {
+  const app = await fixture(false, [{ id: "a" }, { id: "b" }]);
+  app.files.set("/project one/herdr-project.json", '{"suspend":{"script":"stop.sh"}}');
+  app.setupChecks.set(":/project one", { code: 0 });
+  app.extraPanes.push({ tab: "a", pane: "p1", terminal: "t1" });
+  app.native.push({ address: "t1", state: "live" });
+  app.creation.beforeReturn = () => {
+    app.spaces[0].tabs.shift();
+    app.extraPanes.shift();
+  };
+  await app.command(suspendCommand(app));
+  await settle(app);
+  assert.deepEqual(app.spaces[0].tabs.map(t => t.name), ["Suspended"]);
+  assert.equal(app.executions.some(([cmd]) => cmd === "bash"), false);
+  app.native.length = 0;
+  app.render();
+  await settle(app);
+  assert.equal(app.executions.filter(([cmd]) => cmd === "bash").length, 1);
+});
+
+test("manual wake during a slow suspend hook waits for cleanup and restores once", async () => {
+  const app = await fixture();
+  app.files.set("/project one/herdr-project.json", '{"suspend":{"script":"stop.sh"}}');
+  let finish;
+  app.setupChecks.set(":/project one", new Promise(resolve => { finish = resolve; }));
+  await app.command(suspendCommand(app));
+  await settle(app);
+  assert.ok(app.executions.some(([cmd]) => cmd === "bash"));
+  await app.command("restore@one");
+  await app.command("restore@one");
+  await settle(app);
+  assert.deepEqual(app.spaces[0].tabs.map(t => t.name), ["Suspended"]);
+  finish({ code: 0 });
+  await settle(app);
+  assert.equal(app.snooze.suspended().one, undefined);
+  assert.equal(app.spaces[0].tabs.length, 1);
+  assert.equal(app.spaces[0].tabs[0].named, false);
+});
+
+test("a terminal that stays live past the timeout skips the suspend hook and allows wake", async () => {
+  const app = await fixture();
+  app.files.set("/project one/herdr-project.json", '{"suspend":{"script":"stop.sh"}}');
+  app.extraPanes.push({ tab: "original", pane: "p1", terminal: "t1" });
+  app.native.push({ address: "t1", state: "live" });
+  await app.command(suspendCommand(app));
+  await settle(app);
+  app.timers.at(-1)();
+  await settle(app);
+  assert.match(app.calls.at(-1)[1].body, /Timed out/);
+  app.native.length = 0;
+  app.render();
+  await settle(app);
+  assert.equal(app.executions.some(([cmd]) => cmd === "bash"), false);
+  assert.deepEqual(app.spaces[0].tabs.map(t => t.name), ["Suspended"]);
+  await app.command("restore@one");
+  await settle(app);
+  assert.equal(app.snooze.suspended().one, undefined);
+});
+
+test("a failed suspend hook keeps the snapshot and snooze available for manual wake", async () => {
+  const app = await fixture();
+  app.files.set("/project one/herdr-project.json", '{"suspend":{"script":"stop.sh"}}');
+  app.setupChecks.set(":/project one", { code: 17, stderr: "stop failed" });
+  await app.command(suspendCommand(app, null));
+  await settle(app);
+  assert.deepEqual(app.spaces[0].tabs.map(t => t.name), ["Suspended"]);
+  assert.equal(app.snooze.snoozes().schedule, null);
+  assert.equal(app.snooze.suspended().one.tabs[0].id, "original");
+  const notice = app.calls.find(([name]) => name === "notify")[1];
+  assert.equal(notice.title, "Suspend hook failed");
+  assert.equal(notice.body, "stop failed");
+  await app.command("restore@one");
+  await settle(app);
+  assert.equal(app.snooze.suspended().one, undefined);
+  assert.equal(app.spaces[0].tabs.length, 1);
+  assert.equal(app.spaces[0].tabs[0].named, false);
+  assert.equal(app.snooze.snoozes().schedule, null);
+});
+
+test("suspension closes tabs before the remote hook and waits for Wake up after a timed return", async () => {
   const app = await fixture(false, ["dev", "oc-2", "my shell"].map(name =>
     ({ name, named: true, id: name, active: name === "oc-2" })));
   const [space, other] = app.spaces;
@@ -861,21 +994,16 @@ test("suspension waits for a successful remote script, preserves the timer and r
   }));
   const deadline = Date.now() + 100000;
   app.snooze.setSnooze("schedule", deadline);
-  app.setupChecks.set("vps:/project one", { code: 17, stderr: "stop failed" });
-  await app.command(suspendCommand(app, deadline));
-  app.flush();
-  assert.deepEqual(space.tabs.map(t => t.id), ["dev", "oc-2", "my shell"]);
-  assert.equal(app.snooze.suspended().one, undefined);
-  assert.equal(app.calls.find(([name]) => name === "notify")[1].body, "stop failed");
   app.setupChecks.set("vps:/project one", { code: 0 });
   await app.command(suspendCommand(app, deadline));
-  app.flush();
+  assert.ok(!app.executions.some(([cmd]) => cmd === "bash"), "Wait for tab.close to take effect");
+  await settle(app);
   assert.equal(app.snooze.snoozes().schedule, deadline);
   assert.deepEqual(space.tabs.map(t => t.name), ["Suspended"]);
-  assert.deepEqual(app.executions.filter(([cmd]) => cmd === "bash"), Array(2).fill([
+  assert.deepEqual(app.executions.filter(([cmd]) => cmd === "bash"), [[
     "bash", ["/remote/app/mods/pbogut-tabs/suspend.sh", "/project one", "stop.sh"],
     { cwd: space.folder, on: "vps", timeout: 600000 },
-  ]));
+  ]]);
   await app.command("reload-project");
   app.flush();
   assert.deepEqual(space.tabs.map(t => t.name), ["Suspended"]);
@@ -895,6 +1023,10 @@ test("suspension waits for a successful remote script, preserves the timer and r
   app.screen.active = true;
   app.render();
   await settle(app);
+  assert.equal(app.snooze.snoozes().schedule, undefined);
+  assert.deepEqual(space.tabs.map(t => t.name), ["Suspended"]);
+  await app.command("restore@one");
+  await settle(app);
   assert.deepEqual(space.tabs.map(t => t.name), ["dev", "oc-2", "my shell"]);
   assert.equal(space.selected, space.tabs[1].id);
   assert.equal(app.snooze.suspended().one, undefined);
@@ -903,7 +1035,7 @@ test("suspension waits for a successful remote script, preserves the timer and r
   assert.deepEqual(oc.argv.slice(-3), ["herdr-app-opencode", "--start", "oc-2"]);
   assert.equal(shell.folder, "/tmp/sub");
   assert.equal(shell.argv, undefined);
-  assert.equal(app.executions.filter(([cmd]) => cmd === "bash").length, 2);
+  assert.equal(app.executions.filter(([cmd]) => cmd === "bash").length, 1);
 });
 
 test("manual background wake retries missing tabs without stealing focus or reading ordinary project configs", async () => {
@@ -938,7 +1070,7 @@ test("manual background wake retries missing tabs without stealing focus or read
   assert.equal(space.selected, space.tabs.find(tab => !tab.named).id);
 });
 
-test("rescheduling a failed wake enables automatic restore at the next deadline", async () => {
+test("a new snooze deadline never retries a failed wake", async () => {
   const app = await fixture(false, [{ id: "git", named: true, name: "git" }]);
   await app.command(suspendCommand(app));
   await settle(app);
@@ -951,6 +1083,9 @@ test("rescheduling a failed wake enables automatic restore at the next deadline"
   app.render();
   app.snooze.setSnooze("schedule", "returned");
   app.render();
+  await settle(app);
+  assert.deepEqual(app.spaces[0].tabs.map(t => t.name), ["Suspended"]);
+  await app.command("restore@one");
   await settle(app);
   assert.deepEqual(app.spaces[0].tabs.map(t => t.name), ["git"]);
 });

@@ -17,14 +17,8 @@
     {
       "command": "pbogut-tabs.suspend",
       "group": "Space",
-      "title": "Suspend space…",
+      "title": "Suspend space",
       "words": "suspend workspace current project sleep close tabs"
-    },
-    {
-      "command": "pbogut-tabs.suspend-other",
-      "group": "Space",
-      "title": "Suspend another space…",
-      "words": "hidden project worktree"
     },
     {
       "command": "pbogut-tabs.wake",

@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import vm from "node:vm";
 
-async function picker(spaceAction) {
+async function picker() {
   const state = {
     machines: [],
     spaces: [
@@ -31,10 +31,7 @@ async function picker(spaceAction) {
   }, { context });
   const modules = {
     "./snooze.js": mock({ returnBell: element, snoozeClock: element, sleepIcon: element }),
-    "./snooze-state.js": mock({
-      suspended: () => state.suspended,
-      confirmSnooze: (space, until) => state.calls.push(["suspend", space.id, until]),
-    }),
+    "./snooze-state.js": mock({ suspended: () => state.suspended }),
     "gpui-kit": mock({ View: class {}, div: element, svg: element }),
     "gpui-base": mock({
       v_flex: element, h_flex: element, InputState: { new: () => input }, Input: { new: element },
@@ -56,7 +53,7 @@ async function picker(spaceAction) {
   await main.link(name => modules[name]);
   await main.evaluate();
   const cx = { focus_handle() {}, notify() {}, stop_propagation() {} };
-  const view = new main.namespace.default({ overlay: "spaces", spaceAction }, cx);
+  const view = new main.namespace.default({ overlay: "spaces" }, cx);
   view.render();
   return {
     view, state,
@@ -67,17 +64,18 @@ async function picker(spaceAction) {
   };
 }
 
-test("Suspend another space includes hidden snoozes without focusing them or setting a deadline", async () => {
-  const app = await picker("suspend");
+test("the space picker respects the snoozed folder filter when searching", async () => {
+  const app = await picker();
   app.state.rows[0].folder = "snoozed";
   app.state.hidden = ["snoozed"];
-  app.state.spaces.push({ id: "asleep", name: "Sleeping" });
-  app.state.suspended.asleep = {};
-  assert.deepEqual(app.ids(), ["first"]);
+  assert.deepEqual(app.ids(), ["second"]);
   app.search("snoozed");
+  assert.deepEqual(app.ids(), []);
+  app.state.hidden = [];
+  app.view.render();
   assert.deepEqual(app.ids(), ["first"]);
   app.submit();
-  assert.deepEqual(app.state.calls, [["close"], ["suspend", "first", undefined]]);
+  assert.deepEqual(app.state.calls, [["close"], ["space.select", "first"]]);
 });
 
 test("stale sidebar rows and newly discovered spaces on disconnected machines stay out", async () => {

@@ -267,7 +267,7 @@ export default class Spaces extends View {
       openSnoozePicker(space.id);
       return;
     }
-    if (this.homeFolder(space) === folder && unsnooze(space.id, snooze)) return;
+    if (this.homeFolder(space) === folder && unsnooze(snooze)) return;
     const project = isProject(space);
     if (!folderNames(this.folderConfig).includes(folder) || (project && !space.folder)) return;
     cx.spawn(async (cx) => {
@@ -301,7 +301,7 @@ export default class Spaces extends View {
         )
           return;
         setShared(ASSIGNMENTS, { ...(shared(ASSIGNMENTS) ?? {}), [key]: folder });
-        unsnooze(space.id, snooze);
+        unsnooze(snooze);
         this.foldersFolded.delete(JSON.stringify([space.machine ?? null, folder]));
         localStorage.setItem("pbogut.folders.folded", JSON.stringify([...this.foldersFolded]));
         cx.notify();

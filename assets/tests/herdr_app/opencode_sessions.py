@@ -294,7 +294,8 @@ for await (const line of createInterface({ input: process.stdin })) {
             state["pbogut.projects.spaces"] = {space: True}
             shared.write_text(json.dumps(state))
             hook = app_home / "stop project's services.sh"
-            hook.write_text('touch "$HERDR_WORKTREE_DIR/attempt"\nexit 17\n')
+            hook.write_text('set -e\nhc ls --json > failed-terminals.json\nherdr-app ls > failed-layout.json\n'
+                            'touch "$HERDR_WORKTREE_DIR/attempt"\nexit 17\n')
             (app_home / "herdr-project.json").write_text(json.dumps({
                 "tabs": ["git"], "dev": ["bash", "-c", "echo started >> dev.log; read -r line"],
                 "suspend": {"script": hook.name}, "teardown": {"script": "never-run.sh"},
@@ -302,9 +303,10 @@ for await (const line of createInterface({ input: process.stdin })) {
             process = start()
             app("do", "pbogut-tabs.dev")
             wait(lambda: (project / "dev.log").exists(), "Dev starts")
-            _, first = open_slot("oc-1")
-            _, second = open_slot("oc-2")
+            open_slot("oc-1")
+            open_slot("oc-2")
             before = tabs()
+            schedules = lambda: json.loads(shared.read_text()).get("pbogut.spaces.snoozes", {})
 
             def restored_layout():
                 # The OpenCode slots can launch before the remaining shells open.
@@ -314,21 +316,32 @@ for await (const line of createInterface({ input: process.stdin })) {
             key("ctrl+g", "shift+s", "j")
             call("herdr-app", "shot", str(root / "confirm-snooze.png"))
             key("c")
-            wait(lambda: (project / "attempt").exists() and tabs() == before,
-                 "Failed suspend leaves every original tab running")
+            wait(lambda: (project / "attempt").exists(), "Suspend and snooze runs the failing hook")
+            assert not json.loads((project / "failed-terminals.json").read_text())["terminals"]
+            layout = json.loads((project / "failed-layout.json").read_text())
+            at_hook = next(s["tabs"] for s in layout["spaces"] if s["id"] == space)
+            assert [t["name"] for t in at_hook] == ["Suspended"]
+            assert schedules() and tabs() == at_hook, "A failed hook keeps the snooze and saved tabs"
+            palette("unsnooze space", dialog=False)
+            wait(lambda: not schedules(), "Unsnooze clears the timer after a failed hook")
+            assert tabs() == at_hook, "Unsnooze leaves the space suspended"
+            assert not json.loads(call("hc", "ls", "--json"))["terminals"]
+            palette("wake up space", dialog=False)
+            wait(restored_layout, "Wake up recovers all tabs after a failed hook")
+            before = tabs()
             palette("snooze space")
             key("j", "k")
-            schedules = lambda: json.loads(shared.read_text()).get("pbogut.spaces.snoozes", {})
             wait(schedules, "Keep running saves the timer")
             deadline = schedules()
             assert tabs() == before
-            hook.write_text('printf "%s\\n" "$HERDR_PROJECT_DIR" "$HERDR_WORKTREE_DIR" "$PWD" > suspend.log\n'
-                            f'hc get {first} --json > before-close.json\n')
+            hook.write_text('set -e\nhc ls --json > after-close.json\n'
+                            'printf "%s\\n" "$HERDR_PROJECT_DIR" "$HERDR_WORKTREE_DIR" "$PWD" > suspend.log\n')
             palette("suspend space")
             key("c")
             wait(lambda: [t["name"] for t in tabs()] == ["Suspended"], "Suspend an already hidden project")
             assert not tabs()[0]["terminals"] and schedules() == deadline
-            assert json.loads((project / "before-close.json").read_text())["state"] == "live"
+            wait(lambda: (project / "suspend.log").exists(), "Suspend runs the hook after close")
+            assert not json.loads((project / "after-close.json").read_text())["terminals"]
             assert (project / "suspend.log").read_text().splitlines() == [str(app_home), str(project), str(project)]
             wait(lambda: not json.loads(call("hc", "ls", "--json"))["terminals"], "No terminals remain")
             call("herdr-app", "shot", str(root / "snoozed.png"))
@@ -343,7 +356,7 @@ for await (const line of createInterface({ input: process.stdin })) {
             palette("wake up space", dialog=False)
             wait(lambda: len(launches()) == count + 2, "Wake restores both numbered slots")
             assert {r["selected"] for r in launches()[count:]} == {"root-c", "root-b"}
-            wait(lambda: (project / "dev.log").read_text().splitlines() == ["started", "started"],
+            wait(lambda: (project / "dev.log").read_text().splitlines() == ["started"] * 3,
                  "Dev restarts exactly once")
             wait(restored_layout, "Wake restores all tabs and the selected OpenCode slot")
             restored = next(t for t in tabs() if t["name"] == "renamed")["terminals"][0]["terminal"]
@@ -359,17 +372,34 @@ for await (const line of createInterface({ input: process.stdin })) {
             call("herdr-app", "shot", str(root / "confirm-suspend.png"))
             key("c")
             wait(lambda: not json.loads(call("hc", "ls", "--json"))["terminals"], "Suspend in place")
+            wait(lambda: len((project / "suspend.log").read_text().splitlines()) == 4, "Suspend hook finished")
             assert app("status")["space"] == space
             assert not schedules() and [t["name"] for t in tabs()] == ["Suspended"]
             call("herdr-app", "shot", str(root / "suspended.png"))
             other = app("do", "space.new", "--folder", str(root), "--name", "Other")["space"]
             assert app("status")["space"] == other and not tabs()[0]["terminals"]
             app("do", "space.select", "--id", space)
-            wait(lambda: len(launches()) == count + 4, "First visit wakes a space suspended in place")
-            wait(restored_layout, "First visit restores all tabs and their selection")
+            wait(lambda: app("status")["space"] == space, "Return to the suspended space")
+            palette("snooze space")
+            assert [t["name"] for t in tabs()] == ["Suspended"], "Visiting never wakes the space"
+            key("j")
+            wait(schedules, "Snooze the suspended space")
+            app("do", "window.close")
+            process.wait(timeout=5)
+            state = json.loads(shared.read_text())
+            snooze_key, = state["pbogut.spaces.snoozes"]
+            state["pbogut.spaces.snoozes"][snooze_key] = int(time.time() * 1000) - 1000
+            shared.write_text(json.dumps(state))
+            process = start()
+            wait(lambda: not schedules(), "The active space's snooze expired while Herdr was closed")
+            assert [t["name"] for t in tabs()] == ["Suspended"]
+            assert not tabs()[0]["terminals"] and len(launches()) == count + 2
+            palette("wake up space", dialog=False)
+            wait(lambda: len(launches()) == count + 4, "Only Wake up restarts the numbered slots")
+            wait(restored_layout, "Wake up restores all tabs and their selection after expiry")
             assert not schedules()
             assert not app("status")["errors"], app("status")
-            print("PASS: OpenCode recovery, suspend failure, palette snooze, restart, wake and suspend in place.", flush=True)
+            print("PASS: OpenCode recovery, suspend failure, manual wake, unsnooze, visits and expiry on restart.", flush=True)
         except Exception as error:
             if isinstance(error, subprocess.CalledProcessError):
                 print(error.output, flush=True)

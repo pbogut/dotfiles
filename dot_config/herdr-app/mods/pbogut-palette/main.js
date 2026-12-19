@@ -1,5 +1,5 @@
 // Copied from Herdr App 0.1.16 frame/palette/main.js.
-// Adds Ctrl+J/K navigation and routes Go to… to pbogut-picker.
+// Adds Ctrl+J/K navigation and opens pbogut-picker for Go to.
 // Includes upstream mod.json palette discovery.
 // The frame's command palette: everything you can do, by name, with its key.
 // Places (spaces, tabs) stay in the picker. Fuzzy: your letters in
@@ -37,7 +37,7 @@ const GROUPS = ["Recent", "Tab", "Pane", "Space", "Layout", "Terminal", "Agent",
 // The palette's names for commands: [command, args, group, title, keywords].
 const NAMED = [
   ["tab.new", {}, "Tab", "New tab", "tab agent new task"],
-  ["mod.open", { name: "pbogut-picker" }, "Tab", "Go to space or tab…", "switch jump find"],
+  ["mod.open", { name: "pbogut-picker" }, "Tab", "Go to space or tab", "switch jump find"],
   ["tab.rename", {}, "Tab", "Rename tab", "tab"],
   ["tab.close", {}, "Tab", "Close tab", "tab kill"],
   ["tab.next", {}, "Tab", "Next tab", "tab"],

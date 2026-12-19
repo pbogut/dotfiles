@@ -165,9 +165,9 @@ export default class SpaceMenu {
       ...(this.git === "linked"
         ? [["Remove worktree", "worktree", { space: id, action: "remove" }, "git-branch"]]
         : []),
-      ...(snoozed && project && asleep ? [["Change snooze…", "snooze", {}, "clock"]] : []),
-      snoozed ? ["Unsnooze now", "unsnooze", {}, "clock"] : ["Snooze…", "snooze", {}, "clock"],
-      ...(project ? [asleep ? ["Wake up", "wake", {}, "sun"] : ["Suspend…", "suspend", {}, "moon"]] : []),
+      ...(snoozed && project && asleep ? [["Change snooze", "snooze", {}, "clock"]] : []),
+      snoozed ? ["Unsnooze now", "unsnooze", {}, "clock"] : ["Snooze", "snooze", {}, "clock"],
+      ...(project ? [asleep ? ["Wake up", "wake", {}, "sun"] : ["Suspend", "suspend", {}, "moon"]] : []),
       ["Close", "space.close", { id }, "x"],
     ];
   }
@@ -186,7 +186,7 @@ export default class SpaceMenu {
       const space = spaces().find((s) => s.id === id);
       if (!space) return;
       if (item[1] === "snooze") openSnoozePicker(id);
-      else if (item[1] === "unsnooze") unsnooze(id, snoozeKey);
+      else if (item[1] === "unsnooze") unsnooze(snoozeKey);
       else if (item[1] === "suspend") confirmSnooze(space);
       else wake(id);
     } else if (item[1] === "worktree") {

@@ -1,9 +1,9 @@
 import {
-  appHome, exec, home, machines, notify, panes, readTextFile, run, setShared, shared, spaces, window,
+  appHome, exec, home, machines, notify, panes, readTextFile, run, setShared, shared, spaces, terminals, window,
 } from "herdr";
 import { isProject, loadProjectConfig, machinePaths, PROJECT_SPACES } from "./project.js";
 import { commandFor } from "./roles.js";
-import { clearSnooze, saveSuspension, setSnooze, snoozes, suspended, tabPlan } from "./snooze-state.js";
+import { RETURNED, clearSnooze, saveSuspension, setSnooze, snoozes, suspended, tabPlan } from "./snooze-state.js";
 
 const SELECTION = "pbogut.spaces.restore-selection";
 
@@ -32,8 +32,7 @@ function placeholder(space, id) {
     panes().some((p) => p.tab === id && p.mod === "pbogut-spaces");
 }
 
-// A dev process may exit when its containers stop. Never close another tab
-// or a newly added split in its place.
+// Never close a tab or split that appeared after confirmation.
 function checkTabs(space, approved, except) {
   const tabs = tabPlan(space).filter((tab) => tab.id !== except);
   if (tabs.some((tab) => !approved.some((old) =>
@@ -49,62 +48,60 @@ async function configFor(space, paths) {
 
 export default class Suspension {
   constructor() {
-    this.busy = new Set();
-    this.failed = new Set();
+    this.busy = new Map();
     this.selection = new Map(shared(SELECTION) ?? []);
   }
 
   start(id, request, cx) {
-    if (this.busy.has(id)) return;
-    this.busy.add(id);
+    const active = this.busy.get(id);
+    if (active) {
+      // The placeholder offers Wake up while the hook is still stopping services.
+      if (!request) active.wake = true;
+      return;
+    }
+    const job = { wake: false };
+    this.busy.set(id, job);
     cx.spawn(async (cx) => {
       try {
         const space = current(id);
         const saved = suspended()[id];
-        if (request && !saved) await this.suspend(space, request);
+        if (request && !saved) await this.suspend(space, request, cx);
         if (!request && saved) await this.restore(space, saved);
-        this.failed.delete(id);
       } catch (error) {
-        if (!request) this.failed.add(id);
         notify({
           title: request ? "Could not suspend space" : "Could not restore tabs",
           body: String(error.message ?? error), level: "error",
         });
       } finally {
         this.busy.delete(id);
+        if (request && job.wake) this.start(id, null, cx);
         cx.notify();
       }
     });
   }
 
-  async suspend(space, { key, until, tabs: approved }) {
+  async suspend(space, { key, until, tabs: approved }, cx) {
     const { id } = space;
     // Omitted: suspend in place. Null: snooze indefinitely.
     if (until !== undefined && until !== null && (!Number.isFinite(until) || until <= Date.now()))
-      throw new Error("The wake time has passed.");
+      throw new Error("The snooze deadline has passed.");
+    // A tab can disappear during setup while its terminal is still stopping.
+    const ids = new Set(space.tabs.map((t) => t.id));
+    const addresses = new Set(panes().filter((p) => ids.has(p.tab) && p.terminal).map((p) => p.terminal));
     const before = snoozes()[key];
     const paths = await machinePaths(space.machine, exec, { home: home(), appHome: appHome() });
     const { suspend } = await configFor(space, paths);
     const tabs = checkTabs(current(id), approved);
     if (!tabs.length || tabs.length !== approved.length) throw new Error("Tabs changed. Try again.");
-    // Keep the space alive even if the script stops its last dev terminal.
+    // Keep the space alive when its last terminal closes.
     const tab = await newTab(id, { name: "Suspended", mod: "pbogut-spaces", props: { suspendedSpace: id } });
     const record = { key, tab, tabs, machine: space.machine ?? null };
     try {
-      if (!placeholder(current(id), tab)) throw new Error("The Suspended tab did not appear.");
-      if (suspend) {
-        const result = await exec("bash", [
-          `${paths.appHome}/mods/pbogut-tabs/suspend.sh`, suspend.directory, suspend.script,
-        ], { cwd: space.folder, on: space.machine ?? null, timeout: 600000 });
-        if (result.code !== 0)
-          throw new Error(result.stderr.trim() || result.stdout.trim() || `Suspend exited ${result.code}.`);
-      }
       const live = current(id);
       if (!placeholder(live, tab) || (until !== undefined && before !== snoozes()[key]))
         throw new Error("The space or its snooze changed during suspension.");
       const remaining = checkTabs(live, tabs, tab);
       if (until !== undefined) setSnooze(key, until);
-      else if (live.active) record.waitForLeave = true;
       saveSuspension(id, record);
       for (const original of remaining) run("tab.close", { id: original.id, confirmed: true });
     } catch (error) {
@@ -112,13 +109,43 @@ export default class Suspension {
       if (!suspended()[id] && live && placeholder(live, tab)) {
         if (live.tabs.length > 1) run("tab.close", { id: tab });
         else {
-          // A failing cleanup script can itself stop the last program.
-          // Leave a working Restore button instead of an empty space.
-          this.failed.add(id);
+          // The last program exited while the placeholder was opening.
           saveSuspension(id, record);
         }
       }
       throw error;
+    }
+
+    if (!suspend) return;
+
+    try {
+      await this.waitForClose(id, ids, addresses, cx);
+      const live = current(id);
+      if (live.tabs.length !== 1 || !placeholder(live, tab))
+        throw new Error("The space changed before the suspend hook could run.");
+      const result = await exec("bash", [
+        `${paths.appHome}/mods/pbogut-tabs/suspend.sh`, suspend.directory, suspend.script,
+      ], { cwd: space.folder, on: space.machine ?? null, timeout: 600000 });
+      if (result.code !== 0)
+        throw new Error(result.stderr.trim() || result.stdout.trim() || `Suspend exited ${result.code}.`);
+    } catch (error) {
+      notify({ title: "Suspend hook failed", body: String(error.message ?? error), level: "error" });
+    }
+  }
+
+  // tab.close queues a request. The layout and the core can update separately.
+  async waitForClose(id, ids, addresses, cx) {
+    const job = this.busy.get(id);
+    let timer;
+    try {
+      await new Promise((resolve, reject) => {
+        job.closing = { ids, addresses, resolve };
+        timer = cx.timer.after(15000, () => reject(new Error("Timed out waiting for tabs and terminals to close.")));
+        cx.notify();
+      });
+    } finally {
+      delete job.closing;
+      timer.cancel();
     }
   }
 
@@ -150,10 +177,17 @@ export default class Suspension {
     saveSuspension(id, null);
   }
 
-  update(cx, closer) {
+  update(closer) {
     const saved = suspended();
-    if (!Object.keys(saved).length && !this.selection.size) return;
+    if (!Object.keys(saved).length && !this.selection.size && !this.busy.size) return;
     const live = spaces();
+    for (const [id, { closing }] of this.busy) {
+      if (!closing) continue;
+      const space = live.find((s) => s.id === id);
+      if (space?.tabs.some((t) => closing.ids.has(t.id))) continue;
+      if (terminals().some((t) => t.state === "live" && closing.addresses.has(t.address))) continue;
+      closing.resolve();
+    }
     const ready = new Set(machines().filter((m) => m.layout === "ready").map((m) => m.name));
     const schedule = snoozes();
     for (const [id, record] of Object.entries(saved)) {
@@ -162,26 +196,12 @@ export default class Suspension {
       if (!space) {
         saveSuspension(id, null);
         clearSnooze(record.key);
-        this.failed.delete(id);
         continue;
       }
+      // Viewing a returned space clears its bell even with the sidebar hidden.
       const until = schedule[record.key];
-      const scheduled = until === null || until > Date.now();
-      // Suspending the current space is not a new visit. Remember this across
-      // restarts, but allow a subsequent snooze to set its own wake time.
-      if (record.waitForLeave && (!space.active || scheduled)) {
-        delete record.waitForLeave;
-        saveSuspension(id, record);
-      }
-      if (scheduled) {
-        this.failed.delete(id);
-        continue;
-      }
-      if (space.active && window()?.active && !record.waitForLeave && !this.failed.has(id)) {
-        // The sidebar normally handles expiry, but it can be unloaded.
-        clearSnooze(record.key);
-        this.start(id, null, cx);
-      }
+      const returned = until === RETURNED || (Number.isFinite(until) && until <= Date.now());
+      if (returned && space.active && window()?.active) clearSnooze(record.key);
     }
     // tab.select also switches spaces. Defer it on a manual background wake.
     for (const [id, { tab, machine }] of this.selection) {

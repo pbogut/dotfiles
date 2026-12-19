@@ -112,11 +112,11 @@ export class ConfirmSnooze {
       .child(div().font_semibold().truncate().child(`${suspendOnly ? "Suspend" : "Snooze"} ${name}?`))
       .child(div().text_color(t.muted).child(
         deadline === null || deadline > Date.now() ? snoozeTooltip(deadline)
-          : "Stays in this folder. Tabs reopen on your next visit.",
+          : "Stays in this folder. Choose Wake up to reopen tabs.",
       ))
       .child(tabList(tabs, t))
       .child(div().text_color(t.blocked).child("Suspending stops jobs and discards unsaved edits and splits."))
-      .child(div().text_color(t.muted).child("If configured, the suspend script runs before tabs close."))
+      .child(div().text_color(t.muted).child("The optional suspend script runs after terminals stop."))
       .children(choices.map(([key, title]) =>
         h_flex().id(`snooze-${key}`).h(28).px(8).gap(8).rounded(5).items_center()
           .cursor_pointer().hover((el) => el.bg(t.hover)).on_click(() => this.choose(key))
@@ -169,7 +169,7 @@ export class SnoozePicker {
       "Until I unsnooze it",
       "In 1 hour",
       `Tomorrow morning · ${localTime(this.morning)}`,
-      "Pick a date and time…",
+      "Pick a date and time",
     ];
     this.hints = assignHints(this.options);
   }

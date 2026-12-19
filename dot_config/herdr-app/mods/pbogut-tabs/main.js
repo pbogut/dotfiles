@@ -6,7 +6,6 @@ import {
   home,
   nextCommand,
   notify,
-  openOverlay,
   panes,
   readTextFile,
   run,
@@ -41,13 +40,6 @@ export default class NamedTabs extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
-        if (command === "suspend-other") {
-          openOverlay({
-            mod: "pbogut-spaces", kind: "dialog", width: 680, height: 0.7,
-            props: { spaceAction: "suspend" },
-          });
-          continue;
-        }
         if (command === "suspend" || command === "wake" || command === "unsnooze") {
           const space = spaces().find((s) => s.active);
           if (!space) continue;
@@ -55,7 +47,7 @@ export default class NamedTabs extends View {
             if (suspended()[space.id]) notify({ title: "This space is already suspended", level: "info" });
             else confirmSnooze(space);
           } else if (command === "unsnooze") {
-            if (!unsnooze(space.id, snoozeKey(space)))
+            if (!unsnooze(snoozeKey(space)))
               notify({ title: "This space isn't snoozed", level: "info" });
           } else if (!wake(space.id)) notify({ title: "This space is already awake", level: "info" });
           continue;
@@ -625,7 +617,7 @@ export default class NamedTabs extends View {
     this.syncTabs();
     this.closer.update(cx);
     this.updateSetups(cx);
-    this.suspension.update(cx, this.closer);
+    this.suspension.update(this.closer);
     if (this.pending) {
       const request = this.pending;
       if (request.loading) return div().h(0);

@@ -98,12 +98,12 @@ function manifests(files) {
 test("project commands are discovered from the source manifest, searchable, and dispatched", async () => {
   const app = await palette();
   assert.equal(app.before.some(({ e }) => e.name.startsWith("pbogut-tabs.")), false);
+  assert.equal(app.entries().find(e => e.name === "pbogut-keys.snooze-current").title, "Snooze space");
   const projects = app.entries().filter(e => e.name.startsWith("pbogut-tabs."));
   assert.deepEqual(projects.map(e => [e.name, e.title, e.group]), [
     ["pbogut-tabs.reload-project", "Reload project config", "Space"],
     ["pbogut-tabs.tasks", "Run project task", "Space"],
-    ["pbogut-tabs.suspend", "Suspend space…", "Space"],
-    ["pbogut-tabs.suspend-other", "Suspend another space…", "Space"],
+    ["pbogut-tabs.suspend", "Suspend space", "Space"],
     ["pbogut-tabs.wake", "Wake up space", "Space"],
     ["pbogut-tabs.unsnooze", "Unsnooze space", "Space"],
     ["pbogut-tabs.close-project", "Close project", "Space"],
@@ -112,7 +112,6 @@ test("project commands are discovered from the source manifest, searchable, and 
     ["snooze space", "pbogut-keys.snooze-current"],
     ["snooze workspace", "pbogut-keys.snooze-current"],
     ["suspend space", "pbogut-tabs.suspend"],
-    ["suspend another", "pbogut-tabs.suspend-other"],
     ["wake up", "pbogut-tabs.wake"],
     ["unsnooze", "pbogut-tabs.unsnooze"],
     ["refresh", "pbogut-tabs.reload-project"],
@@ -178,6 +177,7 @@ test("Ctrl+J/K stop at the ends and Go to still opens the custom picker", async 
   app.key("ctrl-j");
   assert.equal(app.view.at, app.entries().length - 1);
   app.search("Go to space or tab");
+  assert.equal(app.entries()[0].title, "Go to space or tab");
   app.submit();
   assert.deepEqual(app.calls, [["close", "palette"], ["mod.open", { name: "pbogut-picker" }]]);
   app.search("no-such-command");
