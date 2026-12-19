@@ -40,9 +40,9 @@ import {
 import SpaceMenu, { FolderFilter } from "./menu.js";
 import {
   RETURNED, ConfirmSnooze, Suspended, SnoozePicker, isSnoozed, openSnoozePicker, refreshSnoozes,
-  returnBell, sleepIcon, wake, snoozeClock, snoozeTooltip, snoozes,
+  returnBell, sleepIcon, snoozeClock, snoozeTooltip, snoozes,
 } from "./snooze.js";
-import { snoozeKey, suspended } from "./snooze-state.js";
+import { snoozeKey, suspended, unsnooze } from "./snooze-state.js";
 import SpacePicker from "./picker.js";
 import { configuredName, machinePaths, projectDefinition, readDefinition } from "./definition.js";
 import { projectLabel } from "./projects.js";
@@ -267,10 +267,7 @@ export default class Spaces extends View {
       openSnoozePicker(space.id);
       return;
     }
-    if (isSnoozed(snoozes()[snooze]) && this.homeFolder(space) === folder) {
-      wake(space.id, snooze);
-      return;
-    }
+    if (this.homeFolder(space) === folder && unsnooze(space.id, snooze)) return;
     const project = isProject(space);
     if (!folderNames(this.folderConfig).includes(folder) || (project && !space.folder)) return;
     cx.spawn(async (cx) => {
@@ -304,7 +301,7 @@ export default class Spaces extends View {
         )
           return;
         setShared(ASSIGNMENTS, { ...(shared(ASSIGNMENTS) ?? {}), [key]: folder });
-        if (isSnoozed(snoozes()[snooze])) wake(space.id, snooze);
+        unsnooze(space.id, snooze);
         this.foldersFolded.delete(JSON.stringify([space.machine ?? null, folder]));
         localStorage.setItem("pbogut.folders.folded", JSON.stringify([...this.foldersFolded]));
         cx.notify();

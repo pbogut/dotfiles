@@ -26,7 +26,7 @@ import {
 import ProjectClose from "./close.js";
 import ProjectTasks from "./tasks.js";
 import Suspension from "./suspend.js";
-import { confirmSnooze, isSnoozed, snoozeKey, snoozes, suspended, wake } from "./snooze-state.js";
+import { confirmSnooze, snoozeKey, suspended, unsnooze, wake } from "./snooze-state.js";
 
 export default class NamedTabs extends View {
   init(_props, cx) {
@@ -48,16 +48,16 @@ export default class NamedTabs extends View {
           });
           continue;
         }
-        if (command === "suspend" || command === "wake") {
+        if (command === "suspend" || command === "wake" || command === "unsnooze") {
           const space = spaces().find((s) => s.active);
           if (!space) continue;
-          const saved = suspended()[space.id];
-          const key = saved?.key ?? snoozeKey(space);
           if (command === "suspend") {
-            if (saved) notify({ title: "This space is already suspended", level: "info" });
+            if (suspended()[space.id]) notify({ title: "This space is already suspended", level: "info" });
             else confirmSnooze(space);
-          } else if (saved || isSnoozed(snoozes()[key])) wake(space.id, key);
-          else notify({ title: "This space is already awake", level: "info" });
+          } else if (command === "unsnooze") {
+            if (!unsnooze(space.id, snoozeKey(space)))
+              notify({ title: "This space isn't snoozed", level: "info" });
+          } else if (!wake(space.id)) notify({ title: "This space is already awake", level: "info" });
           continue;
         }
         if (command.startsWith("suspend@") || command.startsWith("restore@")) {

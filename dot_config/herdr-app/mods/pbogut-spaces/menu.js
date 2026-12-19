@@ -15,8 +15,8 @@ import {
   setShared,
 } from "herdr";
 import { ASSIGNMENTS } from "./folders.js";
-import { isSnoozed, openSnoozePicker, snoozes, wake } from "./snooze.js";
-import { confirmSnooze, suspended } from "./snooze-state.js";
+import { openSnoozePicker } from "./snooze.js";
+import { confirmSnooze, isSnoozed, snoozes, suspended, unsnooze, wake } from "./snooze-state.js";
 
 export class FolderFilter {
   constructor(props, cx) {
@@ -165,29 +165,30 @@ export default class SpaceMenu {
       ...(this.git === "linked"
         ? [["Remove worktree", "worktree", { space: id, action: "remove" }, "git-branch"]]
         : []),
-      snoozed && !(project && asleep)
-        ? ["Unsnooze now", "wake", {}, "clock"]
-        : [snoozed ? "Change snooze…" : "Snooze…", "snooze", {}, "clock"],
+      ...(snoozed && project && asleep ? [["Change snooze…", "snooze", {}, "clock"]] : []),
+      snoozed ? ["Unsnooze now", "unsnooze", {}, "clock"] : ["Snooze…", "snooze", {}, "clock"],
       ...(project ? [asleep ? ["Wake up", "wake", {}, "sun"] : ["Suspend…", "suspend", {}, "moon"]] : []),
       ["Close", "space.close", { id }, "x"],
     ];
   }
 
-  choose(index) {
-    const item = this.items()[index];
+  choose(index, list = this.items()) {
+    // A timer can expire between rendering the menu and handling the click.
+    const item = list[index];
     if (!item) return;
     closeOverlay(this.overlay);
     if (item[1] === "folder.reset") {
       const assignments = { ...(shared(ASSIGNMENTS) ?? {}) };
       delete assignments[this.target.folderKey];
       setShared(ASSIGNMENTS, assignments);
-    } else if (["snooze", "suspend", "wake"].includes(item[1])) {
+    } else if (["snooze", "unsnooze", "suspend", "wake"].includes(item[1])) {
       const { id, snoozeKey } = this.target;
       const space = spaces().find((s) => s.id === id);
       if (!space) return;
       if (item[1] === "snooze") openSnoozePicker(id);
+      else if (item[1] === "unsnooze") unsnooze(id, snoozeKey);
       else if (item[1] === "suspend") confirmSnooze(space);
-      else wake(id, snoozeKey);
+      else wake(id);
     } else if (item[1] === "worktree") {
       openOverlay({
         mod: "worktree",
@@ -212,7 +213,7 @@ export default class SpaceMenu {
       .on_key_down((event, cx) => {
         if (event.key === "down") this.at = (this.at + 1) % list.length;
         else if (event.key === "up") this.at = (this.at + list.length - 1) % list.length;
-        else if (event.key === "enter") this.choose(this.at);
+        else if (event.key === "enter") this.choose(this.at, list);
         else if (event.key === "escape") closeOverlay(this.overlay);
         else return;
         cx.notify();
@@ -234,7 +235,7 @@ export default class SpaceMenu {
                 .text_color(t.foreground)
                 .when(index === this.at, (el) => el.bg(t.selected))
                 .hover((el) => el.bg(t.hover))
-                .on_click(() => this.choose(index))
+                .on_click(() => this.choose(index, list))
                 .child(
                   svg(`mods/${icons}/${item[3]}.svg`)
                     .size(14)

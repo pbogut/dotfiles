@@ -32,9 +32,17 @@ export function saveSuspension(id, record) {
   setShared(SUSPENDED, saved);
 }
 
-export function wake(id, key) {
-  if (isSnoozed(snoozes()[key])) setSnooze(key, RETURNED);
-  if (suspended()[id]) run(`pbogut-tabs.restore@${id}`);
+export function wake(id) {
+  if (!suspended()[id]) return false;
+  run(`pbogut-tabs.restore@${id}`);
+  return true;
+}
+
+export function unsnooze(id, key) {
+  if (!isSnoozed(snoozes()[key])) return false;
+  setSnooze(key, RETURNED);
+  wake(id);
+  return true;
 }
 
 // Suspend alone leaves the schedule untouched, including a running timer.

@@ -30,7 +30,13 @@
       "command": "pbogut-tabs.wake",
       "group": "Space",
       "title": "Wake up space",
-      "words": "wake workspace current unsnooze resume project restore tabs"
+      "words": "wake workspace current resume project restore tabs"
+    },
+    {
+      "command": "pbogut-tabs.unsnooze",
+      "group": "Space",
+      "title": "Unsnooze space",
+      "words": "unsnooze workspace current project end timer"
     },
     {
       "command": "pbogut-tabs.close-project",

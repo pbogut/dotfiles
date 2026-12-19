@@ -682,8 +682,8 @@ dragging between space rows reorders only within their existing folder.
 Snoozing moves a space to the `snoozed` folder. Suspending saves its tabs
 and closes their terminals. You can do either or both.
 
-Ctrl+Shift+P opens the command palette. **Snooze space…**, **Suspend space…**
-and **Wake up space** act on the current space. To suspend a different
+Ctrl+Shift+P opens the command palette. **Snooze space…**, **Unsnooze space**,
+**Suspend space…** and **Wake up space** act on the current space. To suspend a different
 worktree, use **Suspend another space…**. Its search includes hidden folders.
 You can also right-click a project in the sidebar and choose **Suspend…** or
 **Wake up** without switching spaces.
@@ -721,13 +721,20 @@ project setup, even if the configured list of startup tabs has changed.
 The shared folder filter hides `snoozed` by default. Show it with Ctrl+G, then
 `f`, to browse snoozed worktrees. A clock marks snoozed spaces and a crescent
 moon marks suspended spaces in the sidebar, compact rail and Spaces picker.
-Hover over a snoozed row to see its wake time. To end a snooze early, choose
-**Wake up** or **Unsnooze now**, or drag the space back to its usual folder.
+Hover over a snoozed row to see when it returns. If a project is both
+snoozed and suspended, its context menu offers two actions:
+
+- **Wake up** restores tabs immediately and keeps the project in `snoozed`
+  with its original deadline, including an indefinite snooze.
+- **Unsnooze now** returns the project to its usual folder and restores any
+  suspended tabs immediately. Running tabs stay open.
+
+Dragging a snoozed space back to its usual folder also unsnoozes it.
 If `snoozed` is empty, use the empty-folder toggle to show its drop target.
 
 When a timer expires, the space returns to its usual folder without taking focus.
 A bell beside its name stays until you focus the space. Suspended tabs restart
-on the first visit. Waking the space manually restores the tabs immediately.
+on the first visit.
 Restarting Herdr keeps the saved tabs, schedule and unread bells. A snooze
 that expired while Herdr was closed returns on launch.
 
@@ -848,8 +855,9 @@ original behavior. The palette has its own recent-command history.
 The palette includes upstream discovery of each mod's `mod.json` `palette`
 list when opened. `mods/pbogut-keys/mod.json` declares **Snooze space…**.
 `mods/pbogut-tabs/mod.json` declares **Reload project config**, **Run project
-task**, **Suspend space…**, **Suspend another space…**, **Wake up space**
-and **Close project**. These entries also appear in Herdr's built-in palette.
+task**, **Suspend space…**, **Suspend another space…**, **Wake up space**,
+**Unsnooze space** and **Close project**. These entries also appear in Herdr's
+built-in palette.
 Unreadable manifests and invalid entries are skipped; duplicate commands with
 the same arguments appear only once.
 

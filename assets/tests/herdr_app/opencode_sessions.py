@@ -305,6 +305,12 @@ for await (const line of createInterface({ input: process.stdin })) {
             _, first = open_slot("oc-1")
             _, second = open_slot("oc-2")
             before = tabs()
+
+            def restored_layout():
+                # The OpenCode slots can launch before the remaining shells open.
+                snapshot = tabs()
+                return [(t["name"], t["active"]) for t in snapshot] == [(t["name"], t["active"]) for t in before]
+
             key("ctrl+g", "shift+s", "j")
             call("herdr-app", "shot", str(root / "confirm-snooze.png"))
             key("c")
@@ -339,12 +345,15 @@ for await (const line of createInterface({ input: process.stdin })) {
             assert {r["selected"] for r in launches()[count:]} == {"root-c", "root-b"}
             wait(lambda: (project / "dev.log").read_text().splitlines() == ["started", "started"],
                  "Dev restarts exactly once")
-            assert [t["name"] for t in tabs()] == [t["name"] for t in before], tabs()
-            assert next(t["name"] for t in tabs() if t["active"]) == "oc-2"
+            wait(restored_layout, "Wake restores all tabs and the selected OpenCode slot")
             restored = next(t for t in tabs() if t["name"] == "renamed")["terminals"][0]["terminal"]
             assert rpc("terminal.get", {"terminal": restored})["cwd"] == str(nested)
+            assert schedules() == deadline, "Wake up keeps the original timer"
+            running = tabs()
+            palette("unsnooze space", dialog=False)
             key("alt+t")
             wait(lambda: not schedules(), "Visiting the returned space clears its bell")
+            assert tabs() == running, "Unsnooze leaves running tabs alone"
             hook.write_text('pwd >> suspend.log\n')
             palette("suspend space")
             call("herdr-app", "shot", str(root / "confirm-suspend.png"))
@@ -357,7 +366,7 @@ for await (const line of createInterface({ input: process.stdin })) {
             assert app("status")["space"] == other and not tabs()[0]["terminals"]
             app("do", "space.select", "--id", space)
             wait(lambda: len(launches()) == count + 4, "First visit wakes a space suspended in place")
-            assert [t["name"] for t in tabs()] == [t["name"] for t in before]
+            wait(restored_layout, "First visit restores all tabs and their selection")
             assert not schedules()
             assert not app("status")["errors"], app("status")
             print("PASS: OpenCode recovery, suspend failure, palette snooze, restart, wake and suspend in place.", flush=True)

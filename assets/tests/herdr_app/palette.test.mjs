@@ -105,6 +105,7 @@ test("project commands are discovered from the source manifest, searchable, and 
     ["pbogut-tabs.suspend", "Suspend space…", "Space"],
     ["pbogut-tabs.suspend-other", "Suspend another space…", "Space"],
     ["pbogut-tabs.wake", "Wake up space", "Space"],
+    ["pbogut-tabs.unsnooze", "Unsnooze space", "Space"],
     ["pbogut-tabs.close-project", "Close project", "Space"],
   ]);
   for (const [query, name] of [
@@ -113,6 +114,7 @@ test("project commands are discovered from the source manifest, searchable, and 
     ["suspend space", "pbogut-tabs.suspend"],
     ["suspend another", "pbogut-tabs.suspend-other"],
     ["wake up", "pbogut-tabs.wake"],
+    ["unsnooze", "pbogut-tabs.unsnooze"],
     ["refresh", "pbogut-tabs.reload-project"],
     ["custom command", "pbogut-tabs.tasks"],
     ["teardown", "pbogut-tabs.close-project"],

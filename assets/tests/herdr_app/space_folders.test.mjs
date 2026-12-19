@@ -601,6 +601,28 @@ test("the project menu suspends and wakes the clicked worktree without moving or
   choose(task, "Wake up");
   assert.equal(app.state.commands.at(-1).command, "pbogut-tabs.restore@task");
   assert.equal(app.shared.has("pbogut.spaces.snoozes"), false);
+  const deadline = app.state.now + 3600000;
+  const schedule = () => app.shared.get("pbogut.spaces.snoozes")[request.key];
+  app.shared.set("pbogut.spaces.snoozes", { [request.key]: deadline });
+  app.state.commands.length = 0;
+  choose(task, "Wake up");
+  assert.equal(schedule(), deadline);
+  assert.equal(app.view.folderFor(task), "snoozed");
+  choose(task, "Unsnooze now");
+  assert.equal(schedule(), "returned");
+  assert.equal(app.view.folderFor(task), "other");
+  app.shared.set("pbogut.spaces.snoozes", { [request.key]: null });
+  app.view.assignFolder(task, "other", app.cx);
+  assert.equal(schedule(), "returned");
+  assert.deepEqual(app.state.commands.map(c => c.command), Array(3).fill("pbogut-tabs.restore@task"));
+  app.shared.set("pbogut.spaces.snoozes", { [request.key]: deadline });
+  const popup = menu(task);
+  const index = popup.items().findIndex(item => item[0] === "Wake up");
+  const button = find(popup.render(app.cx), `space-menu-${index}`);
+  app.state.now = deadline;
+  app.view.ordered();
+  button.attrs.on_click[0]();
+  assert.equal(app.state.commands.at(-1).command, "pbogut-tabs.restore@task", "Expiry cannot turn Wake up into Close");
   assert.ok(app.state.commands.every(c => c.command !== "space.select"));
 });
 
@@ -638,7 +660,7 @@ test("snooze confirmation binds the original tabs and rescheduling preserves a s
   app.state.overlays.push({ props: { suspendedSpace: task.id } });
   find(app.popup().render(app.cx), "snooze-wake").attrs.on_click[0]();
   assert.equal(app.state.commands.at(-1).command, "pbogut-tabs.restore@task");
-  assert.equal(app.shared.get("pbogut.spaces.snoozes")[key], "returned");
+  assert.equal(app.shared.get("pbogut.spaces.snoozes")[key], null);
 });
 
 test("timed and manual returns keep their bell until the actual space is focused", async () => {
@@ -682,7 +704,7 @@ test("timed and manual returns keep their bell until the actual space is focused
   assert.equal(app.view.nextWake, deadline);
   const snoozed = app.view.ordered().find(row => row.w.id === task.id);
   for (const row of [app.view.row(snoozed, {}), app.view.compact(snoozed, {})]) {
-    assert.equal(row.attrs.tooltip[0], "Wakes 2027-01-01 00:45");
+    assert.equal(row.attrs.tooltip[0], "Snoozed until 2027-01-01 00:45");
   }
   app.state.now = deadline - 1;
   assert.equal(find(app.view.render(app.cx), "space-task"), undefined);

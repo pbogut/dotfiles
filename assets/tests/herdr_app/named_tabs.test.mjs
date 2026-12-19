@@ -90,7 +90,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
         if (failures.has(name)) throw new Error(`${name} unavailable`);
         const operation = [name, JSON.parse(JSON.stringify(args ?? {}))];
         calls.push(operation);
-        if (!name.startsWith("pbogut-spaces.") && name !== "pbogut-tab-bar.reveal") operations.push(operation);
+        if (!name.startsWith("pbogut-")) operations.push(operation);
       },
     }),
     "./roles.js": new vm.SourceTextModule(await readFile(new URL("roles.js", root), "utf8"), { context }),
@@ -776,7 +776,7 @@ function suspendCommand(app, until) {
   }))}`;
 }
 
-test("palette Suspend and Wake up target only the active space, including a running snooze", async () => {
+test("palette Wake up preserves the active space's snooze until Unsnooze ends it", async () => {
   const app = await fixture();
   const [first, second] = app.spaces;
   first.active = false;
@@ -784,7 +784,8 @@ test("palette Suspend and Wake up target only the active space, including a runn
   const key = app.snooze.snoozeKey(second);
   app.snooze.setSnooze(key, null);
   await app.command("wake");
-  assert.equal(app.snooze.snoozes()[key], "returned");
+  assert.equal(app.snooze.snoozes()[key], null);
+  assert.equal(app.calls.at(-1)[1].title, "This space is already awake");
   assert.deepEqual(app.overlays, []);
   await app.command("suspend");
   const request = app.overlays.pop().props.confirmSnooze;
@@ -796,6 +797,15 @@ test("palette Suspend and Wake up target only the active space, including a runn
   assert.deepEqual(second.tabs.map(t => t.name), ["Suspended"]);
   await app.command("wake");
   assert.equal(app.calls.at(-1)[0], "pbogut-tabs.restore@two");
+  assert.equal(app.snooze.snoozes()[key], null);
+  await app.command("restore@two");
+  await settle(app);
+  assert.equal(app.snooze.suspended().two, undefined);
+  assert.equal(app.snooze.snoozes()[key], null);
+  const calls = app.calls.length;
+  await app.command("unsnooze");
+  assert.equal(app.snooze.snoozes()[key], "returned");
+  assert.equal(app.calls.length, calls, "Unsnoozing running tabs does not restart them");
   assert.deepEqual(app.overlays, []);
   assert.equal(first.tabs[0].id, "original");
 });

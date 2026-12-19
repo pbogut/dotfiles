@@ -7,7 +7,7 @@ import { openSnoozePicker } from "./open-snooze.js";
 import {
   SNOOZES, RETURNED, confirmSnooze, isSnoozed, setSnooze, snoozeKey, snoozes, suspended, wake,
 } from "./snooze-state.js";
-export { openSnoozePicker, RETURNED, isSnoozed, snoozes, wake };
+export { openSnoozePicker, RETURNED, isSnoozed, snoozes };
 
 export function refreshSnoozes(entries, now, viewedKey) {
   let nextWake = Infinity;
@@ -46,7 +46,7 @@ export const sleepIcon = (t, size) =>
 
 export function snoozeTooltip(until) {
   if (until === null) return "Snoozed until you unsnooze it";
-  return Number.isFinite(until) ? `Wakes ${localTime(until)}` : null;
+  return Number.isFinite(until) ? `Snoozed until ${localTime(until)}` : null;
 }
 
 const pad = (value) => String(value).padStart(2, "0");
@@ -142,7 +142,7 @@ export class Suspended {
           .child(div().text_color(t.muted).child(until || "Suspended"))
           .child(tabList(saved.tabs, t))
           .child(div().id("snooze-wake").rounded(6).px(12).py(8).bg(t.selected).cursor_pointer()
-            .hover((el) => el.bg(t.hover)).on_click(() => wake(this.id, saved.key))
+            .hover((el) => el.bg(t.hover)).on_click(() => wake(this.id))
             .child("Wake up"))));
   }
 }
