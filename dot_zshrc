@@ -146,6 +146,10 @@ source <(/usr/bin/starship init zsh --print-full-init 2>/dev/null)
 if [ -f $HOME/.$hostname.zsh ]; then
   source $HOME/.$hostname.zsh
 fi
+# host specific config
+if [ -f $HOME/.local.zsh ]; then
+  source $HOME/.local.zsh
+fi
 
 alias luamake=/home/pbogut/.gitpac/sumneko/lua-language-server/3rd/luamake/luamake
 
