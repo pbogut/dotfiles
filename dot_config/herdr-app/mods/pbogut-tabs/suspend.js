@@ -3,6 +3,7 @@ import {
 } from "herdr";
 import { isProject, loadProjectConfig, machinePaths, PROJECT_SPACES } from "./project.js";
 import { commandFor } from "./roles.js";
+import { editorsClean } from "./idle.js";
 import { RETURNED, clearSnooze, saveSuspension, setSnooze, snoozes, suspended, tabPlan } from "./snooze-state.js";
 
 const SELECTION = "pbogut.spaces.restore-selection";
@@ -52,20 +53,20 @@ export default class Suspension {
     this.selection = new Map(shared(SELECTION) ?? []);
   }
 
-  start(id, request, cx) {
+  start(id, request, cx, idle) {
     const active = this.busy.get(id);
     if (active) {
       // The placeholder offers Wake up while the hook is still stopping services.
       if (!request) active.wake = true;
       return;
     }
-    const job = { wake: false };
+    const job = { wake: false, idle };
     this.busy.set(id, job);
     cx.spawn(async (cx) => {
       try {
         const space = current(id);
         const saved = suspended()[id];
-        if (request && !saved) await this.suspend(space, request, cx);
+        if (request && !saved) await this.suspend(space, request, cx, idle);
         if (!request && saved) await this.restore(space, saved);
       } catch (error) {
         notify({
@@ -80,7 +81,7 @@ export default class Suspension {
     });
   }
 
-  async suspend(space, { key, until, tabs: approved }, cx) {
+  async suspend(space, { key, until, tabs: approved }, cx, idle) {
     const { id } = space;
     // Omitted: suspend in place. Null: snooze indefinitely.
     if (until !== undefined && until !== null && (!Number.isFinite(until) || until <= Date.now()))
@@ -91,20 +92,25 @@ export default class Suspension {
     const before = snoozes()[key];
     const paths = await machinePaths(space.machine, exec, { home: home(), appHome: appHome() });
     const { suspend } = await configFor(space, paths);
-    const tabs = checkTabs(current(id), approved);
+    const ready = current(id);
+    if (idle && !idle.valid(ready)) return;
+    const tabs = checkTabs(ready, approved);
     if (!tabs.length || tabs.length !== approved.length) throw new Error("Tabs changed. Try again.");
     // Keep the space alive when its last terminal closes.
     const tab = await newTab(id, { name: "Suspended", mod: "pbogut-spaces", props: { suspendedSpace: id } });
     const record = { key, tab, tabs, machine: space.machine ?? null };
     try {
+      // Make the editor check the last async operation before closing programs.
+      if (idle && !(await editorsClean(space, paths.appHome, idle.editors))) return;
       const live = current(id);
       if (!placeholder(live, tab) || (until !== undefined && before !== snoozes()[key]))
         throw new Error("The space or its snooze changed during suspension.");
+      if (idle && !idle.valid(live, tab)) return;
       const remaining = checkTabs(live, tabs, tab);
       if (until !== undefined) setSnooze(key, until);
       saveSuspension(id, record);
       for (const original of remaining) run("tab.close", { id: original.id, confirmed: true });
-    } catch (error) {
+    } finally {
       const live = spaces().find((s) => s.id === id);
       if (!suspended()[id] && live && placeholder(live, tab)) {
         if (live.tabs.length > 1) run("tab.close", { id: tab });
@@ -113,7 +119,6 @@ export default class Suspension {
           saveSuspension(id, record);
         }
       }
-      throw error;
     }
 
     if (!suspend) return;
@@ -181,9 +186,10 @@ export default class Suspension {
     const saved = suspended();
     if (!Object.keys(saved).length && !this.selection.size && !this.busy.size) return;
     const live = spaces();
-    for (const [id, { closing }] of this.busy) {
-      if (!closing) continue;
+    for (const [id, { closing, idle }] of this.busy) {
       const space = live.find((s) => s.id === id);
+      if (idle && space?.active) idle.cancelled = true;
+      if (!closing) continue;
       if (space?.tabs.some((t) => closing.ids.has(t.id))) continue;
       if (terminals().some((t) => t.state === "live" && closing.addresses.has(t.address))) continue;
       closing.resolve();

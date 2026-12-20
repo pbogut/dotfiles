@@ -695,10 +695,12 @@ sidebar and choose **Suspend** or **Wake up**.
 deadline. Only **Wake up** reopens suspended tabs. You can visit a suspended
 space to see its saved tabs and use the **Wake up** button there.
 
-Right-click a project and check **Keep awake** to exempt that worktree from
-automatic suspension. The preference follows the worktree directory on its
-machine across restarts and reopening. You can still suspend it manually.
-Automatic suspension is not enabled yet.
+Herdr automatically suspends projects after 24 hours of inactivity. It checks
+once when the layout and terminals load at startup, then hourly. The project
+stays in its folder and keeps any snooze deadline. Ordinary spaces stay open.
+Right-click a project and check **Keep awake** to exclude that worktree. The
+preference follows the directory on its machine across restarts and reopening.
+You can still suspend it manually.
 
 The tab controller records the last use of each open project locally. Switching
 tabs or panes within a focused project counts, as does an agent starting work.
@@ -707,6 +709,17 @@ the controller records the end of that visit. Brief visits, background output
 and a running dev server leave the timestamp alone. Newly tracked projects and
 projects you wake start with the current time. Tracking uses Herdr's existing
 updates and adds no polling or timers.
+
+Herdr skips the selected project, unavailable machines and projects running a
+task, setup or teardown. A working or blocked agent or an unread result also
+keeps the project awake. Herdr checks each detected Neovim terminal through
+its `herdr-app-vim` socket on the project's machine. A modified buffer, even
+a hidden one, or an unreachable editor keeps the whole project open until at
+least the next check. Herdr never saves buffers or restores a Neovim session.
+
+Automatic suspension closes programs and runs the same [suspend hook](#suspend-hooks)
+as manual suspension. Use **Keep awake** for shell jobs, dev servers or other
+editors you need to leave running.
 
 Press Ctrl+G, then Shift+S, to snooze the current space. Right-clicking a space
 and choosing **Snooze**, or dragging it onto `snoozed`, opens the same picker.
@@ -966,8 +979,9 @@ actual SQL, main-editor, and scratch Neovim processes running together,
 lazygit file opening, and closing tabs on exit. It checks recovery for all six
 program roles after process loss and Core shutdown, preserving literal arguments,
 the saved dev command, splits, and focus. It also verifies that setup runs once.
-The editor test uses headless Neovim servers to check terminal-specific sockets
-and named-tab routing, including when an old space-wide lock is still held.
+The editor test uses headless Neovim servers to check terminal-specific sockets,
+hidden unsaved buffers, missing editors and named-tab routing, including when
+an old space-wide lock is still held.
 The OpenCode test runs the real App/core and local TUI extension with a small
 session-cache fixture instead of an OpenCode account. It checks separate slots,
 root selection, normal exit/reopening, window reconnection, process loss,

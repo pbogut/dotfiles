@@ -93,8 +93,22 @@ def main():
         assert sql.poll() is None and other.poll() is None
         assert evaluate(sql_socket, "expand('%:p')") == ""
         assert evaluate(other_socket, "expand('%:p')") == ""
+
+        def clean(*terminals):
+            return helper("", "--check-clean", "one", *terminals, check=False).returncode == 0
+
+        assert clean("editor-one", "sql-terminal", "other-terminal")
+        assert not clean("editor-two"), "A different space's socket must not pass"
+        assert not clean("missing")
+        evaluate(sql_socket, "setline(1, 'unsaved')")
+        evaluate(sql_socket, "execute('hide enew')")
+        assert evaluate(sql_socket, "&modified") == "0"
+        assert not clean("editor-one", "sql-terminal"), "A hidden buffer still has edits"
+        assert evaluate(sql_socket, "getbufline(bufnr('#'), 1)[0]") == "unsaved"
+        assert clean("editor-one", "other-terminal")
         editors["one"][0].terminate()
         editors["one"][0].wait(timeout=5)
+        assert not clean("editor-one")
         layout["spaces"][0]["tabs"] = [tab for tab in layout["spaces"][0]["tabs"] if tab["name"] != "nvim"]
         (root / "layout.json").write_text(json.dumps(layout))
         assert helper("one", "--ping", check=False).returncode != 0
@@ -105,7 +119,7 @@ def main():
         assert sql.poll() is None and other.poll() is None and replacement.poll() is None
         calls = [json.loads(line) for line in log.read_text().splitlines()]
         assert calls == [["do", f"pbogut-tabs.nvim@{space}"] for space in ("one", "two", "one") for _ in range(2)], calls
-        print("PASS: concurrent editors in one space, named-tab routing, quoted paths, line numbers, and reopening while other editors and an old lock remain.", flush=True)
+        print("PASS: concurrent editors, routing, quoted paths, line numbers, hidden edits, missing sockets and reopening with an old lock.", flush=True)
     finally:
         old_lock.close()
         for process in servers:

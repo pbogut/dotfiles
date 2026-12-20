@@ -4,6 +4,7 @@ import {
   checking,
   exec,
   home,
+  machines,
   nextCommand,
   notify,
   panes,
@@ -25,8 +26,11 @@ import {
 import ProjectClose from "./close.js";
 import ProjectTasks from "./tasks.js";
 import ProjectActivity from "./activity.js";
+import { idleEditors } from "./idle.js";
 import Suspension from "./suspend.js";
-import { confirmSnooze, snoozeKey, suspended, unsnooze, wake } from "./snooze-state.js";
+import { KEEP_AWAKE, confirmSnooze, snoozeKey, suspended, tabPlan, unsnooze, wake } from "./snooze-state.js";
+
+const HOUR = 60 * 60 * 1000;
 
 export default class NamedTabs extends View {
   init(_props, cx) {
@@ -39,6 +43,7 @@ export default class NamedTabs extends View {
     if (checking()) return;
     this.activity = new ProjectActivity();
     this.syncTabs();
+    this.hourly = cx.timer.every(HOUR, (cx) => this.checkIdle(cx));
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
@@ -170,8 +175,36 @@ export default class NamedTabs extends View {
   }
 
   close() {
+    this.hourly?.cancel();
     this.activity?.leave(Date.now());
     this.activity?.save();
+  }
+
+  checkIdle(cx) {
+    const live = spaces();
+    if (!live.some(s => s.active)) return;
+    for (const space of live) {
+      const { id } = space;
+      if (space.active || this.suspension.busy.has(id) || !space.tabs.length) continue;
+      const key = snoozeKey(space);
+      const check = (current, placeholder) => {
+        const last = this.activity.records[id]?.lastUsed;
+        if (!Number.isFinite(last) || Date.now() - last < 24 * HOUR ||
+            this.activity.visit?.id === id || !isProject(current, shared(PROJECT_SPACES)) ||
+            suspended()[id] || snoozeKey(current) !== key || shared(KEEP_AWAKE)?.[key] ||
+            this.setups.has(id) || this.closer.busy(id) || this.pending?.space === id)
+          return null;
+        return idleEditors(current, new Set(this.tasks.starting.values()), placeholder);
+      };
+      const editors = check(space);
+      if (!editors) continue;
+      this.suspension.start(id, { key, tabs: tabPlan(space) }, cx, {
+        editors,
+        valid(current, placeholder) {
+          return !this.cancelled && check(current, placeholder)?.every(t => editors.includes(t));
+        },
+      });
+    }
   }
 
   asleep(id) {
@@ -629,6 +662,11 @@ export default class NamedTabs extends View {
     this.closer.update(cx);
     this.updateSetups(cx);
     this.suspension.update(this.closer);
+    if (!this.checkedStartup && spaces().some(s => s.active) &&
+        machines().every(m => m.layout !== "loading") && terminals().length) {
+      this.checkedStartup = true;
+      this.checkIdle(cx);
+    }
     if (this.pending) {
       const request = this.pending;
       if (request.loading) return div().h(0);

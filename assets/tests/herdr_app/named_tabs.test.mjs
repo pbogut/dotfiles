@@ -7,7 +7,7 @@ const root = new URL("../../../dot_config/herdr-app/mods/pbogut-tabs/", import.m
 const setupHash = "a".repeat(64);
 
 async function fixture(checking = false, initialTabs = [{ id: "original", name: "1", named: false }], marked = true) {
-  const calls = [], commands = [], operations = [], timers = [], reads = [], overlays = [];
+  const calls = [], commands = [], operations = [], timers = [], intervals = [], reads = [], overlays = [];
   const files = new Map(), persisted = new Map();
   files.set("/config/herdr-app/herdr-project.json", '{"tabs":["nvim"]}');
   const failures = new Set();
@@ -58,6 +58,10 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
       exec: async (name, args, options) => {
         executions.push([name, [...args], { ...options }]);
         if (name === "env") {
+          if (args[4] === "--check-clean") {
+            if (failures.has("editor")) throw new Error("Editor timed out");
+            return creation.editorCheck ?? { code: 0 };
+          }
           if (args[3] === "tab.new") {
             const options = JSON.parse(args[4]);
             calls.push(["tab.new", options]);
@@ -109,6 +113,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
     "./close.js": new vm.SourceTextModule(await readFile(new URL("close.js", root), "utf8"), { context }),
     "./tasks.js": new vm.SourceTextModule(await readFile(new URL("tasks.js", root), "utf8"), { context }),
     "./activity.js": new vm.SourceTextModule(await readFile(new URL("activity.js", root), "utf8"), { context }),
+    "./idle.js": new vm.SourceTextModule(await readFile(new URL("idle.js", root), "utf8"), { context }),
     "./suspend.js": new vm.SourceTextModule(await readFile(new URL("suspend.js", root), "utf8"), { context }),
     "./snooze-state.js": new vm.SourceTextModule(await readFile(new URL("snooze-state.js", root), "utf8"), { context }),
     "./folders.js": new vm.SourceTextModule(await readFile(new URL("folders.js", root), "utf8"), { context }),
@@ -119,14 +124,18 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
   const cx = { spawn: (fn) => fn(cx), notify: () => {
     // Queued commands take effect before the next native render.
     if (!operations.length) view.render(cx);
-  }, timer: { after: (_ms, fn) => {
+  }, timer: { every: (ms, fn) => {
+    const timer = { ms, tick: () => fn(cx) };
+    intervals.push(timer);
+    return { cancel: () => intervals.splice(intervals.indexOf(timer), 1) };
+  }, after: (_ms, fn) => {
     timers.push(fn);
     return { cancel: () => timers.splice(timers.indexOf(fn), 1) };
   } } };
   let view = new main.namespace.default();
   view.init({}, cx);
   return {
-    calls, spaces, timers, files, reads, overlays, failures, persisted, native, extraPanes, executions, setupChecks, coreResults, sends, creation,
+    calls, spaces, timers, intervals, files, reads, overlays, failures, persisted, native, extraPanes, executions, setupChecks, coreResults, sends, creation,
     roles: modules["./roles.js"].namespace,
     snooze: modules["./snooze-state.js"].namespace, machines, screen,
     activity: () => JSON.parse(storage.get("pbogut.projects.activity") ?? "{}"),
@@ -917,6 +926,188 @@ function suspendCommand(app, until, key = "schedule") {
     id: space.id, key, until, tabs: app.snooze.tabPlan(space),
   }))}`;
 }
+
+const hour = 3600000;
+
+async function idleProject(name = "dev") {
+  const app = await fixture();
+  Object.assign(app.spaces[1].tabs[0], { name, panes: 1 });
+  app.extraPanes.push({ tab: "other", pane: "p2", terminal: "t2", program: { key: name } });
+  app.native.push({ address: "t2", state: "live", labels: {} });
+  app.render();
+  app.screen.now += 24 * hour;
+  return app;
+}
+
+test("the hourly scan suspends a 24-hour idle dev tab in place until explicit wake", async () => {
+  const app = await idleProject();
+  const [, two] = app.spaces;
+  const key = app.snooze.snoozeKey(two);
+  app.snooze.setSnooze(key, null);
+  assert.deepEqual(app.intervals.map(t => t.ms), [hour]);
+  app.screen.now--;
+  app.intervals[0].tick();
+  await settle(app);
+  assert.deepEqual(app.executions, []);
+  app.screen.now++;
+  app.render();
+  assert.deepEqual(app.executions, [], "renders don't repeat the startup scan");
+  app.intervals[0].tick();
+  await settle(app);
+  assert.deepEqual(two.tabs.map(t => t.name), ["Suspended"]);
+  assert.equal(app.snooze.suspended().two.tabs[0].role, "dev");
+  assert.equal(app.snooze.snoozes()[key], null);
+  assert.equal(app.spaces[0].active, true);
+  assert.deepEqual(app.overlays, []);
+  await app.command("restore@two");
+  await settle(app);
+  assert.deepEqual(two.tabs.map(t => t.name), ["dev"]);
+  assert.equal(app.activity().two.lastUsed, app.screen.now);
+  assert.equal(app.snooze.snoozes()[key], null);
+});
+
+test("startup waits for the layout and terminals, then checks once without polling", async () => {
+  const app = await idleProject();
+  app.machines[0].layout = "loading";
+  const terminal = app.native.pop();
+  app.restart();
+  app.render();
+  app.machines[0].layout = "ready";
+  app.render();
+  assert.deepEqual(app.executions, []);
+  app.native.push(terminal);
+  app.render();
+  app.render();
+  await settle(app);
+  assert.deepEqual(app.intervals.map(t => t.ms), [hour]);
+  assert.deepEqual(app.timers, []);
+  assert.equal(app.calls.filter(([name]) => name === "tab.new").length, 1);
+  assert.equal(app.snooze.suspended().two.tabs[0].id, "other");
+  assert.deepEqual((await fixture(true)).intervals, []);
+});
+
+test("selected, ordinary, offline, busy and unread projects stay awake without launching checks", async () => {
+  for (const [reason, protect] of Object.entries({
+    selected(app, two) { app.spaces[0].active = false; two.active = true; app.screen.active = false; },
+    ordinary(app) { app.persisted.set("pbogut.projects.spaces", {}); },
+    offline(app) { app.machines[0].layout = "unavailable"; },
+    incomplete(app) { app.native.length = 0; },
+    working(app) { app.screen.agents.push({ space: "two", status: "working" }); },
+    blocked(app) { app.screen.agents.push({ space: "two", status: "blocked" }); },
+    done(app) { app.screen.agents.push({ space: "two", status: "done" }); },
+    task(app) { app.native[0].labels = { "pbogut.task": "test", "pbogut.task.state": "running" }; },
+    setup(app) { app.native[0].labels["pbogut.setup.state"] = "running"; },
+    teardown(app) { app.native[0].labels["pbogut.teardown.state"] = "running"; },
+  })) {
+    const app = await idleProject();
+    protect(app, app.spaces[1]);
+    app.intervals[0].tick();
+    await settle(app);
+    assert.deepEqual(app.executions, [], reason);
+    assert.deepEqual(app.calls, [], reason);
+  }
+});
+
+test("Keep awake exempts the project from startup and hourly checks but allows manual suspension", async () => {
+  const app = await idleProject("nvim");
+  const two = app.spaces[1];
+  const key = app.snooze.snoozeKey(two);
+  app.persisted.set(app.snooze.KEEP_AWAKE, { [key]: true });
+  app.restart();
+  app.render();
+  app.intervals[0].tick();
+  await settle(app);
+  assert.deepEqual(app.executions, []);
+  const request = { id: two.id, key, tabs: app.snooze.tabPlan(two) };
+  await app.command(`suspend@${encodeURIComponent(JSON.stringify(request))}`);
+  await settle(app);
+  assert.equal(app.snooze.suspended().two.tabs[0].id, "other");
+  assert.equal(app.executions.some(([, args]) => args.includes("--check-clean")), false);
+  assert.equal(app.persisted.get(app.snooze.KEEP_AWAKE)[key], true);
+});
+
+test("the last check covers all remote Neovim terminals, including splits outside the nvim tab", async () => {
+  const app = await idleProject("nvim");
+  const two = app.spaces[1];
+  app.machines.push({ name: "host", layout: "ready" });
+  two.id = "host/two";
+  two.machine = "host";
+  app.persisted.set("pbogut.projects.spaces", { [two.id]: true });
+  app.native[0].address = app.extraPanes[0].terminal = "host/t2";
+  two.tabs.push({ id: "split", name: "shell", named: true, panes: 2 });
+  app.extraPanes.push({ tab: "split", pane: "p3", terminal: "host/t3" },
+    { tab: "split", pane: "p4", terminal: "host/t4" });
+  app.native.push({ address: "host/t3", state: "live", foreground: { name: "nvim" } },
+    { address: "host/t4", state: "live", labels: { "pbogut.task": "test", "pbogut.task.state": "success" } });
+  app.render();
+  app.screen.now += 24 * hour;
+  app.intervals[0].tick();
+  await settle(app);
+  assert.deepEqual(app.executions.at(-1), ["env", [
+    "-u", "HERDR_APP_SPACE_ID", "HERDR_APP_HOME=/remote/app", "herdr-app-vim", "--check-clean", "two", "t2", "t3",
+  ], { on: "host", timeout: 5000 }]);
+  assert.deepEqual(app.snooze.suspended()[two.id].tabs.map(t => t.name), ["nvim", "shell"]);
+});
+
+test("modified, missing or unresponsive editors leave the original tabs and hook alone", async () => {
+  for (const timeout of [false, true]) {
+    const app = await idleProject("nvim");
+    app.files.set("/project two/herdr-project.json", '{"suspend":{"script":"stop.sh"}}');
+    if (timeout) app.failures.add("editor");
+    else app.creation.editorCheck = { code: 1 };
+    app.intervals[0].tick();
+    await settle(app);
+    assert.ok(app.executions.some(([, args]) => args.includes("--check-clean")));
+    assert.equal(app.snooze.suspended().two, undefined);
+    assert.deepEqual(app.spaces[1].tabs.map(t => t.id), ["other"]);
+    assert.ok(!app.calls.some(([name, args]) => name === "notify" || args.confirmed));
+    assert.ok(!app.executions.some(([name]) => name === "bash"));
+    app.failures.delete("editor");
+    app.creation.editorCheck = { code: 0 };
+    app.setupChecks.set(":/project two", { code: 0 });
+    app.screen.now += hour;
+    app.intervals[0].tick();
+    await settle(app);
+    assert.equal(app.snooze.suspended().two.tabs[0].id, "other");
+    app.native.length = 0;
+    app.render();
+    await settle(app);
+    assert.equal(app.executions.filter(([name]) => name === "bash").length, 1);
+  }
+});
+
+test("a change during the editor check cancels suspension and removes only the placeholder", async () => {
+  for (const change of ["visit", "keep", "agent", "task", "new editor", "activity"]) {
+    const app = await idleProject("nvim");
+    const [one, two] = app.spaces;
+    let finish;
+    app.creation.editorCheck = new Promise(resolve => { finish = resolve; });
+    app.intervals[0].tick();
+    await settle(app);
+    assert.ok(app.executions.at(-1)[1].includes("--check-clean"));
+    if (change === "visit") {
+      one.active = false;
+      two.active = true;
+      app.render();
+      one.active = true;
+      two.active = false;
+    }
+    if (change === "keep") app.persisted.set(app.snooze.KEEP_AWAKE, { [app.snooze.snoozeKey(two)]: true });
+    if (change === "agent") app.screen.agents.push({ space: "two", status: "done" });
+    if (change === "task") app.native[0].labels["pbogut.task.state"] = "running";
+    if (change === "new editor") app.native[0].address = app.extraPanes[0].terminal = "t3";
+    if (change === "activity") {
+      app.screen.agents.push({ space: "two", address: "t2", status: "working", since: app.screen.now });
+      app.render();
+      app.screen.agents.length = 0;
+    }
+    finish({ code: 0 });
+    await settle(app);
+    assert.deepEqual(two.tabs.map(t => t.id), ["other"], change);
+    assert.equal(app.snooze.suspended().two, undefined, change);
+    assert.ok(!app.calls.some(([name, args]) => name === "notify" || args.confirmed), change);
+  }
+});
 
 test("palette Wake up preserves the active space's snooze until Unsnooze ends it", async () => {
   const app = await fixture();
