@@ -19,7 +19,7 @@
       }
     },
     {
-      "package": "file:///storage/projects/github.com/pbogut/opencode-pocket/master/packages/opencode-pocket-plugin/tui.js",
+      "package": "file:///usr/lib/opencode-pocket/plugin",
       "options": {
         "pocketUrls": [
           "http://127.0.0.1:8787",
