@@ -5,17 +5,81 @@
 # date:   03/02/2026
 #=================================================
 usage() {
-  echo "Ussage: ${0##*/} [OPTIONS]"
+  echo "Usage: ${0##*/} [OPTIONS] -- COMMAND [ARG...]"
   echo ""
   echo "Options:"
   echo "  -h, --help     display this help and exit"
+  echo "  --bridge F10=ctrl+c     send a Steam Input shortcut to Gamescope (repeatable)"
+  echo "  --bind 'ctrl+F10=cmd'   run a Bash command on the host (repeatable)"
+  echo "                          exports HOST_DISPLAY, GAME_DISPLAY,"
+  echo "                          GAMESCOPE_WAYLAND_DISPLAY and STEAM_APP_ID"
   echo "  --doubleinputfix        ignore my DS4 controller, avoiding double input with steaminput"
 }
+
+listen_keys() {
+  # Gamescope writes its X11 and Wayland display names to --ready-fd.
+  read -r GAME_DISPLAY GAMESCOPE_WAYLAND_DISPLAY || return
+  export GAME_DISPLAY GAMESCOPE_WAYLAND_DISPLAY HOST_DISPLAY="$DISPLAY" STEAM_APP_ID="${SteamAppId:-$SteamGameId}"
+
+  local -a names keys
+  local -A down=()
+  local code key field event kind chord
+  while read -r _ code _ key _; do
+    case $key in
+      Control_[LR]) key=ctrl ;;
+      Shift_[LR]|Alt_[LR]|Super_[LR]) key=${key%_*} ;;
+    esac
+    names[code]=${key,,}
+  done < <(xmodmap -pke)
+
+  # Raw XTEST events arrive even when no desktop X11 window has focus.
+  exec < <(exec xinput test-xi2 --root 'Virtual core XTEST keyboard')
+  keyboard_pid=$!
+  trap 'kill "$keyboard_pid" 2>/dev/null' EXIT
+  while read -r field code _ event; do
+    if [[ $field == EVENT ]]; then
+      kind=$event
+      continue
+    fi
+    [[ $field == detail: ]] || continue
+    key=${names[code]}
+    [[ $key ]] || continue
+    if [[ $kind == '(RawKeyRelease)' ]]; then
+      unset 'down[$key]'
+      continue
+    fi
+    [[ $kind == '(RawKeyPress)' && ! ${down[$key]} ]] || continue
+    down[$key]=1
+    for chord in "${!bindings[@]}"; do
+      IFS=+ read -ra keys <<< "$chord"
+      (( ${#down[@]} == ${#keys[@]} )) || continue
+      for key in "${keys[@]}"; do
+        [[ ${down[$key]} ]] || continue 2
+      done
+      bash -c "${bindings[$chord]}" </dev/null &
+      break
+    done
+  done
+}
+
+declare -A bindings=()
 params=()
 w=1920
 h=1080
 while test $# -gt 0; do
   case "$1" in
+    --bridge|--bind)
+      if [[ ! $2 =~ ^([[:alnum:]_]+(\+[[:alnum:]_]+)*)=(.+)$ ]]; then
+        echo "$1 expects KEY[+KEY...]=ACTION" >&2
+        exit 1
+      fi
+      action=${BASH_REMATCH[3]}
+      if [[ $1 == --bridge ]]; then
+        action="DISPLAY=\$GAME_DISPLAY xdotool key ${action@Q}"
+      fi
+      bindings[${BASH_REMATCH[1],,}]=$action
+      shift 2
+      ;;
     --doubleinputfix)
       # export SDL_GAMECONTROLLER_IGNORE_DEVICES="0x054c/0x09cc" # ds4
       # export SDL_GAMECONTROLLER_IGNORE_DEVICES="0x28de/0x1304" # sc
@@ -67,6 +131,11 @@ while test $# -gt 0; do
       ;;
   esac
 done
-#shellcheck disable=SC2068
-gamescope ${params[@]} --fullscreen -w $w -h $h -W 1920 -H 1080 --force-grab-cursor -- "$@"
+if (( ${#bindings[@]} )); then
+  exec {ready}> >(listen_keys)
+  listener_pid=$!
+  trap 'kill "$listener_pid" 2>/dev/null' EXIT
+  params+=(--ready-fd "/dev/fd/$ready")
+fi
+gamescope "${params[@]}" --fullscreen -w $w -h $h -W 1920 -H 1080 --force-grab-cursor -- "$@"
 input-remapper-control --device "Razer Razer Naga V2 HyperSpeed" --command stop
