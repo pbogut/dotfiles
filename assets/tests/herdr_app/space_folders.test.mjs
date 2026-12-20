@@ -471,7 +471,7 @@ test("Use matching rules resets all local worktrees while retaining remote assig
   const popup = app.popup();
   await app.flush();
   assert.deepEqual(Array.from(popup.popup.items(), item => item[0]), [
-    "Use matching rules", "Rename", "New worktree", "Open worktree", "Remove worktree", "Snooze", "Suspend", "Close",
+    "Use matching rules", "Rename", "New worktree", "Open worktree", "Remove worktree", "Snooze", "Suspend", "Keep awake", "Close",
   ]);
   popup.render(app.cx).attrs.on_key_down[0]({ key: "enter" }, app.cx);
   assert.deepEqual(spaces.map(s => app.view.folderFor(s)), ["work", "work", "personal"]);
@@ -563,6 +563,44 @@ test("snoozing a worktree preserves its home folder, sibling, filter preferences
   assert.equal(app.state.commands.some(c => c.command === "space.select"), false);
   assert.deepEqual(shared.get(ASSIGNMENTS), { [assignmentKey(null, "/repo/.git")]: "personal" });
   await app.flush();
+});
+
+test("Keep awake follows one project worktree across restarts without changing focus or snooze", async () => {
+  const task = { id: "task", folder: "/repo/task/" };
+  const main = { id: "main", folder: "/repo/main", active: true };
+  const remote = { id: "server/task", machine: "server", folder: "/repo/task" };
+  const plain = { id: "plain", folder: "/repo/task" };
+  const spaces = [main, task, remote, plain];
+  const marked = { main: true, task: true, "server/task": true };
+  const key = assignmentKey(null, task.folder);
+  const shared = new Map([
+    ["pbogut.projects.spaces", marked],
+    ["pbogut.spaces.snoozes", { [key]: null }],
+  ]);
+  let app = await sidebar(spaces, new Map(), shared);
+  function toggle(space) {
+    app.view.menu(space);
+    const menu = app.popup().popup;
+    const index = menu.items().findIndex(item => item[0] === "Keep awake");
+    return find(menu.render(app.cx), `space-menu-${index}`);
+  }
+  assert.equal(toggle(plain), undefined);
+  assert.equal(toggle(task).attrs.checked[0], false);
+  toggle(task).attrs.on_click[0]();
+  assert.equal(toggle(task).attrs.checked[0], true);
+  assert.equal(toggle(main).attrs.checked[0], false);
+  assert.equal(toggle(remote).attrs.checked[0], false);
+  assert.deepEqual(shared.get("pbogut.spaces.snoozes"), { [key]: null });
+  assert.deepEqual(app.state.commands, []);
+
+  task.id = "reopened";
+  task.folder = "/repo/task";
+  marked.reopened = true;
+  app = await sidebar(spaces, app.storage, shared);
+  assert.equal(toggle(task).attrs.checked[0], true);
+  toggle(task).attrs.on_click[0]();
+  assert.equal(toggle(task).attrs.checked[0], false);
+  assert.deepEqual(app.state.commands, []);
 });
 
 test("the project menu suspends and wakes the clicked worktree without moving or focusing it", async () => {

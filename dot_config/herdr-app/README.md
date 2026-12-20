@@ -695,6 +695,19 @@ sidebar and choose **Suspend** or **Wake up**.
 deadline. Only **Wake up** reopens suspended tabs. You can visit a suspended
 space to see its saved tabs and use the **Wake up** button there.
 
+Right-click a project and check **Keep awake** to exempt that worktree from
+automatic suspension. The preference follows the worktree directory on its
+machine across restarts and reopening. You can still suspend it manually.
+Automatic suspension is not enabled yet.
+
+The tab controller records the last use of each open project locally. Switching
+tabs or panes within a focused project counts, as does an agent starting work.
+When you leave a project after at least 30 seconds of continuous window focus,
+the controller records the end of that visit. Brief visits, background output
+and a running dev server leave the timestamp alone. Newly tracked projects and
+projects you wake start with the current time. Tracking uses Herdr's existing
+updates and adds no polling or timers.
+
 Press Ctrl+G, then Shift+S, to snooze the current space. Right-clicking a space
 and choosing **Snooze**, or dragging it onto `snoozed`, opens the same picker.
 Press `f` to snooze indefinitely, `j` for one hour, `d` for tomorrow at 09:00,

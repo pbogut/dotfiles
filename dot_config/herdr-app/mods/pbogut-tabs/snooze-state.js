@@ -6,6 +6,8 @@ import { roleOf } from "./roles.js";
 // Keep existing schedules (null or a timestamp) and unread bells independent
 // of the tabs. A timer can return a space long before its first visit.
 export const SNOOZES = "pbogut.spaces.snoozes";
+// Same machine and worktree key as snooze, independent of its deadline and tabs.
+export const KEEP_AWAKE = "pbogut.projects.keep-awake";
 export const RETURNED = "returned";
 export const snoozeKey = (s) =>
   shared("pbogut.projects.spaces")?.[s.id] === true && s.folder

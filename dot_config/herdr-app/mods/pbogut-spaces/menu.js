@@ -16,7 +16,7 @@ import {
 } from "herdr";
 import { ASSIGNMENTS } from "./folders.js";
 import { openSnoozePicker } from "./snooze.js";
-import { confirmSnooze, isSnoozed, snoozes, suspended, unsnooze, wake } from "./snooze-state.js";
+import { KEEP_AWAKE, confirmSnooze, isSnoozed, snoozes, suspended, unsnooze, wake } from "./snooze-state.js";
 
 export class FolderFilter {
   constructor(props, cx) {
@@ -167,7 +167,10 @@ export default class SpaceMenu {
         : []),
       ...(snoozed && project && asleep ? [["Change snooze", "snooze", {}, "clock"]] : []),
       snoozed ? ["Unsnooze now", "unsnooze", {}, "clock"] : ["Snooze", "snooze", {}, "clock"],
-      ...(project ? [asleep ? ["Wake up", "wake", {}, "sun"] : ["Suspend", "suspend", {}, "moon"]] : []),
+      ...(project ? [
+        asleep ? ["Wake up", "wake", {}, "sun"] : ["Suspend", "suspend", {}, "moon"],
+        ["Keep awake", "keep-awake", { checked: shared(KEEP_AWAKE)?.[snoozeKey] === true }, "sun"],
+      ] : []),
       ["Close", "space.close", { id }, "x"],
     ];
   }
@@ -181,6 +184,13 @@ export default class SpaceMenu {
       const assignments = { ...(shared(ASSIGNMENTS) ?? {}) };
       delete assignments[this.target.folderKey];
       setShared(ASSIGNMENTS, assignments);
+    } else if (item[1] === "keep-awake") {
+      const { id, snoozeKey } = this.target;
+      if (!spaces().some((s) => s.id === id) || shared("pbogut.projects.spaces")?.[id] !== true) return;
+      const saved = { ...shared(KEEP_AWAKE) };
+      if (item[2].checked) delete saved[snoozeKey];
+      else saved[snoozeKey] = true;
+      setShared(KEEP_AWAKE, saved);
     } else if (["snooze", "unsnooze", "suspend", "wake"].includes(item[1])) {
       const { id, snoozeKey } = this.target;
       const space = spaces().find((s) => s.id === id);
@@ -243,6 +253,11 @@ export default class SpaceMenu {
                     .text_color(t.muted),
                 )
                 .child(div().flex_1().child(item[0]))
+                .when(item[1] === "keep-awake", (el) => el
+                  .role("check_box").checked(item[2].checked).accessibility_label(item[0])
+                  .when(item[2].checked, (row) => row.child(
+                    svg("mods/workspace-chrome/check.svg").size(14).text_color(t.accent),
+                  )))
                 .child(
                   div()
                     .text_size(11)

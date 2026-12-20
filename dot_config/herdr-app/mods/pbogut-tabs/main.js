@@ -24,6 +24,7 @@ import {
 } from "./project.js";
 import ProjectClose from "./close.js";
 import ProjectTasks from "./tasks.js";
+import ProjectActivity from "./activity.js";
 import Suspension from "./suspend.js";
 import { confirmSnooze, snoozeKey, suspended, unsnooze, wake } from "./snooze-state.js";
 
@@ -36,6 +37,7 @@ export default class NamedTabs extends View {
     this.tasks = new ProjectTasks();
     this.suspension = new Suspension();
     if (checking()) return;
+    this.activity = new ProjectActivity();
     this.syncTabs();
     cx.spawn(async (cx) => {
       for (;;) {
@@ -165,6 +167,11 @@ export default class NamedTabs extends View {
         this.drain(cx);
       }
     });
+  }
+
+  close() {
+    this.activity?.leave(Date.now());
+    this.activity?.save();
   }
 
   asleep(id) {
@@ -465,10 +472,14 @@ export default class NamedTabs extends View {
 
   // Read Herdr's selection so clicks, shortcuts and scripted focus all count.
   syncTabs() {
+    const live = spaces();
+    this.activity.update(live, (id) =>
+      this.setups.has(id) || this.closer.busy(id) || this.suspension.busy.has(id) ||
+      this.suspension.selection.has(id) || (this.pending?.layout && this.pending.space === id));
     const previous = this.tabsBySpace;
     this.tabsBySpace = new Map();
     let active;
-    for (const space of spaces()) {
+    for (const space of live) {
       const known = previous?.get(space.id);
       const ids = new Set(space.tabs.map((tab) => tab.id));
       let recent = known?.recent.filter((id) => ids.has(id)) ?? [];

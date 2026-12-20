@@ -18,10 +18,17 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
   ];
   if (marked) persisted.set("pbogut.projects.spaces", { one: true, two: true });
   const creation = {};
-  const screen = { active: true };
+  const screen = { active: true, now: Date.now(), focus: null, agents: [], writes: 0 };
   const machines = [{ name: null, layout: "ready" }];
   let receive, serial = 0;
-  const context = vm.createContext({});
+  const storage = new Map();
+  const context = vm.createContext({
+    Date: class extends Date { static now() { return screen.now; } },
+    localStorage: {
+      getItem: key => storage.get(key) ?? null,
+      setItem(key, value) { screen.writes++; storage.set(key, value); },
+    },
+  });
   const element = { h: () => element };
   function mock(values) {
     return new vm.SyntheticModule(Object.keys(values), function () {
@@ -33,6 +40,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
     herdr: mock({
       checking: () => checking, spaces: () => structuredClone(spaces), terminals: () => structuredClone(native),
       machines: () => machines, window: () => screen,
+      focused: () => screen.focus, agents: () => screen.agents,
       hc: async (args) => {
         if (args[0] === "send") {
           sends.push({ terminal: args[1], command: args[2], spaces: structuredClone(spaces) });
@@ -100,6 +108,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
     "./hints.js": new vm.SourceTextModule(await readFile(new URL("hints.js", root), "utf8"), { context }),
     "./close.js": new vm.SourceTextModule(await readFile(new URL("close.js", root), "utf8"), { context }),
     "./tasks.js": new vm.SourceTextModule(await readFile(new URL("tasks.js", root), "utf8"), { context }),
+    "./activity.js": new vm.SourceTextModule(await readFile(new URL("activity.js", root), "utf8"), { context }),
     "./suspend.js": new vm.SourceTextModule(await readFile(new URL("suspend.js", root), "utf8"), { context }),
     "./snooze-state.js": new vm.SourceTextModule(await readFile(new URL("snooze-state.js", root), "utf8"), { context }),
     "./folders.js": new vm.SourceTextModule(await readFile(new URL("folders.js", root), "utf8"), { context }),
@@ -120,6 +129,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
     calls, spaces, timers, files, reads, overlays, failures, persisted, native, extraPanes, executions, setupChecks, coreResults, sends, creation,
     roles: modules["./roles.js"].namespace,
     snooze: modules["./snooze-state.js"].namespace, machines, screen,
+    activity: () => JSON.parse(storage.get("pbogut.projects.activity") ?? "{}"),
     render: () => view.render(cx),
     async confirm() {
       const overlay = overlays.pop();
@@ -127,6 +137,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
       await this.command(overlay.props.command.name.replace(/^pbogut-tabs\./, ""));
     },
     restart() {
+      view.close();
       view = new main.namespace.default();
       view.init({}, cx);
     },
@@ -180,6 +191,133 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
     },
   };
 }
+
+test("brief visits, repeated renders and background output do not refresh project activity", async () => {
+  const app = await fixture(false, [{ id: "dev", name: "dev", active: true, named: true }]);
+  const { spaces: [one, two], screen } = app;
+  const start = screen.now;
+  assert.deepEqual(app.activity().one, { machine: null, lastUsed: start, reason: "first-seen" });
+  screen.now += 29999;
+  one.tabs[0].changed_at = screen.now;
+  app.render();
+  one.active = false;
+  two.active = true;
+  app.render();
+  screen.now += 800;
+  screen.active = false;
+  app.render();
+  screen.now += 3600000;
+  app.render();
+  assert.equal(screen.writes, 1);
+  assert.equal(app.activity().one.lastUsed, start);
+  assert.equal(app.activity().two.lastUsed, start);
+  assert.deepEqual(app.timers, []);
+  assert.deepEqual(app.executions, []);
+  screen.active = true;
+  app.render();
+  screen.now += 30000;
+  screen.active = false;
+  app.render();
+  assert.deepEqual(app.activity().two, { machine: null, lastUsed: screen.now, reason: "focus" });
+  assert.equal(screen.writes, 2);
+  const before = app.activity();
+  screen.now += 3600000;
+  app.restart();
+  assert.deepEqual(app.activity(), before);
+});
+
+test("only changes within a focused project count as tab or pane activity", async () => {
+  const app = await fixture(false, [{ id: "a", active: true }, { id: "b" }]);
+  const { spaces: [one, two], screen } = app;
+  screen.now++;
+  screen.focus = { space: "one", tab: "a", pane: "p1" };
+  app.render();
+  assert.equal(screen.writes, 1);
+  screen.focus.pane = "p2";
+  app.render();
+  assert.equal(app.activity().one.reason, "pane");
+  screen.now++;
+  one.tabs.forEach(tab => { tab.active = tab.id === "b"; });
+  screen.focus = { space: "one", tab: "b", pane: "p3" };
+  app.render();
+  assert.equal(app.activity().one.reason, "tab");
+  assert.equal(app.activity().one.lastUsed, screen.now);
+  screen.now++;
+  one.active = false;
+  two.active = true;
+  two.tabs[0].active = true;
+  screen.focus = { space: "two", tab: "other", pane: "p4" };
+  app.render();
+  screen.active = false;
+  screen.focus.pane = "p5";
+  app.render();
+  assert.equal(app.activity().two.reason, "first-seen");
+  assert.equal(screen.writes, 3);
+});
+
+test("each agent starting work counts once even when another agent masks its status", async () => {
+  const app = await fixture();
+  const { screen } = app;
+  screen.now += 1000;
+  screen.agents.push({ address: "t1", space: "two", status: "blocked" });
+  app.render();
+  assert.equal(screen.writes, 1);
+  screen.agents.push({ address: "t2", space: "two", status: "working", since: screen.now });
+  app.render();
+  const first = app.activity().two.lastUsed;
+  assert.equal(first, screen.now);
+  assert.equal(app.activity().two.reason, "agent");
+  screen.now += 1000;
+  app.render();
+  app.restart();
+  screen.agents[1].status = "done";
+  app.render();
+  screen.agents[1].status = "idle";
+  app.render();
+  assert.equal(app.activity().two.lastUsed, first);
+  assert.equal(screen.writes, 2);
+  screen.agents.push({ address: "t3", space: "two", status: "working", since: null });
+  app.render();
+  screen.now += 1000;
+  app.render();
+  assert.equal(screen.writes, 3);
+});
+
+test("activity survives an offline layout, drops closed spaces and ignores ordinary spaces", async () => {
+  const app = await fixture(false, undefined, false);
+  assert.equal(app.screen.writes, 0);
+  const remote = { name: "server", layout: "ready" };
+  app.machines.push(remote);
+  const project = { id: "server/one", machine: "server", folder: "/project one", tabs: [] };
+  app.persisted.set("pbogut.projects.spaces", { [project.id]: true });
+  app.spaces.push(project);
+  app.render();
+  const first = app.screen.now;
+  assert.deepEqual(app.activity(), {
+    [project.id]: { machine: "server", lastUsed: first, reason: "first-seen" },
+  });
+  remote.layout = "unavailable";
+  app.spaces.pop();
+  app.screen.now += 3600000;
+  app.restart();
+  assert.equal(app.activity()[project.id].lastUsed, first);
+  remote.layout = "ready";
+  app.spaces.push(project);
+  app.render();
+  assert.equal(app.activity()[project.id].lastUsed, first);
+  app.spaces.pop();
+  app.render();
+  assert.deepEqual(app.activity(), {});
+});
+
+test("closing the app ends a long focused visit even without another render", async () => {
+  const app = await fixture();
+  app.screen.now += 30000;
+  app.restart();
+  assert.equal(app.activity().one.lastUsed, app.screen.now);
+  assert.equal(app.activity().one.reason, "focus");
+  assert.equal(app.activity().two.reason, "first-seen");
+});
 
 test("an existing role only focuses its tab in the requested space", async () => {
   const app = await fixture();
@@ -850,9 +988,12 @@ test("a worktree suspended in place stays asleep across restarts and visits unti
   await settle(app);
   assert.deepEqual(space.tabs.map(t => t.name), ["Suspended"]);
   assert.equal(app.snooze.suspended().one.tabs[0].id, "original");
+  assert.equal(app.activity().one, undefined);
+  app.screen.now += 2 * 86400000;
   await app.command("restore@one");
   await settle(app);
   assert.equal(app.snooze.suspended().one, undefined);
+  assert.equal(app.activity().one.lastUsed, app.screen.now);
   assert.equal(space.tabs.length, 1);
   assert.equal(space.tabs[0].named, false);
   assert.equal(app.persisted.has("pbogut.spaces.snoozes"), false);
