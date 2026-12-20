@@ -58,7 +58,16 @@ async function fixture(spaces, exec, readTextFile = async () => null, marked = O
             Object.assign(spaces.find(space => space.id === args.id), { name: args.name, named: true });
         }
       }, openOverlay() {}, theme: () => ({}),
-      shared: key => shared.get(key), setShared: (key, value) => shared.set(key, value),
+      shared: key => shared.get(key), setShared(key, value) {
+        const previous = shared.get(key);
+        shared.set(key, value);
+        // Simulate the tab controller accepting the intent on the owning core.
+        if (key !== "pbogut.projects.names") return;
+        for (const [id, intent] of Object.entries(value)) {
+          if (!intent?.to || previous?.[id] === intent) continue;
+          modules.herdr.namespace.run("space.rename", { id, name: intent.to });
+        }
+      },
       hc: async () => ({ code: 0, stdout: '{"machines":[]}' }), exec, appHome: () => "/app",
       readTextFile: (path, options) => {
         if (path === "/app/folders.json") return Promise.resolve(null);
@@ -94,7 +103,7 @@ async function fixture(spaces, exec, readTextFile = async () => null, marked = O
   tasks.pop(); // The command listener stays alive for the lifetime of the mod.
   view.watch = () => {}; // Filesystem watches aren't needed to test the rendered letters.
   return {
-    state, view, notices, marked,
+    state, view, notices, marked, shared,
     reload: async (space) => {
       receive(`reload@${encodeURIComponent(JSON.stringify(space))}`);
       await new Promise(setImmediate);
@@ -273,6 +282,47 @@ test("shared names follow project reloads and branch changes until manually rena
   app.view.ordered();
   assert.equal(project.name, "My review");
   assert.equal(app.state.renames.length, 2);
+});
+
+test("a peer's confirmed branch is not undone from the old Git cache", async () => {
+  const project = { id: "p", folder: "/repos/main", name: "App · main", named: true };
+  const app = await fixture([project], async () => ({ code: 0, stdout: "/repos/.bare\n" }),
+    async () => '{"name":"App"}');
+  app.view.refreshGit = () => {};
+  await app.refresh();
+  app.view.git[JSON.stringify([null, project.folder])] = { branch: "main" };
+  app.shared.set("pbogut.projects.names", { p: project.name });
+  app.view.ordered();
+  project.name = "App · other";
+  app.shared.set("pbogut.projects.names", { p: project.name });
+  app.view.ordered();
+  assert.deepEqual(app.state.renames, []);
+});
+
+test("a confirmed automatic name can arrive before the layout without becoming a manual override", async () => {
+  const project = { id: "p", folder: "/repos/main", name: "App · main", named: true };
+  const app = await fixture([project], async () => ({ code: 0, stdout: "/repos/.bare\n" }),
+    async () => '{"name":"App"}');
+  app.view.refreshGit = () => {};
+  await app.refresh();
+  const git = app.view.git[JSON.stringify([null, project.folder])] = { branch: "main" };
+  const names = "pbogut.projects.names";
+  app.shared.set(names, { p: project.name });
+  app.view.ordered();
+  const confirmed = { from: project.name, name: "App · other" };
+  app.shared.set(names, { p: confirmed });
+  app.view.ordered();
+  assert.deepEqual(app.shared.get(names).p, confirmed);
+  project.name = confirmed.name;
+  app.view.ordered();
+  assert.deepEqual(app.state.renames, []);
+  git.branch = "next";
+  app.view.ordered();
+  app.view.ordered();
+  assert.equal(project.name, "App · next");
+  project.name = confirmed.name; // Deliberate rename back after the new layout arrived.
+  app.view.ordered();
+  assert.equal(app.shared.get(names).p, null);
 });
 
 test("manual names stay manual even when they match the folder or a future generated name", async () => {

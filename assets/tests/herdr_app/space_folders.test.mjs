@@ -565,6 +565,20 @@ test("snoozing a worktree preserves its home folder, sibling, filter preferences
   await app.flush();
 });
 
+test("an ordinary folder assignment follows a newly imported project marker after Git resolves", async () => {
+  const space = { id: "desk/id", machine: "desk", folder: "/project/main" };
+  const app = await sidebar([space]);
+  const old = spaceAssignmentKey("desk", space.id);
+  app.shared.set(ASSIGNMENTS, { [old]: "personal" });
+  app.shared.set("pbogut.projects.spaces", { [space.id]: true });
+  app.view.ordered();
+  assert.equal(app.shared.get(ASSIGNMENTS)[old], "personal");
+  app.view.projects.set(JSON.stringify(["desk", space.folder]), { directory: "/project/.bare" });
+  app.view.ordered();
+  assert.equal(app.shared.get(ASSIGNMENTS)[old], undefined);
+  assert.equal(app.shared.get(ASSIGNMENTS)[assignmentKey("desk", "/project/.bare")], "personal");
+});
+
 test("Keep awake follows one project worktree across restarts without changing focus or snooze", async () => {
   const task = { id: "task", folder: "/repo/task/" };
   const main = { id: "main", folder: "/repo/main", active: true };
@@ -703,6 +717,20 @@ test("snooze confirmation binds the original tabs and rescheduling preserves a s
   find(app.popup().render(app.cx), "snooze-wake").attrs.on_click[0]();
   assert.equal(app.state.commands.at(-1).command, "pbogut-tabs.restore@task");
   assert.equal(app.shared.get("pbogut.spaces.snoozes")[key], null);
+});
+
+test("the visible Suspended tab wakes its own core when a second machine has the same bare ID", async () => {
+  const local = { id: "s1", name: "Local", tabs: [{ id: "placeholder", active: true }] };
+  const remote = { id: "desk/s1", machine: "desk", name: "Remote", active: true,
+    tabs: [{ id: "desk/placeholder", active: true }] };
+  const app = await sidebar([local, remote]);
+  app.shared.set("pbogut.spaces.suspended", {
+    s1: { tab: "placeholder", tabs: [] },
+    "desk/s1": { tab: "desk/placeholder", tabs: [] },
+  });
+  app.state.overlays.push({ props: { suspendedSpace: "s1" } });
+  find(app.popup().render(app.cx), "snooze-wake").attrs.on_click[0]();
+  assert.equal(app.state.commands.at(-1).command, "pbogut-tabs.restore@desk/s1");
 });
 
 test("timed and manual returns keep their bell until the actual space is focused", async () => {

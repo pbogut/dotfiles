@@ -384,14 +384,19 @@ for await (const line of createInterface({ input: process.stdin })) {
             assert [t["name"] for t in tabs()] == ["Suspended"], "Visiting never wakes the space"
             key("j")
             wait(schedules, "Snooze the suspended space")
+            document = {"name": "pbogut-projects"}
+            wait(lambda: rpc("doc.get", document)["value"].get("snoozes") == schedules(),
+                 "Core saves the snooze before shutdown")
             app("do", "window.close")
             process.wait(timeout=5)
-            state = json.loads(shared.read_text())
-            snooze_key, = state["pbogut.spaces.snoozes"]
-            state["pbogut.spaces.snoozes"][snooze_key] = int(time.time() * 1000) - 1000
-            shared.write_text(json.dumps(state))
+            # Simulate expiry on Core while this device still has its old cache.
+            snapshot = rpc("doc.get", document)
+            snooze_key, = snapshot["value"]["snoozes"]
+            snapshot["value"]["snoozes"][snooze_key] = int(time.time() * 1000) - 1000
+            rpc("doc.set", {**document, **snapshot})
             process = start()
             wait(lambda: not schedules(), "The active space's snooze expired while Herdr was closed")
+            wait(lambda: not rpc("doc.get", document)["value"].get("snoozes"), "Core clears the bell")
             assert [t["name"] for t in tabs()] == ["Suspended"]
             assert not tabs()[0]["terminals"] and len(launches()) == count + 2
             palette("wake up space", dialog=False)

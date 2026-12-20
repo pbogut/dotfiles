@@ -26,6 +26,7 @@ import {
 import ProjectClose from "./close.js";
 import ProjectTasks from "./tasks.js";
 import ProjectActivity from "./activity.js";
+import ProjectDocuments from "./documents.js";
 import { idleEditors } from "./idle.js";
 import Suspension from "./suspend.js";
 import { KEEP_AWAKE, confirmSnooze, snoozeKey, suspended, tabPlan, unsnooze, wake } from "./snooze-state.js";
@@ -39,14 +40,23 @@ export default class NamedTabs extends View {
     this.setupSerial = 0;
     this.closer = new ProjectClose();
     this.tasks = new ProjectTasks();
-    this.suspension = new Suspension();
     if (checking()) return;
     this.activity = new ProjectActivity();
+    this.checkedStartup = new Set();
+    this.documents = new ProjectDocuments(this.activity);
+    this.suspension = new Suspension(this.documents, this.activity);
+    this.documents.update(cx);
+    this.documents.watch(cx);
     this.syncTabs();
     this.hourly = cx.timer.every(HOUR, (cx) => this.checkIdle(cx));
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
+        if (command === "documents" || command.startsWith("documents@")) {
+          this.documents.changed(command);
+          this.documents.update(cx);
+          continue;
+        }
         if (command === "suspend" || command === "wake" || command === "unsnooze") {
           const space = spaces().find((s) => s.active);
           if (!space) continue;
@@ -178,20 +188,25 @@ export default class NamedTabs extends View {
     this.hourly?.cancel();
     this.activity?.leave(Date.now());
     this.activity?.save();
+    return this.documents?.close();
   }
 
-  checkIdle(cx) {
+  checkIdle(cx, only) {
     const live = spaces();
     if (!live.some(s => s.active)) return;
     for (const space of live) {
+      if (only && !only.has(space.machine ?? null)) continue;
       const { id } = space;
-      if (space.active || this.suspension.busy.has(id) || !space.tabs.length) continue;
+      if (space.active || this.suspension.busy.has(id) || this.documents.busy(space) || !space.tabs.length ||
+          !this.documents.ready(space.machine)) continue;
       const key = snoozeKey(space);
       const check = (current, placeholder) => {
         const last = this.activity.records[id]?.lastUsed;
+        const saved = suspended()[id];
         if (!Number.isFinite(last) || Date.now() - last < 24 * HOUR ||
             this.activity.visit?.id === id || !isProject(current, shared(PROJECT_SPACES)) ||
-            suspended()[id] || snoozeKey(current) !== key || shared(KEEP_AWAKE)?.[key] ||
+            (saved && saved.tab !== placeholder) ||
+            snoozeKey(current) !== key || shared(KEEP_AWAKE)?.[key] ||
             this.setups.has(id) || this.closer.busy(id) || this.pending?.space === id)
           return null;
         return idleEditors(current, new Set(this.tasks.starting.values()), placeholder);
@@ -506,11 +521,14 @@ export default class NamedTabs extends View {
   // Read Herdr's selection so clicks, shortcuts and scripted focus all count.
   syncTabs() {
     const live = spaces();
-    this.activity.update(live, (id) =>
-      this.setups.has(id) || this.closer.busy(id) || this.suspension.busy.has(id) ||
-      this.suspension.selection.has(id) || (this.pending?.layout && this.pending.space === id));
+    this.activity.update(live, space =>
+      this.setups.has(space.id) || this.closer.busy(space.id) || this.suspension.busy.has(space.id) ||
+      this.documents.busy(space) || this.suspension.selection.has(space.id) ||
+      (this.pending?.layout && this.pending.space === space.id),
+      on => this.documents.ready(on));
     const previous = this.tabsBySpace;
     this.tabsBySpace = new Map();
+    const saved = suspended();
     let active;
     for (const space of live) {
       const known = previous?.get(space.id);
@@ -524,7 +542,8 @@ export default class NamedTabs extends View {
         }
       }
       this.tabsBySpace.set(space.id, { ids, recent });
-      if (!this.suspension.busy.has(space.id) && space.tabs.some((tab) => !known?.ids.has(tab.id)))
+      if (!this.suspension.busy.has(space.id) && !saved[space.id] && !this.documents.busy(space) &&
+          space.tabs.some((tab) => !known?.ids.has(tab.id)))
         this.sortTabs(space);
     }
     return active;
@@ -661,11 +680,13 @@ export default class NamedTabs extends View {
     this.syncTabs();
     this.closer.update(cx);
     this.updateSetups(cx);
-    this.suspension.update(this.closer);
-    if (!this.checkedStartup && spaces().some(s => s.active) &&
-        machines().every(m => m.layout !== "loading") && terminals().length) {
-      this.checkedStartup = true;
-      this.checkIdle(cx);
+    this.suspension.update(this.closer, cx);
+    this.documents.update(cx);
+    const startup = machines().filter(m => m.layout === "ready" && !this.checkedStartup.has(m.name) &&
+      this.documents.ready(m.name));
+    if (startup.length && spaces().some(s => s.active) && terminals().length) {
+      for (const m of startup) this.checkedStartup.add(m.name);
+      this.checkIdle(cx, new Set(startup.map(m => m.name)));
     }
     if (this.pending) {
       const request = this.pending;

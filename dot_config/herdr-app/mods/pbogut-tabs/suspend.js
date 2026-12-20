@@ -4,6 +4,7 @@ import {
 import { isProject, loadProjectConfig, machinePaths, PROJECT_SPACES } from "./project.js";
 import { commandFor } from "./roles.js";
 import { editorsClean } from "./idle.js";
+import { bareId } from "./project-state.js";
 import { RETURNED, clearSnooze, saveSuspension, setSnooze, snoozes, suspended, tabPlan } from "./snooze-state.js";
 
 const SELECTION = "pbogut.spaces.restore-selection";
@@ -48,8 +49,11 @@ async function configFor(space, paths) {
 }
 
 export default class Suspension {
-  constructor() {
+  constructor(documents, activity) {
+    this.documents = documents;
+    this.activity = activity;
     this.busy = new Map();
+    this.missing = new Set();
     this.selection = new Map(shared(SELECTION) ?? []);
   }
 
@@ -64,10 +68,15 @@ export default class Suspension {
     this.busy.set(id, job);
     cx.spawn(async (cx) => {
       try {
-        const space = current(id);
-        const saved = suspended()[id];
-        if (request && !saved) await this.suspend(space, request, cx, idle);
-        if (!request && saved) await this.restore(space, saved);
+        const claim = await this.documents.claim(current(id), !request, cx);
+        try {
+          const space = current(id);
+          const saved = suspended()[id];
+          if (request && !saved) await this.suspend(space, request, cx, idle, claim);
+          if (!request && saved) await this.restore(space, saved, claim, cx);
+        } finally {
+          await claim.release();
+        }
       } catch (error) {
         notify({
           title: request ? "Could not suspend space" : "Could not restore tabs",
@@ -81,7 +90,7 @@ export default class Suspension {
     });
   }
 
-  async suspend(space, { key, until, tabs: approved }, cx, idle) {
+  async suspend(space, { key, until, tabs: approved }, cx, idle, claim) {
     const { id } = space;
     // Omitted: suspend in place. Null: snooze indefinitely.
     if (until !== undefined && until !== null && (!Number.isFinite(until) || until <= Date.now()))
@@ -97,9 +106,15 @@ export default class Suspension {
     const tabs = checkTabs(ready, approved);
     if (!tabs.length || tabs.length !== approved.length) throw new Error("Tabs changed. Try again.");
     // Keep the space alive when its last terminal closes.
-    const tab = await newTab(id, { name: "Suspended", mod: "pbogut-spaces", props: { suspendedSpace: id } });
+    const bare = bareId(id, space.machine);
+    const tab = await newTab(id, { name: "Suspended", mod: "pbogut-spaces", props: { suspendedSpace: bare } });
     const record = { key, tab, tabs, machine: space.machine ?? null };
+    let closing = false;
     try {
+      // Another device must be able to recover the plan before any terminal exits.
+      saveSuspension(id, record);
+      await claim.commit();
+      if (suspended()[id]?.tab !== tab) throw new Error("The saved tabs changed.");
       // Make the editor check the last async operation before closing programs.
       if (idle && !(await editorsClean(space, paths.appHome, idle.editors))) return;
       const live = current(id);
@@ -108,20 +123,23 @@ export default class Suspension {
       if (idle && !idle.valid(live, tab)) return;
       const remaining = checkTabs(live, tabs, tab);
       if (until !== undefined) setSnooze(key, until);
-      saveSuspension(id, record);
+      closing = true;
       for (const original of remaining) run("tab.close", { id: original.id, confirmed: true });
     } finally {
       const live = spaces().find((s) => s.id === id);
-      if (!suspended()[id] && live && placeholder(live, tab)) {
-        if (live.tabs.length > 1) run("tab.close", { id: tab });
-        else {
-          // The last program exited while the placeholder was opening.
-          saveSuspension(id, record);
-        }
+      if (!closing && live && (live.tabs.length > 1 || !placeholder(live, tab))) {
+        claim.cancel(tab);
+        if (suspended()[id]?.tab === tab) saveSuspension(id, null);
+        if (placeholder(live, tab)) run("tab.close", { id: tab });
       }
     }
 
-    if (!suspend) return;
+    if (!suspend) {
+      // Keep the claim until another client's Wake up can safely recreate
+      // the original tabs, even when there is no hook to wait for.
+      await this.waitForClose(id, ids, new Set(), cx);
+      return;
+    }
 
     try {
       await this.waitForClose(id, ids, addresses, cx);
@@ -154,7 +172,7 @@ export default class Suspension {
     }
   }
 
-  async restore(space, saved) {
+  async restore(space, saved, claim, cx) {
     const { id } = space;
     const paths = await machinePaths(space.machine, exec, { home: home(), appHome: appHome() });
     const config = saved.tabs.some((item) => item.role === "dev") ? await configFor(space, paths) : {};
@@ -169,20 +187,30 @@ export default class Suspension {
         argv: argv ? ["exec", ...argv] : undefined,
       });
       saveSuspension(id, saved);
+      await claim.commit();
     }
     const live = current(id);
     if (!live.tabs.some((tab) => tab.id !== saved.tab))
       throw new Error("No restored tab stayed open. Use Wake up to retry.");
-    if (placeholder(live, saved.tab)) run("tab.close", { id: saved.tab });
+    if (placeholder(live, saved.tab)) {
+      run("tab.close", { id: saved.tab });
+      // Other clients resume sorting when the snapshot disappears. Keep it
+      // until the layout confirms the close, so a failed close is retryable.
+      await this.waitForClose(id, new Set([saved.tab]), new Set(), cx);
+      current(id);
+    }
     const selected = saved.tabs.find((item) => item.active);
     if (selected) {
       this.selection.set(id, { tab: selected.id, machine: saved.machine });
       setShared(SELECTION, [...this.selection]);
     }
+    // A queued wake can finish before either client has dropped the previous
+    // idle timestamp. Publish the new one along with the completed restore.
+    if (isProject(space, shared(PROJECT_SPACES))) this.activity.wake(space);
     saveSuspension(id, null);
   }
 
-  update(closer) {
+  update(closer, cx) {
     const saved = suspended();
     if (!Object.keys(saved).length && !this.selection.size && !this.busy.size) return;
     const live = spaces();
@@ -200,8 +228,22 @@ export default class Suspension {
       if (this.busy.has(id) || closer.busy(id) || !ready.has(record.machine)) continue;
       const space = live.find((s) => s.id === id);
       if (!space) {
-        saveSuspension(id, null);
-        clearSnooze(record.key);
+        // A remote layout can briefly omit the whole space while replacing
+        // its last terminal with the placeholder. Recheck before deleting
+        // another client's recovery plan and snooze.
+        const machine = record.machine;
+        if (this.missing.has(id) || this.documents.busy({ id, machine })) continue;
+        this.missing.add(id);
+        cx.timer.after(2000, (cx) => {
+          this.missing.delete(id);
+          if (spaces().some(s => s.id === id) || suspended()[id]?.tab !== record.tab ||
+              !this.documents.ready(machine) || this.documents.busy({ id, machine }) ||
+              !machines().some(m => m.name === machine && m.layout === "ready") ||
+              this.busy.has(id) || closer.busy(id)) return;
+          saveSuspension(id, null);
+          clearSnooze(record.key);
+          cx.notify();
+        });
         continue;
       }
       // Viewing a returned space clears its bell even with the sidebar hidden.

@@ -24,7 +24,8 @@ def main():
             path = root / name / folder
             path.mkdir(parents=True, mode=0o700)
             env[key] = str(path)
-        env.update(HERDR_APP_HOME=str(root / name / "app"), HC_SESSION=name,
+        # Palette discovery can read mod manifests only under the sandbox HOME.
+        env.update(HERDR_APP_HOME=str(root / name / "home/app"), HC_SESSION=name,
                    HERDR_TELEMETRY="0", SHELL="/bin/sh", MANGOHUD="0")
         scripts = Path(env["HOME"]) / ".scripts"
         scripts.mkdir()

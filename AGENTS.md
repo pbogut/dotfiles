@@ -9,6 +9,8 @@ their target locations under `$HOME`.
 Work inside this repository unless the user explicitly asks for changes in
 another project or directory.
 
+For Herdr App work only, read [herdr.md](dot_config/herdr-app/herdr.md).
+
 ## Working Boundary
 
 - Edit files in this repository, not deployed files under `~/.config`,

@@ -132,8 +132,12 @@ export class Suspended {
   }
 
   render() {
-    const t = theme(), saved = suspended()[this.id];
-    const space = spaces().find((s) => s.id === this.id);
+    // Mod props keep the creator's ID. Resolve the visible placeholder in
+    // this window, where the machine prefix may be different or absent.
+    const t = theme(), plans = suspended(), live = spaces();
+    const space = live.find(s => s.active && s.tabs.some(tab => tab.active && plans[s.id]?.tab === tab.id))
+      ?? live.find(s => s.id === this.id);
+    const saved = plans[space?.id];
     const until = saved && snoozeTooltip(snoozes()[saved.key]);
     return v_flex().size_full().items_center().justify_center().text_color(t.foreground)
       .child(v_flex().w(360).gap(12).text_size(14)
@@ -142,7 +146,7 @@ export class Suspended {
           .child(div().text_color(t.muted).child(until || "Suspended"))
           .child(tabList(saved.tabs, t))
           .child(div().id("snooze-wake").rounded(6).px(12).py(8).bg(t.selected).cursor_pointer()
-            .hover((el) => el.bg(t.hover)).on_click(() => wake(this.id))
+            .hover((el) => el.bg(t.hover)).on_click(() => wake(space.id))
             .child("Wake up"))));
   }
 }

@@ -35,7 +35,19 @@ export default class ProjectActivity {
     this.changed = false;
   }
 
-  update(spaces, busy) {
+  replace(records) {
+    this.records = records;
+    this.changed = true;
+    this.save();
+  }
+
+  wake(space) {
+    this.records[space.id] = { machine: space.machine ?? null, lastUsed: Date.now(), reason: "wake" };
+    this.changed = true;
+    this.save();
+  }
+
+  update(spaces, busy, synced) {
     const now = Date.now();
     const ready = new Set(machines().filter(m => m.layout === "ready").map(m => m.name));
     const marked = shared(PROJECT_SPACES), asleep = suspended();
@@ -43,17 +55,22 @@ export default class ProjectActivity {
     let active;
     for (const space of spaces) {
       const { id, machine = null } = space;
-      if (!ready.has(machine) || !isProject(space, marked) || asleep[id]) continue;
+      if (!ready.has(machine) || !isProject(space, marked)) continue;
+      // Another client can publish the recovery plan while it is still
+      // checking editors. Preserve the old timestamp until that check ends.
+      if (asleep[id] && !(busy(space) && this.records[id])) continue;
       projects.add(id);
-      if (!Number.isFinite(this.records[id]?.lastUsed)) {
+      // Record visits to cached projects even if a document read is retrying.
+      // Only seed new records after we know there is no shared timestamp.
+      if (!Number.isFinite(this.records[id]?.lastUsed) && synced(machine)) {
         this.records[id] = { machine, lastUsed: now, reason: "first-seen" };
         this.changed = true;
       }
-      if (space.active && window()?.active && !busy(id)) active = space;
+      if (space.active && window()?.active && !busy(space)) active = space;
     }
     // Missing spaces on an offline machine may still be open.
     for (const [id, entry] of Object.entries(this.records)) {
-      if (projects.has(id) || !ready.has(entry?.machine ?? null)) continue;
+      if (projects.has(id) || !ready.has(entry?.machine ?? null) || !synced(entry?.machine)) continue;
       delete this.records[id];
       this.changed = true;
     }

@@ -36,6 +36,21 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
     }, { context });
   }
   const modules = {
+    "./documents.js": mock({ default: class {
+      ready(on) { return !failures.has(`sync:${on ?? "local"}`); }
+      busy() { return false; }
+      update() {}
+      watch() {}
+      close() {}
+      async claim() {
+        return {
+          cancel() {}, release() {},
+          async commit() {
+            if (failures.has("document")) throw new Error("Cannot save the tab list");
+          },
+        };
+      }
+    } }),
     "gpui-kit": mock({ View: class {}, div: () => element }),
     herdr: mock({
       checking: () => checking, spaces: () => structuredClone(spaces), terminals: () => structuredClone(native),
@@ -113,6 +128,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
     "./close.js": new vm.SourceTextModule(await readFile(new URL("close.js", root), "utf8"), { context }),
     "./tasks.js": new vm.SourceTextModule(await readFile(new URL("tasks.js", root), "utf8"), { context }),
     "./activity.js": new vm.SourceTextModule(await readFile(new URL("activity.js", root), "utf8"), { context }),
+    "./project-state.js": new vm.SourceTextModule(await readFile(new URL("project-state.js", root), "utf8"), { context }),
     "./idle.js": new vm.SourceTextModule(await readFile(new URL("idle.js", root), "utf8"), { context }),
     "./suspend.js": new vm.SourceTextModule(await readFile(new URL("suspend.js", root), "utf8"), { context }),
     "./snooze-state.js": new vm.SourceTextModule(await readFile(new URL("snooze-state.js", root), "utf8"), { context }),
@@ -986,6 +1002,28 @@ test("startup waits for the layout and terminals, then checks once without polli
   assert.deepEqual((await fixture(true)).intervals, []);
 });
 
+test("cached activity is recorded during retries and another machine cannot block startup", async () => {
+  const app = await idleProject();
+  const [one, two] = app.spaces;
+  app.failures.add("sync:local");
+  app.machines.push({ name: "office", layout: "ready" });
+  app.failures.add("sync:office");
+  app.restart();
+  one.active = false;
+  two.active = true;
+  app.render();
+  app.screen.now += 40000;
+  one.active = true;
+  two.active = false;
+  app.render();
+  assert.equal(app.activity().two.reason, "focus");
+  app.screen.now += 24 * hour;
+  app.failures.delete("sync:local");
+  app.render();
+  await settle(app);
+  assert.deepEqual(two.tabs.map(t => t.name), ["Suspended"]);
+});
+
 test("selected, ordinary, offline, busy and unread projects stay awake without launching checks", async () => {
   for (const [reason, protect] of Object.entries({
     selected(app, two) { app.spaces[0].active = false; two.active = true; app.screen.active = false; },
@@ -1076,6 +1114,17 @@ test("modified, missing or unresponsive editors leave the original tabs and hook
   }
 });
 
+test("a failed Core document write cancels suspension before closing any programs", async () => {
+  const app = await idleProject();
+  app.failures.add("document");
+  app.intervals[0].tick();
+  await settle(app);
+  assert.equal(app.snooze.suspended().two, undefined);
+  assert.deepEqual(app.spaces[1].tabs.map(t => t.id), ["other"]);
+  assert.ok(!app.calls.some(([name, args]) => name === "tab.close" && args.confirmed));
+  assert.ok(app.calls.some(([name, args]) => name === "notify" && /tab list/.test(args.body)));
+});
+
 test("a change during the editor check cancels suspension and removes only the placeholder", async () => {
   for (const change of ["visit", "keep", "agent", "task", "new editor", "activity"]) {
     const app = await idleProject("nvim");
@@ -1157,6 +1206,24 @@ test("palette Unsnooze ends the snooze without requesting a wake", async () => {
   await settle(app);
   assert.deepEqual(app.snooze.suspended().one, snapshot);
   assert.deepEqual(space.tabs.map(t => t.name), ["Suspended"]);
+});
+
+test("a space missing from one layout update keeps its shared recovery plan and snooze", async () => {
+  const app = await fixture();
+  await app.command(suspendCommand(app, null));
+  await settle(app);
+  const space = app.spaces.shift();
+  app.render();
+  assert.ok(app.snooze.suspended().one);
+  app.spaces.unshift(space);
+  app.timers.pop()();
+  assert.ok(app.snooze.suspended().one);
+  assert.equal(app.snooze.snoozes().schedule, null);
+  app.spaces.shift();
+  app.render();
+  app.timers.pop()({ notify: app.render });
+  assert.equal(app.snooze.suspended().one, undefined);
+  assert.equal(app.snooze.snoozes().schedule, undefined);
 });
 
 test("a worktree suspended in place stays asleep across restarts and visits until Wake up", async () => {
@@ -1267,6 +1334,7 @@ test("manual wake during a slow suspend hook waits for cleanup and restores once
   await settle(app);
   assert.deepEqual(app.spaces[0].tabs.map(t => t.name), ["Suspended"]);
   finish({ code: 0 });
+  await new Promise(setImmediate); // Let the queued wake request the placeholder close.
   await settle(app);
   assert.equal(app.snooze.suspended().one, undefined);
   assert.equal(app.spaces[0].tabs.length, 1);
@@ -1370,6 +1438,19 @@ test("suspension closes tabs before the remote hook and waits for Wake up after 
   assert.equal(app.executions.filter(([cmd]) => cmd === "bash").length, 1);
 });
 
+test("wake keeps the recovery plan until the placeholder has actually closed", async () => {
+  const app = await fixture();
+  await app.command(suspendCommand(app));
+  await settle(app);
+  const placeholder = app.spaces[0].tabs[0];
+  await app.command("restore@one");
+  assert.equal(app.snooze.suspended().one.tab, placeholder.id);
+  assert.equal(app.spaces[0].tabs.length, 2);
+  await settle(app);
+  assert.equal(app.snooze.suspended().one, undefined);
+  assert.equal(app.spaces[0].tabs.length, 1);
+});
+
 test("manual background wake retries missing tabs without stealing focus or reading ordinary project configs", async () => {
   const app = await fixture(false, [{ id: "original", active: true }, { id: "tool", name: "git", named: true }], false);
   const [space, other] = app.spaces;
@@ -1385,7 +1466,7 @@ test("manual background wake retries missing tabs without stealing focus or read
   assert.equal(space.tabs.length, 2);
   app.failures.clear();
   await app.command("restore@one");
-  app.flush();
+  await settle(app);
   assert.equal(space.tabs.length, 2);
   assert.equal(creations(app).filter(tab => !tab.name).length, 1);
   assert.deepEqual(app.reads, []);

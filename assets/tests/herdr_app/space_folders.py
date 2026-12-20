@@ -100,6 +100,9 @@ def main():
     def assignments():
         return json.loads((root / "app/shared.json").read_text()).get("pbogut.folders.assignments", {})
 
+    def document():
+        return json.loads(call("node", str(root / "app/mods/pbogut-tabs/documents.mjs"), "{}"))["value"] or {}
+
     def assignment_key(*parts):
         return json.dumps(parts, separators=(",", ":"))
 
@@ -230,11 +233,17 @@ def main():
             call("xdotool", "mousemove", "219", "61", "click", "1")
             wait(lambda: selected_top("empty-hidden-again") == before, "The toggle hides empty folders again")
             names = {space["folder"]: space["name"] for space in app("ls")["spaces"]}
-            assert names[str(main_tree)] == "Main name" and names[str(outside)] == "Feature name"
+            assert names[str(main_tree)] == "Pharmacy · main" and names[str(outside)] == "Pharmacy · feature"
+            for folder in (main_tree, outside):
+                wait(lambda: document()["names"][opened[str(folder)]].get("name") == names[str(folder)],
+                     "Core confirms the automatic project name")
             drag(120, 239)
             moved_order = [str(personal), str(main_tree), str(outside), str(notes)]
             wait(lambda: [s["folder"] for s in app("ls")["spaces"]] == moved_order,
                  "Dropping one worktree onto other moves both siblings")
+            project_key = assignment_key(None, str(project / ".bare"))
+            wait(lambda: document().get("assignments", {}).get(project_key) == "other",
+                 "Core saves the worktrees' shared folder assignment")
             call("herdr-app", "shot", str(root / "manual-other.png"))
 
             app("do", "window.close")
@@ -282,7 +291,6 @@ def main():
             call("hc", "send", scratch["terminal"], f"cd {notes}")
             wait(lambda: next(s for s in app("ls")["spaces"] if s["id"] == scratch["space"])["name"] == notes.name,
                  "The ordinary space's stock name follows its live directory")
-            project_key = assignment_key(None, str(project / ".bare"))
             scratch_key = assignment_key(None, "space", scratch["space"])
             drag_to_other(scratch["space"], [opened[str(notes)], opened[str(personal)]])
             wait(lambda: assignments().get(scratch_key) == "other", "An ordinary drop records only its space ID")

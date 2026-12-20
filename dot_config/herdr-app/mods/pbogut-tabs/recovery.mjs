@@ -31,7 +31,8 @@ export function core(method, params) {
       if (end < 0) return;
       try {
         const response = JSON.parse(input.slice(0, end));
-        finish(response.error ? new Error(response.error.message) : null, response.result);
+        const error = response.error;
+        finish(error ? Object.assign(new Error(error.message), { kind: error.data?.kind }) : null, response.result);
       } catch (error) {
         finish(error);
       }

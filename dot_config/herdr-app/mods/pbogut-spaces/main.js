@@ -154,6 +154,7 @@ export default class Spaces extends View {
     this.at = {}; // space -> its where() at the last look
     this.watching = new Map(); // local repos' pending folder watches
     this.projects = new Map(); // configured machine/folder -> { name, root, directory }
+    this.nameTargets = new Map();
     this.projectReloads = new Set();
     // Spaces made while this runs wait (at most a moment) for their git, so a
     // worktree appears under its repo instead of jumping there.
@@ -673,26 +674,53 @@ export default class Spaces extends View {
         continue;
       const branch = this.git[key]?.branch;
       const name = branch ? `${project.name} · ${shortBranch(branch)}` : project.name;
-      // Strings are confirmed automatic names, null is a manual override.
-      // Finish the outstanding rename even if the desired branch has changed.
+      // Picker labels and older confirmed names are strings. Null means manual.
       const previous = saved[w.id];
-      const expected = previous === undefined ? project.pickerName : (previous?.to ?? previous);
+      const expected = previous === undefined ? project.pickerName : (previous?.to ?? previous?.name ?? previous);
       const current = w.named === false ? "" : w.name;
+      const last = this.nameTargets.get(w.id);
       if (previous?.to && current === previous.from) {
         if (Date.now() - previous.at < 1000) continue;
         updates[w.id] = { ...previous, at: Date.now() };
-        run("space.rename", { id: w.id, name: previous.to });
-      } else if (current && current !== expected) {
-        if (previous !== null) updates[w.id] = null;
-      } else if (current !== name) {
-        updates[w.id] = { from: current, to: name, at: Date.now() };
-        run("space.rename", { id: w.id, name });
-      } else if (previous !== name) {
-        updates[w.id] = name;
+        continue;
       }
+      if (current && current !== expected) {
+        // The confirmation may beat the layout to this window. Once we've
+        // seen the new name, a rename back to the old one is a manual edit.
+        if (previous === null) continue;
+        if (last?.current !== expected && (current === previous?.from || current === last?.current)) {
+          this.nameTargets.set(w.id, { current, name });
+          continue;
+        }
+        updates[w.id] = null;
+        continue;
+      }
+      this.nameTargets.set(w.id, { current, name });
+      // Don't undo a peer's rename using an unchanged local Git result.
+      if (current !== name && (!current || last?.name !== name))
+        updates[w.id] = { from: current, to: name, at: Date.now() };
+      else if (previous?.to) updates[w.id] = { from: previous.from, name: current };
+      else if (previous === undefined) updates[w.id] = current;
     }
+    // The tab controller issues the rename after Core accepts this intent.
     if (Object.keys(updates).length)
       setShared("pbogut.projects.names", { ...saved, ...updates });
+  }
+
+  adoptAssignments(sp) {
+    const saved = { ...shared(ASSIGNMENTS) };
+    if (!Object.keys(saved).length) return;
+    let changed = false;
+    for (const space of sp) {
+      const old = spaceAssignmentKey(space.machine, space.id);
+      if (!Object.hasOwn(saved, old) || !isProject(space)) continue;
+      const key = this.folderKey(space);
+      if (!key) continue; // Wait for the Git common directory.
+      saved[key] ??= saved[old];
+      delete saved[old];
+      changed = true;
+    }
+    if (changed) setShared(ASSIGNMENTS, saved);
   }
 
   // Spaces in folder order, each worktree space under its main checkout's.
@@ -701,6 +729,7 @@ export default class Spaces extends View {
     const sp = spaces().filter(available().space),
       ps = panes();
     this.syncProjectNames(sp, ps);
+    this.adoptAssignments(sp);
     const ready = (w) =>
       this.shown.has(w.id) ||
       where(w, ps) in this.git ||
