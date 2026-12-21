@@ -539,14 +539,14 @@ export default class Spaces extends View {
         pending.cancel();
       }
     const due = new Set([...keys].filter((k) => !(k in this.git)));
-    // A remote roll-up can move the parent too, without a local Git event.
+    // A remote roll-up changes the parent and its other children's counts too.
     for (const [key, child] of projects) {
       const previous = this.worktrees.get(key);
-      if (previous === undefined || rollUpTip(child) !== rollUpTip(previous)) due.add(key);
-      if (child?.lastRollUp && child.lastRollUp.childTip !== previous?.lastRollUp?.childTip) {
-        const parent = sp.find(s => s.id === child.parentSpace);
-        if (parent?.folder) due.add(projectKey(parent));
-      }
+      if (previous === undefined || rollUpTip(child) !== rollUpTip(previous) ||
+          child?.operation?.state !== previous?.operation?.state ||
+          child?.lastUpdate?.childTip !== previous?.lastUpdate?.childTip) due.add(key);
+      if (child?.lastRollUp && child.lastRollUp.childTip !== previous?.lastRollUp?.childTip)
+        this.sameRepo(key, keys).forEach(k => due.add(k));
     }
     this.worktrees = projects;
     for (const [id, k] of Object.entries(at))
@@ -697,32 +697,43 @@ export default class Spaces extends View {
       // The repo's own .git folder names it; a worktree's top differs from it.
       const top = r.stdout.replace(/\n$/, ""),
         repo = common.stdout.replace(/\n$/, "");
-      const [branch, counts] = await both(
+      const counts = async ref => {
+        const result = await exec("git", ["rev-list", "--left-right", "--count", `HEAD...${ref}`, "--"], { cwd, on });
+        const [ahead, behind] = result.code === 0 ? result.stdout.trim().split(/\s+/).map(Number) : [0, 0];
+        return { ahead, behind };
+      };
+      const [branch, upstream] = await both(
         exec("git", ["symbolic-ref", "-q", "HEAD"], { cwd, on }),
-        exec("git", ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], { cwd, on }),
+        counts("@{upstream}"),
       );
       const name = repo.endsWith("/.git")
         ? base(repo.slice(0, -5))
         : base(repo).replace(/\.git$/, "");
-      const [ahead, behind] =
-        counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
       const info = {
         name,
         branch:
           branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)",
-        ahead,
-        behind,
+        ...upstream,
         repo: JSON.stringify([on, repo]),
         linked: repo !== `${top}/.git`,
       };
       if (this.worktrees.has(key)) {
-        const result = await exec("sh", ["-c", 'exec "$HOME/.scripts/herdr-app-child-worktree" identity'], { cwd, on });
-        if (result.code === 0) info.identity = JSON.parse(result.stdout);
         const child = this.worktrees.get(key);
-        const tip = rollUpTip(child);
-        if (tip && info.identity === child.identity && info.branch === child.branch && repo === child.commonDir) {
-          const check = await exec("sh", ["-c", checkRollUp, "herdr", tip, `refs/heads/${child.parentBranch}`], { cwd, on });
-          if (check.code === 0) info.rolledUpTip = tip;
+        const parent = child && info.branch === child.branch && repo === child.commonDir
+          ? `refs/heads/${child.parentBranch}` : null;
+        const [result, relative] = await both(
+          exec("sh", ["-c", 'exec "$HOME/.scripts/herdr-app-child-worktree" identity'], { cwd, on }),
+          parent ? counts(parent) : null,
+        );
+        if (result.code === 0) info.identity = JSON.parse(result.stdout);
+        if (parent && info.identity === child.identity) {
+          // Ordinary spaces at the same path still compare against their upstream.
+          info.parentCounts = relative;
+          const tip = rollUpTip(child);
+          if (tip) {
+            const check = await exec("sh", ["-c", checkRollUp, "herdr", tip, parent], { cwd, on });
+            if (check.code === 0) info.rolledUpTip = tip;
+          }
         }
       }
       this.git[key] = info;
@@ -883,7 +894,8 @@ export default class Spaces extends View {
     }
     return out.map((r, i) => {
       const [state, indicator] = progress(r.worktree, r.w.status, r.checkout);
-      return { ...r, i, indicator, worktreeProgress: state, worktreeTip: worktreeTip(r, state) };
+      const counts = (r.worktree && r.checkout.parentCounts) ?? r.g;
+      return { ...r, i, counts, indicator, worktreeProgress: state, worktreeTip: worktreeTip(r, state) };
     }).filter((r) => this.shown.has(r.w.id));
   }
 
@@ -1366,7 +1378,7 @@ export default class Spaces extends View {
     const snapshot = [null, ...remote].flatMap((machine) =>
       rows
         .filter((r) => (r.w.machine ?? null) === machine)
-        .map(({ w, g, tree, folder, snooze, worktree, worktreeProgress, worktreeTip, worktreeSearchText, ancestors }) => ({
+        .map(({ w, g, counts, tree, folder, snooze, worktree, worktreeProgress, worktreeTip, worktreeSearchText, ancestors }) => ({
           id: w.id,
           name: this.name(w),
           ...(worktree ? {
@@ -1382,8 +1394,8 @@ export default class Spaces extends View {
           tree,
           icon: this.icon(w, tree, t),
           branch: g?.branch ?? "",
-          ahead: g?.ahead ?? 0,
-          behind: g?.behind ?? 0,
+          ahead: counts?.ahead ?? 0,
+          behind: counts?.behind ?? 0,
         })),
     );
     if (JSON.stringify(shared("pbogut.spaces.rows")) !== JSON.stringify(snapshot)) {
@@ -1392,9 +1404,12 @@ export default class Spaces extends View {
   }
 
   // The full Git branch remains available on hover; only its display is shortened.
-  gitTail(g, t, showBranchTooltip, shownBranch, worktree) {
-    const raw = g.branch ?? "(detached)";
+  gitTail({ g, counts = g, worktree }, t, showBranchTooltip, shownBranch) {
+    const raw = g?.branch ?? "(detached)";
     const branch = shortBranch(raw);
+    const arrows = [];
+    if (counts.ahead > 0) arrows.push(div().flex_none().text_color(t.ansi2).child(`↑${counts.ahead}`));
+    if (counts.behind > 0) arrows.push(div().flex_none().text_color(t.ansi1).child(`↓${counts.behind}`));
     return h_flex()
       .flex_auto()
       .min_w(worktree ? 0 : SIDE_MIN)
@@ -1404,13 +1419,8 @@ export default class Spaces extends View {
       .items_center()
       .text_size(11.5)
       .text_color(t.branch ?? t.dim)
-      .when(g.ahead > 0, (el) =>
-        el.child(div().flex_none().text_color(t.ansi2).child(`\u2191${g.ahead}`)),
-      )
-      .when(g.behind > 0, (el) =>
-        el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)),
-      )
-      .when(raw !== shownBranch, el => el.child(
+      .children(worktree ? arrows.reverse() : arrows)
+      .when(g && raw !== shownBranch, el => el.child(
         div()
           .min_w(0)
           .truncate()
@@ -1427,8 +1437,10 @@ export default class Spaces extends View {
     const { w, g, checkout, project, tree, snooze, asleep, worktree, childrenKey, ancestors } = row;
     const tip = row.worktreeTip;
     const on = this.isSelected(w);
-    const branch = project && !worktree ? checkout?.branch : null;
-    const name = worktree?.name ?? (branch ? shortBranch(branch) : this.name(w));
+    // Outside the parent group, keep the parent prefix on the left so that
+    // children with the same short name are still distinguishable.
+    const branch = worktree?.branch ?? (project ? checkout?.branch : null);
+    const name = worktree && tree ? worktree.name : branch ? shortBranch(branch) : this.name(w);
     const nested = tree || project;
     const icon = this.icon(w, nested, t);
     const folded = this.childrenFolded.has(childrenKey);
@@ -1465,7 +1477,7 @@ export default class Spaces extends View {
           .when(asleep, (el) => el.child(sleepIcon(t, 14)))
           .when(isSnoozed(snooze), (el) => el.child(snoozeClock(t, 13)))
           .when(snooze === RETURNED, (el) => el.child(returnBell(t, 13)))
-          .child(g ? this.gitTail(g, t, !tip, branch ?? (tree && worktree?.branch), worktree) : div().flex_1())
+          .child(g || row.counts ? this.gitTail(row, t, !tip, branch) : div().flex_1())
           .when(row.indicator, el => el.child(worktreeIndicator(t, row.indicator)))
           .when(childrenKey, el => el.child(
             h_flex()

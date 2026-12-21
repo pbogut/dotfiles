@@ -450,6 +450,18 @@ test("child worktrees follow the recorded parent, fold locally and reveal on sel
   assert.equal(rows()[2].childName, "tax");
   assert.equal(rows()[2].name, "Store");
   assert.equal(rows()[2].branch, "");
+  const checkout = app.view.git[JSON.stringify([null, tax.folder])];
+  checkout.ahead = 7;
+  checkout.parentCounts = { ahead: 4, behind: 6 };
+  tax.status = "blocked";
+  tree = app.view.render(app.cx);
+  const text = el => typeof el === "string" ? [el] : el.nodes.flatMap(text);
+  assert.deepEqual(text(find(tree, "space-a")), ["tax", "↓6", "↑4", "!"]);
+  assert.deepEqual([rows()[2].behind, rows()[2].ahead], [6, 4], "Counts follow the child after cd");
+  assert.equal(rows().find(r => r.id === "ordinary").ahead, 7, "An ordinary space here still uses its upstream");
+  delete checkout.parentCounts;
+  delete checkout.ahead;
+  delete tax.status;
   assert.match(rows()[2].worktreeSearchText, /Cart redesign/);
   assert.match(find(tree, "space-a").attrs.tooltip[0], /cart--tax\n\/repo\/cart--tax\nParent: cart\n\/repo\/cart/);
   app.state.panes = [];
@@ -501,6 +513,10 @@ test("child rows keep progress details on hover and use the Agents spinner and b
   const tick = render();
   assert.deepEqual(tick.nodes, ["✓"]);
   assert.equal(tick.attrs.text_color[0], "green");
+  app.view.git[JSON.stringify([null, space.folder])].parentCounts = { ahead: 0, behind: 3 };
+  const text = el => typeof el === "string" ? [el] : el.nodes.flatMap(text);
+  assert.deepEqual(text(app.view.row(app.view.ordered()[0], theme)).slice(1), ["cart--tax", "↓3", "✓"],
+    "With the parent closed, its branch prefix stays on the left");
   for (const state of ["rebasing", "verified", "stopped", "waiting-for-parent", "retry-limit",
     "needs-verification", "verification-failed"]) {
     child.operation = { state };
@@ -527,7 +543,7 @@ test("child rows keep progress details on hover and use the Agents spinner and b
   child.archived = { childTip: "tip" };
   const archived = app.view.ordered()[0];
   assert.equal(archived.indicator, undefined);
-  const name = app.view.row(archived, theme).nodes[0].nodes.find(cell => cell.nodes.includes("tax"));
+  const name = app.view.row(archived, theme).nodes[0].nodes.find(cell => cell.nodes.includes("cart--tax"));
   assert.equal(name.attrs.text_color[0], "dim");
 });
 

@@ -278,6 +278,10 @@ exec node "$0.cjs" "$@"
                 env=env, cwd=cwd, timeout=15, text=True)
             return json.loads(output)
 
+        def row(path):
+            target = space(path)["id"]
+            return next((r for r in rows(viewer) if r["id"] == target), {})
+
         git("config", "user.name", "Test")
         git("config", "user.email", "test@example.invalid")
         (child / "tax").write_text("tax")
@@ -285,9 +289,9 @@ exec node "$0.cjs" "$@"
         call(env, "git", "-C", str(child), "commit", "-m", "Tax")
         waiting = integrate("roll-up", checks=[["test", "-f", "tax"]])
         assert waiting["state"] == "waiting-for-parent", waiting
-        wait(lambda: any(row.get("childName") == "tax-rate" and row["id"] == space(child)["id"] and
-                         row.get("worktreeProgress") == "Waiting for parent" for row in rows(viewer)),
-             "The sidebar shows the waiting operation")
+        wait(lambda: row(child).get("worktreeProgress") == "Waiting for parent" and row(child).get("ahead") == 1,
+             "The waiting child is one commit ahead of its immediate parent")
+        call(viewer, "herdr-app", "shot", str(root / f"{env['HC_SESSION']}-waiting.png"))
         unchanged()
         git("add", "tracked", "wip")
         git("commit", "-m", "Checkpoint")
@@ -306,13 +310,11 @@ exec node "$0.cjs" "$@"
         wait(lambda: shared(viewer, "pbogut.projects.forks").get(key, {}).get("lastRollUp") == rolled,
              "The viewing client receives the roll-up from the owning Core")
 
-        def row(path):
-            target = space(path)["id"]
-            return next((r for r in rows(viewer) if r["id"] == target), {})
-
         wait(lambda: row(child).get("worktreeProgress") == "Rolled up",
              "The sidebar replaces the waiting operation with the completed roll-up")
         assert "Rolled up" in row(child)["worktreeTip"]
+        assert row(child)["ahead"] == row(child)["behind"] == 0
+        wait(lambda: row(sibling).get("behind") == 2, "Rolling up a child updates its sibling's counts")
         call(viewer, "herdr-app", "shot", str(root / f"{env['HC_SESSION']}-rolled-up.png"))
 
         def lifecycle(path, action):
@@ -383,8 +385,9 @@ exec node "$0.cjs" "$@"
             assert result["state"] == "rolled-up" and (target / "cents").read_text() == "checked"
             wait(lambda: row(path).get("worktreeProgress") == "Rolled up", f"Show the roll-up of {path.name}")
             if target == child:
-                wait(lambda: row(child).get("childName") and not row(child).get("worktreeProgress"),
-                     "Receiving a grandchild's commit clears the previous roll-up")
+                wait(lambda: row(child).get("ahead") == 1 and not row(child).get("worktreeProgress"),
+                     "Receiving a grandchild's commit puts the child ahead of its own parent")
+                assert row(grandchild)["ahead"] == row(grandchild)["behind"] == 0
             if target == parent:
                 break
             assert not (parent / "cents").exists()

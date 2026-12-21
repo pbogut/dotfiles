@@ -425,9 +425,15 @@ resending the work.
 ### Navigate child worktrees
 
 The Spaces sidebar lists each child worktree under its parent worktree by
-its short name, such as `tax-rate`. Hover over it for both full branch names
-and paths. Herdr uses the relationship saved on the owning Core. A `--` in
+its short name, such as `tax-rate`. When the child appears on its own, the
+name includes the parent prefix, as in `cart--tax-rate`. Hover over it for both
+full branch names and paths. Herdr uses the relationship saved on the owning Core. A `--` in
 an ordinary branch name has no special effect.
+
+The arrows on the right compare the child with its immediate parent branch.
+For example, `↓6 ↑4` means the parent has six commits the child lacks and
+the child has four commits to roll up. Zero counts stay hidden. The status
+icon follows the counts. Ordinary spaces still compare with their upstream.
 
 Click the chevron on any parent row, or select it and run **Toggle child
 worktrees** from the palette. Each client remembers its own folds at each

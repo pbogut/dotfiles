@@ -217,11 +217,13 @@ test("the sidebar checks the last roll-up against the child checkout and its par
   await git(root, "commit", "--allow-empty", "-m", "Base");
   await git(root, "worktree", "add", "-b", branch, folder);
   const space = { id: "desk/a", machine: "desk", folder, active: true };
+  const parent = { id: "desk/p", machine: "desk", folder: root };
   const child = { space: space.id, folder, branch, name: "tax", identity: "child", commonDir: join(root, ".git"),
-    parentSpace: "desk/p", parentBranch, parentFolder: root };
-  const app = await fixture([space], async (bin, args, { cwd, on }) => {
+    parentSpace: parent.id, parentBranch, parentFolder: root, parentProject: root, parentIdentity: "parent" };
+  const app = await fixture([parent, space], async (bin, args, { cwd, on }) => {
     assert.equal(on, "desk");
-    if (bin === "sh" && args[1].includes("herdr-app-child-worktree")) return { code: 0, stdout: '"child"' };
+    if (bin === "sh" && args[1].includes("herdr-app-child-worktree"))
+      return { code: 0, stdout: cwd === root ? '"parent"' : '"child"' };
     try {
       return { code: 0, ...await execute(bin, args, { cwd, env }) };
     } catch (error) {
@@ -229,32 +231,38 @@ test("the sidebar checks the last roll-up against the child checkout and its par
     }
   });
   const publish = change => app.shared.set("pbogut.projects.forks", { tax: { ...child, ...change } });
+  const row = () => app.view.ordered().find(r => r.w.id === space.id);
+  const cells = () => text(app.view.row(row(), {}));
   const label = async (elapsed = 60_001) => {
     app.state.now += elapsed;
     await app.refresh();
-    return text(app.view.row(app.view.ordered()[0], {})).includes("✓");
+    return cells().includes("✓");
   };
   publish({});
   assert.equal(await label(), false, "A fresh checkout has no roll-up");
+  assert.deepEqual(cells(), ["tax"]);
   const tracked = join(folder, "tracked");
   await writeFile(tracked, "tax");
   await git(folder, "add", "tracked");
   await git(folder, "commit", "-m", "Tax");
   const childTip = (await git(folder, "rev-parse", "HEAD")).stdout.trim();
+  await label();
+  assert.deepEqual(cells(), ["tax", "↑1"], "Unpublished child commits count against the parent");
   await git(root, "merge", "--ff-only", branch);
   child.lastRollUp = { state: "rolled-up", childTip };
   publish({});
   assert.equal(await label(250), true, "Core updates trigger a refresh before the Git fallback");
   space.status = "working";
-  assert.equal(app.view.ordered()[0].worktreeProgress, "Working");
+  assert.equal(row().worktreeProgress, "Working");
   space.status = "idle";
   publish({ operation: { state: "needs-verification" } });
-  assert.equal(app.view.ordered()[0].worktreeProgress, "Review and verify");
+  assert.equal(row().worktreeProgress, "Review and verify");
   publish({ archived: { childTip } });
-  assert.equal(app.view.ordered()[0].worktreeProgress, "Archived");
+  assert.equal(row().worktreeProgress, "Archived");
   publish({});
   await git(root, "commit", "--allow-empty", "-m", "Later parent work");
   assert.equal(await label(), true);
+  assert.deepEqual(cells(), ["tax", "↓1", "✓"]);
   await writeFile(join(folder, "new"), "draft");
   assert.equal(await label(5_001), false, "Editor saves in the active checkout clear the label");
   await rm(join(folder, "new"));
@@ -266,12 +274,20 @@ test("the sidebar checks the last roll-up against the child checkout and its par
   assert.equal(await label(), true);
   await git(folder, "switch", "-c", "experiment");
   assert.equal(await label(), false, "Another branch at the same commit is unrelated");
+  assert.deepEqual(cells(), ["tax", "experiment"], "A different branch keeps its own Git information");
   await git(folder, "switch", branch);
   await git(root, "reset", "--hard", "HEAD~2");
   assert.equal(await label(), false, "Parent history no longer includes the roll-up");
   await git(root, "merge", "--ff-only", branch);
   await git(folder, "commit", "--allow-empty", "-m", "More work");
   assert.equal(await label(), false, "A clean child with a new commit needs another roll-up");
+  await git(root, "commit", "--allow-empty", "-m", "Parent work");
+  await git(root, "commit", "--allow-empty", "-m", "More parent work");
+  space.status = "blocked";
+  await label();
+  assert.deepEqual(cells(), ["tax", "↓2", "↑1", "!"]);
+  space.status = "working";
+  assert.deepEqual(cells(), ["tax", "↓2", "↑1"], "Activity keeps both counts visible");
 });
 
 test("lookups distinguish machines, share folder caches and retry only on explicit reload", async () => {
