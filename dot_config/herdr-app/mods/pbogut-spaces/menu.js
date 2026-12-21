@@ -169,6 +169,9 @@ export default class SpaceMenu {
     return [
       ...(assigned ? [["Use matching rules", "folder.reset", {}, "folder"]] : []),
       ["Rename", "space.rename", { id }, "square-pen"],
+      ...(project && fork
+        ? [["Go to parent", `pbogut-tabs.go-to-parent@${id}`, {}, "git-branch"]]
+        : []),
       ...(project && !fork && this.projectGit
         ? [["New child worktree", `pbogut-tabs.new-child-worktree@${id}`, {}, "git-branch"]]
         : []),

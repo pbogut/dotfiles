@@ -43,7 +43,7 @@ exec node "$0.cjs" "$@"
         return app(viewer, *args)
 
     def keys(*args):
-        call(viewer, "xdotool", "key", "--clearmodifiers", *args)
+        call(viewer, "xdotool", "key", "--clearmodifiers", "--delay", "80", *args)
 
     def enter(text):
         call(viewer, "xdotool", "type", "--clearmodifiers", text)
@@ -60,6 +60,30 @@ exec node "$0.cjs" "$@"
 
     def records(env):
         return list(document(env).get("forks", {}).values())
+
+    def shared(env, key):
+        state = json.loads((Path(env["HERDR_APP_HOME"]) / "shared.json").read_text())
+        return state.get(key, [])
+
+    def rows(env):
+        return shared(env, "pbogut.spaces.rows")
+
+    def hints(env):
+        return set(shared(env, "pbogut.spaces.hintTargets"))
+
+    def nested(env, parent_id, children):
+        visible = rows(env)
+        index = next((i for i, row in enumerate(visible) if row["id"] == parent_id), None)
+        if index is None:
+            return False
+        group = visible[index + 1:index + 3]
+        return ([row["tree"] for row in group] == ["├─", "└─"] and
+                {row["id"]: row.get("childName") for row in group} == children and
+                all("cart" in row.get("worktreeSearchText", "") for row in group))
+
+    def close(folder):
+        ui("do", "space.close", json.dumps({"id": space(folder)["id"], "confirmed": True}))
+        wait(lambda: not space(folder), f"Closed {folder}")
 
     def exercise(env, machine):
         home = Path(env["HOME"])
@@ -181,12 +205,75 @@ exec node "$0.cjs" "$@"
         assert (repo / "log").read_text().splitlines().count(str(sibling)) == 1
         unchanged()
         assert all(f["parentSpace"] == record["parentSpace"] for f in records(env))
+        def child_names():
+            return {space(child)["id"]: "tax-rate", space(sibling)["id"]: "receipt"}
+
+        children = child_names()
+        wait(lambda: nested(viewer, original, children), "Both children follow their parent")
+        call(viewer, "herdr-app", "shot", str(root / f"{env['HC_SESSION']}-tree.png"))
+        ui("do", "pbogut-tabs.go-to-parent")
+        wait(lambda: space(parent)["active"], "Select the open parent")
+        ui("do", "pbogut-spaces.toggle-children")
+        wait(lambda: children.keys().isdisjoint(hints(viewer)), "Folding hides child hints")
+        keys("ctrl+shift+Page_Down")
+        wait(lambda: ui("status")["space"] in children, "Keyboard cycling reaches a folded child")
+        wait(lambda: children.keys() <= hints(viewer), "Switching to a child reveals the group")
+        ui("do", "pbogut-tabs.go-to-parent@" + space(sibling)["id"])
+        wait(lambda: space(parent)["active"], "Context menu targets a specific child")
+        close(parent)
+        wait(lambda: {row["id"] for row in rows(viewer) if not row["tree"]} >= children.keys(),
+             "Children remain reachable after closing the parent")
+        ui("do", "pbogut-tabs.go-to-parent@" + space(child)["id"])
+        wait(lambda: tabs(parent) == ["shell"], "Reopen the original parent")
+        reopened = space(parent)["id"]
+        assert reopened != original
+        wait(lambda: nested(viewer, reopened, children), "The new parent space adopts both children")
+        wait(lambda: {f["parentSpace"] for f in records(env)} == {reopened.split("/")[-1]},
+             "Core stores the new parent ID for both siblings")
+        close(sibling)
+        call(env, "git", "-C", str(sibling), "switch", "-c", "experiment")
+        ui("do", "pbogut-tabs.project@" + quote(json.dumps({**project, "folder": str(sibling)}), safe=""))
+        wait(lambda: tabs(sibling) == ["shell"], "Reopen a child through the project controller")
+        children = child_names()
+        wait(lambda: nested(viewer, reopened, children), "Reopened child reattaches to the same parent")
+        call(env, "git", "-C", str(sibling), "switch", sibling.name)
+        ui("do", "pbogut-tabs.go-to-parent@" + space(sibling)["id"])
+        wait(lambda: space(parent)["active"], "Child can navigate after switching back")
+        ui("do", "space.select", "--id", space(sibling)["id"])
+        wait(lambda: space(sibling)["active"], "Return to the child")
+        if not machine:
+            ui("do", "space.select", "--id", reopened)
+            ui("do", "pbogut-keys.snooze-current")
+            wait(lambda: "pbogut-spaces" in ui("status")["overlays"], "Snooze picker opens")
+            keys("f", "c")
+            wait(lambda: tabs(parent) == ["Suspended"] and reopened not in hints(viewer),
+                 "Snoozed parent is suspended and hidden")
+            wait(lambda: children.keys() <= hints(viewer), "Unsnoozed children stay visible")
+            ui("do", "space.select", "--id", space(child)["id"])
+            ui("do", "pbogut-tabs.go-to-parent")
+            wait(lambda: space(parent)["active"], "Select a hidden parent without waking it")
+            assert tabs(parent) == ["Suspended"]
+            ui("do", "pbogut-tabs.unsnooze")
+            wait(lambda: nested(viewer, reopened, children), "Unsnoozed parent regains its children")
+            ui("do", "pbogut-tabs.wake")
+            wait(lambda: tabs(parent) == ["shell"], "Wake restores the parent shell")
+        assert (sibling / "local").read_text() == "keep this"
+        unchanged()
+        if not machine:
+            # Change branches only after the byte-for-byte parent checks above.
+            enter("git switch -c payouts")
+            wait(lambda: git("branch", "--show-current") == "payouts", "Parent switches branches")
+            wait(lambda: {row["id"] for row in rows(viewer) if not row["tree"]} >= children.keys(),
+                 "Changing the parent branch separates the original children")
+            enter("git switch " + branch)
+            wait(lambda: nested(viewer, reopened, children), "Switching back restores the original group")
         assert not ui("status")["errors"]
+        return reopened, children
 
     display = subprocess.Popen(["Xvfb", "-displayfd", "1", "-screen", "0", "1200x800x24", "-nolisten", "tcp"],
                                stdout=subprocess.PIPE, text=True)
     viewer["DISPLAY"] = ":" + display.stdout.readline().strip()
-    process = None
+    process = peer = None
     try:
         via = shlex.join(["env", "-i", *[f"{k}={v}" for k, v in host.items()], "/bin/sh", "-c"])
         call(viewer, "hc", "machine", "add", "--via", via, "--name", "desk", "--session", "host")
@@ -197,9 +284,43 @@ exec node "$0.cjs" "$@"
             ui("do", "layout.switch", "--name", "pbogut")
             ui("do", "space.new", "--folder", viewer["HOME"], "--machine", "")
             exercise(viewer, None)
-            exercise(host, "desk")
+            parent, children = exercise(host, "desk")
             assert len(records(viewer)) == 2
-            print("PASS: local and remote child worktrees, collisions, dirty parent, lost reply and setup retry.")
+            host["DISPLAY"] = viewer["DISPLAY"]
+            peer = subprocess.Popen(["herdr-app"], env=host, stdout=log, stderr=log)
+            call(host, "xdotool", "search", "--sync", "--pid", str(peer.pid))
+            app(host, "do", "layout.switch", "--name", "pbogut")
+            bare = {key.removeprefix("desk/"): name for key, name in children.items()}
+            wait(lambda: nested(host, parent.removeprefix("desk/"), bare), "Host resolves the same tree with bare IDs")
+            app(host, "do", "pbogut-tabs.go-to-parent@" + next(iter(bare)))
+            wait(lambda: app(host, "status")["space"] == parent.removeprefix("desk/"), "Host focuses the parent")
+            app(host, "do", "pbogut-spaces.toggle-children")
+            wait(lambda: bare.keys().isdisjoint(hints(host)), "Host folds its own group")
+            assert children.keys() <= hints(viewer)
+            assert ui("status")["space"] in children
+            assert not app(host, "status")["errors"]
+            peer.terminate()
+            peer.wait(timeout=10)
+            # Simulate interruption after marking the reopened project, before
+            # replacing the former space ID. The next client must verify and repair it.
+            snapshot = json.loads(call(host, "node", str(HELPER), "{}"))
+            saved = next(iter(snapshot["value"]["forks"].values()))
+            current_id = saved["space"]
+            saved["space"] = "closed"
+            assert "version" in json.loads(call(host, "node", str(HELPER), json.dumps(snapshot)))
+            peer = subprocess.Popen(["herdr-app"], env=host, stdout=log, stderr=log)
+            call(host, "xdotool", "search", "--sync", "--pid", str(peer.pid))
+            app(host, "do", "layout.switch", "--name", "pbogut")
+            app(host, "do", "space.select", "--id", parent.removeprefix("desk/"))
+            wait(lambda: document(host)["forks"][saved["id"]]["space"] == current_id,
+                 "Startup repairs the interrupted link in Core")
+            wait(lambda: parent.removeprefix("desk/") in hints(host), "Parent is visible after restart")
+            wait(lambda: bare.keys().isdisjoint(hints(host)), "Host remembers its fold after restart")
+            app(host, "do", "pbogut-keys.space-next")
+            wait(lambda: bare.keys() <= hints(host), "Restarted client can still reveal both children")
+            assert nested(host, parent.removeprefix("desk/"), bare)
+            assert not app(host, "status")["errors"]
+            print("PASS: local and remote creation, recovery, navigation, reopen and two-client child worktrees.")
     except Exception:
         print((root / "app.log").read_text()[-3000:])
         if process and process.poll() is None:
@@ -207,9 +328,10 @@ exec node "$0.cjs" "$@"
             call(viewer, "herdr-app", "shot", str(root / "failure.png"))
         raise
     finally:
-        if process and process.poll() is None:
-            process.terminate()
-            process.wait(timeout=10)
+        for window_process in (peer, process):
+            if window_process and window_process.poll() is None:
+                window_process.terminate()
+                window_process.wait(timeout=10)
         for env in (viewer, host):
             subprocess.run(["hc", "server", "stop"], env=env, timeout=10, stdout=subprocess.DEVNULL)
         display.terminate()

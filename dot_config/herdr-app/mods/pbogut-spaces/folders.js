@@ -59,6 +59,55 @@ export function matchFolder(root, config) {
   return best?.folder ?? config.fallback;
 }
 
+// Explicit children follow their originating project, even in a .bare repository
+// where all checkouts are siblings. Never infer a relationship from a branch name.
+export function nestWorktrees(rows, forks, projects) {
+  const live = new Map(rows.filter(r => projects?.[r.w.id]).map(r => [r.w.id, r]));
+  const children = new Map();
+  for (const record of Object.values(forks ?? {})) {
+    const child = live.get(record.space);
+    if (!child || child.w.folder?.replace(/\/+$/, "") !== record.folder ||
+        !child.checkout || child.checkout.identity !== record.identity) continue;
+    child.worktree = record;
+    const parent = live.get(record.parentSpace);
+    if (!parent || parent === child || (parent.w.machine ?? null) !== (child.w.machine ?? null) ||
+        parent.w.folder?.replace(/\/+$/, "") !== record.parentProject ||
+        !parent.checkout || parent.checkout.identity !== record.parentIdentity ||
+        parent.checkout.branch !== record.parentBranch ||
+        parent.checkout.repo !== JSON.stringify([parent.w.machine ?? null, record.commonDir])) continue;
+    child.parentName = parent.w.name;
+    // Snoozing one space leaves the other in its original folder.
+    if (parent.folder !== child.folder) continue;
+    const key = JSON.stringify([parent.w.machine ?? null, record.parentIdentity, record.parentBranch]);
+    child.childOf = key;
+    parent.childrenKey = key;
+    children.set(child.w.id, parent.w.id);
+  }
+
+  // Keep the normal Git grouping for other linked worktrees. A linked checkout
+  // with children gets its own top-level row so the children stay one level deep.
+  const mains = new Map();
+  for (const r of rows) {
+    if (r.g && !r.g.linked && !r.worktree && !mains.has(r.group)) mains.set(r.group, r.w.id);
+  }
+  const roots = [], groups = new Map();
+  for (const r of rows) {
+    const parent = r.worktree ? children.get(r.w.id)
+      : r.g?.linked && !r.childrenKey && mains.get(r.group);
+    if (!parent) roots.push(r);
+    else {
+      if (!groups.has(parent)) groups.set(parent, []);
+      groups.get(parent).push(r);
+    }
+  }
+  return roots.flatMap(r => {
+    const kids = groups.get(r.w.id) ?? [];
+    // Keep explicit children together, ahead of any ordinary linked worktrees.
+    if (r.childrenKey) kids.sort((a, b) => Number(!!b.childOf) - Number(!!a.childOf));
+    return [{ ...r, tree: null }, ...kids.map((k, i) => ({ ...k, tree: i === kids.length - 1 ? "└─" : "├─" }))];
+  });
+}
+
 // Keep native space indexes in the same order as the foldered sidebar. Retain
 // order inside each folder, including the worktree rows already nested together.
 export function orderFolders(rows, config) {

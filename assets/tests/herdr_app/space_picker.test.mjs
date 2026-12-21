@@ -105,6 +105,15 @@ test("space results follow the sidebar rather than activity, and filtering retai
   assert.deepEqual(app.state.calls, [["close"], ["space.select", "second"]]);
 });
 
+test("a child worktree is searchable by its parent label and short name together", async () => {
+  const app = await picker();
+  Object.assign(app.state.rows[1], { childName: "tax", worktreeSearchText: "tax Cart redesign", tree: "└─" });
+  app.search("redesign TAX");
+  assert.deepEqual(app.ids(), ["second"]);
+  app.submit();
+  assert.deepEqual(app.state.calls, [["close"], ["space.select", "second"]]);
+});
+
 test("live sidebar reordering retains the selected space, and closed rows are removed", async () => {
   const app = await picker();
   app.state.rows.reverse();

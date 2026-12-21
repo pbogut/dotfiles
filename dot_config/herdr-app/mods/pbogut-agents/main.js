@@ -386,6 +386,7 @@ export default class Agents extends View {
           address: a.address,
           name: nameOf(a),
           branch: branchOf(a),
+          worktreeSearchText: spaceRows.get(a.space)?.worktreeSearchText,
           folder: folderOf(a),
           machine: space?.machine ?? null,
           path: space?.folder ?? "",

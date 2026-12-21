@@ -333,6 +333,121 @@ test("picker rows match sidebar machine, folder and worktree order, including fo
     { names: ["personal", "work", "empty", "unfiled", "snoozed"], fallback: "unfiled" });
 });
 
+test("child worktrees follow the recorded parent, fold locally and reveal on selection", async () => {
+  const parent = { id: "p", name: "Cart redesign", folder: "/repo/cart", active: true };
+  const tax = { id: "a", folder: "/repo/cart--tax", tabs: [{ id: "shell" }] };
+  const spaces = [tax, { id: "other", folder: "/repo/cart--other" }, parent,
+    { id: "b", folder: "/repo/cart--receipt" }, { id: "ordinary", name: "Shell", folder: tax.folder }];
+  const app = await sidebar(spaces);
+  const marked = { p: true, a: true, b: true, other: true };
+  app.shared.set("pbogut.projects.spaces", marked);
+  app.view.projects.set(JSON.stringify([null, tax.folder]), { name: "Store", nameLoaded: true });
+  app.state.panes = [{ tab: "shell", cwd: "/tmp" }];
+  for (const w of spaces.filter(w => ["p", "a", "b"].includes(w.id))) {
+    app.view.git[JSON.stringify([null, w.folder])] = { repo: '[null,"/repo/.bare"]', identity: w.id,
+      branch: w.folder.split("/").pop(), linked: true };
+  }
+  const child = (space, name) => ({ space, name, identity: space, folder: `/repo/cart--${name}`, branch: `cart--${name}`, commonDir: "/repo/.bare",
+    parentProject: parent.folder, parentFolder: parent.folder, parentSpace: "p", parentIdentity: "p", parentBranch: "cart" });
+  app.shared.set("pbogut.projects.forks", { one: child("a", "tax"), two: child("b", "receipt") });
+  const ids = view => Array.from(view.ordered(), row => row.w.id);
+  const rows = () => app.shared.get("pbogut.spaces.rows");
+  let tree = app.view.render(app.cx);
+  assert.deepEqual(ids(app.view), ["other", "p", "a", "b", "ordinary"]);
+  assert.deepEqual(Array.from(rows(), row => row.tree), [null, null, "├─", "└─", null]);
+  assert.equal(rows()[2].childName, "tax");
+  assert.equal(rows()[2].name, "Store");
+  assert.equal(rows()[2].branch, "");
+  assert.match(rows()[2].worktreeSearchText, /Cart redesign/);
+  assert.match(find(tree, "space-a").attrs.tooltip[0], /cart--tax\n\/repo\/cart--tax\nParent: cart\n\/repo\/cart/);
+  app.state.panes = [];
+  app.view.git[JSON.stringify([null, tax.folder])].branch = "experiment";
+  tree = app.view.render(app.cx);
+  assert.equal(rows()[2].branch, "experiment");
+  assert.match(rows()[2].worktreeTip, /cart--tax[\s\S]+Terminal branch: experiment/);
+  assert.equal(find(tree, "space-a").attrs.tooltip[0], rows()[2].worktreeTip);
+  const toggle = find(tree, "toggle-children-p");
+  toggle.attrs["on_mouse_down:left"](null, app.cx);
+  toggle.attrs["on_mouse_up:left"](null, app.cx);
+  tree = app.view.render(app.cx);
+  assert.ok(!find(tree, "space-a") && !find(tree, "space-b"));
+  assert.equal(rows().length, 5, "Folded children remain in picker and keyboard order");
+  assert.deepEqual(Array.from(app.view.hintTargets), ["other", "p", "ordinary"]);
+  assert.ok(app.state.commands.every(c => c.command !== "space.select"));
+  const restarted = await sidebar(spaces, app.storage, app.shared);
+  restarted.view.git = app.view.git;
+  assert.ok(!find(restarted.view.render(restarted.cx), "space-a"));
+  const peer = await sidebar(spaces, new Map(), app.shared);
+  peer.view.git = app.view.git;
+  assert.ok(find(peer.view.render(peer.cx), "space-a"));
+  parent.active = false;
+  tax.active = true;
+  const visible = restarted.view.grouped({}, false);
+  assert.equal(visible[restarted.view.activeAt].attrs.id[0], "space-a");
+  assert.ok(find(restarted.view.render(restarted.cx), "space-b"));
+});
+
+test("switching parent branches separates children with the same short name, even after a terminal cd", async () => {
+  const parent = { id: "p", name: "Store · payouts", folder: "/repo/feature", tabs: [{ id: "tab" }] };
+  const branches = ["cart", "payouts"];
+  const spaces = [parent, ...branches.map(id => ({ id, folder: `/repo/${id}--tax` }))];
+  const app = await sidebar(spaces);
+  app.state.panes = [{ tab: "tab", cwd: "/tmp" }];
+  app.shared.set("pbogut.projects.spaces", { p: true, cart: true, payouts: true });
+  app.shared.set("pbogut.projects.forks", Object.fromEntries(branches.map(branch => [branch, {
+    space: branch, identity: branch, folder: `/repo/${branch}--tax`, name: "tax", branch: `${branch}--tax`, commonDir: "/repo/.bare",
+    parentProject: parent.folder, parentSpace: "p", parentIdentity: "same", parentBranch: branch,
+  }])));
+  const key = JSON.stringify([null, parent.folder]);
+  assert.ok(app.view.due(Date.now(), spaces, app.state.panes).has(key));
+  for (const w of spaces) app.view.git[JSON.stringify([null, w.folder])] = {
+    repo: '[null,"/repo/.bare"]', identity: w.id, branch: `${w.id}--tax`, linked: true,
+  };
+  app.view.git[key] = { repo: '[null,"/repo/.bare"]', identity: "same", branch: "payouts", linked: true };
+  app.view.render(app.cx);
+  const rows = app.shared.get("pbogut.spaces.rows");
+  assert.deepEqual(Array.from(rows, r => [r.id, r.tree]), [["p", null], ["payouts", "└─"], ["cart", null]]);
+  assert.doesNotMatch(rows[2].worktreeSearchText, /payouts/);
+  assert.match(rows[1].worktreeSearchText, /payouts/);
+  app.view.toggleChildren(app.view.ordered()[0].childrenKey, app.cx);
+  app.view.git[key].branch = "cart";
+  assert.ok(find(app.view.render(app.cx), "space-cart"), "Each branch folds separately");
+  assert.equal(app.view.ordered()[1].w.id, "cart");
+  app.view.git[key].identity = "replacement";
+  assert.ok(app.view.ordered().every(row => !row.childOf && !row.childrenKey),
+    "A new checkout at the same path and branch does not inherit children");
+});
+
+test("a snoozed or closed parent leaves the child accessible, even alongside a regular main checkout", async () => {
+  const spaces = [{ id: "main", folder: "/repo" }, { id: "parent", folder: "/feature" },
+    { id: "child", folder: "/feature--tax" }, { id: "desk/child", machine: "desk", folder: "/feature--tax" }];
+  const app = await sidebar(spaces);
+  app.shared.set("pbogut.projects.spaces", Object.fromEntries(spaces.map(w => [w.id, true])));
+  app.shared.set("pbogut.projects.forks", { uuid: { space: "child", name: "tax", folder: "/feature--tax", identity: "child",
+    parentSpace: "parent", parentProject: "/feature", parentIdentity: "parent", parentBranch: "feature", commonDir: "/repo/.git" } });
+  for (const w of spaces.slice(0, 3)) {
+    app.view.git[JSON.stringify([null, w.folder])] = { repo: '[null,"/repo/.git"]', identity: w.id, linked: w.id !== "main", branch: "feature" };
+  }
+  const list = () => app.view.ordered();
+  const child = () => list().find(r => r.w.id === "child");
+  assert.ok(child().childOf);
+  assert.equal(list().find(r => r.w.id === "parent").tree, null);
+  assert.equal(list().find(r => r.w.id === "desk/child").worktree, undefined);
+  app.shared.set("pbogut.spaces.suspended", { child: { tab: "sleep" } });
+  app.shared.set("pbogut.spaces.snoozes", { '[null,"/feature"]': null });
+  assert.equal(child().tree, null);
+  assert.equal(child().asleep, true);
+  assert.ok(find(app.view.render(app.cx), "space-child"));
+  assert.ok(!find(app.view.render(app.cx), "space-parent"));
+  app.shared.set("pbogut.spaces.snoozes", { '[null,"/feature--tax"]': null });
+  assert.equal(child().folder, "snoozed");
+  assert.ok(!find(app.view.render(app.cx), "space-child"));
+  spaces.splice(spaces.findIndex(w => w.id === "parent"), 1);
+  app.shared.set("pbogut.spaces.snoozes", {});
+  assert.equal(child().tree, null);
+  assert.ok(find(app.view.render(app.cx), "space-child"));
+});
+
 test("invalid edited config keeps the last rules, then a corrected config changes grouping", async () => {
   const space = { id: "work", folder: "/code/gitlab.com/example-work/pms" };
   const app = await sidebar([space]);
@@ -483,7 +598,10 @@ test("Use matching rules resets all local worktrees while retaining remote assig
   assert.equal(app.state.commands.at(-1).command, "pbogut-tabs.new-child-worktree@linked");
   app.shared.set("pbogut.projects.forks", { child: { space: "linked" } });
   assert.ok(popup.popup.items().every(row => row[0] !== "New child worktree"));
-  popup.popup.choose(2);
+  assert.equal(popup.popup.items()[1][0], "Go to parent");
+  popup.popup.choose(1);
+  assert.equal(app.state.commands.at(-1).command, "pbogut-tabs.go-to-parent@linked");
+  popup.popup.choose(3);
   assert.equal(app.state.overlays.at(-1).mod, "worktree");
   assert.equal(app.state.overlays.at(-1).props.action, "open");
 });

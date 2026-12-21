@@ -66,13 +66,16 @@ test("create a child worktree from the local commit, leaving staged, unstaged an
 });
 
 test("retry only reopens the original registered checkout, even after more work", t => {
-  const { folder, git, create } = fixture(t);
+  const { folder, git, create, run } = fixture(t);
   const fork = create("receipt");
   assert.throws(() => create("receipt"), /already exists/);
   git(fork.folder, "commit", "--allow-empty", "-m", "Progress");
   assert.deepEqual(create("receipt", fork), fork);
+  git(fork.folder, "switch", "--detach");
+  assert.equal(run("identity", {}, fork.folder), fork.identity);
   git(folder, "worktree", "remove", fork.folder);
   git(folder, "worktree", "add", fork.folder, fork.branch);
+  assert.notEqual(run("identity", {}, fork.folder), fork.identity);
   assert.throws(() => create("receipt", fork), /Cannot verify/);
 });
 

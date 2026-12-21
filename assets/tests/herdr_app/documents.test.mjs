@@ -17,6 +17,7 @@ async function client(core, on = null) {
   const machine = { name: on, layout: "ready", renames: [], reads: 0 };
   const space = { id: prefix + "s1", machine: on, folder: "/project", tabs: [{ id: prefix + "placeholder" }] };
   const api = {
+    home: () => "/home", openOverlay: assert.fail,
     appHome: () => "/test", shared: key => shared.get(key), setShared: (key, value) => shared.set(key, plain(value)),
     spaces: () => [space], machines: () => [machine], notify: assert.fail,
     run(command, args) {
@@ -25,10 +26,15 @@ async function client(core, on = null) {
       machine.renames.push(args.id);
     },
     exec: async (cmd, [script, ...args]) => {
+      if (cmd === "/home/.scripts/herdr-app-child-worktree") {
+        assert.equal(script, "inspect");
+        return { code: 0, stdout: JSON.stringify(machine.checkout) };
+      }
       assert.equal(cmd, "node");
       assert.equal(script, "/test/mods/pbogut-tabs/documents.mjs");
       const request = JSON.parse(args.join(""));
       assert.equal(request.on, on);
+      if (request.layout) return { code: 0, stdout: JSON.stringify(core.layout) };
       if (request.version === undefined) {
         machine.reads++;
         return { code: 0, stdout: JSON.stringify(core) };
@@ -43,14 +49,61 @@ async function client(core, on = null) {
   const modules = { herdr: new vm.SyntheticModule(Object.keys(api), function () {
     for (const [k,v] of Object.entries(api)) this.setExport(k,v);
   }, { context }) };
-  for (const name of ["project-state.js", "documents.js"])
+  for (const name of ["project-state.js", "documents.js", "forks.js", "project.js", "roles.js", "hints.js", "definition.js"])
     modules["./"+name] = new vm.SourceTextModule(await readFile(new URL(name, root), "utf8"), { context });
   const main = modules["./documents.js"];
   await main.link(name => modules[name]);
   await main.evaluate();
+  const links = modules["./forks.js"];
+  await links.link(name => modules[name]);
+  await links.evaluate();
   const connect = () => new main.namespace.MachineDocument(on, activity);
-  return { connect, doc: connect(), shared, activity, space, machine, Main: main.namespace.default };
+  const doc = connect();
+  const documents = new main.namespace.default(activity);
+  documents.documents.set(on, doc);
+  const attach = () => links.namespace.attachWorktree(space, { home: "/home" }, documents);
+  return { connect, doc, attach, shared, activity, space, machine, Main: main.namespace.default };
 }
+
+test("worktree links survive both orders of project and layout updates", async () => {
+  for (const field of ["space", "parentSpace"]) {
+    const child = field === "space";
+    const record = { id: "uuid", space: child ? "s1" : "other", folder: "/child", identity: "child", branch: "cart--tax",
+      parentSpace: child ? "other" : "s1", parentProject: "/parent", parentFolder: "/parent", parentIdentity: "parent",
+      parentBranch: "cart", commonDir: "/.bare" };
+    const folder = child ? record.folder : record.parentProject;
+    const core = { version: 1, value: { projects: { s1: true }, forks: { uuid: record } } };
+    const host = await client(core);
+    const viewer = await client(core, "box");
+    const delayed = await client(core, "desk");
+    for (const c of [host, viewer, delayed]) {
+      c.space.folder = folder;
+      c.machine.checkout = { folder, commonDir: record.commonDir, identity: child ? "child" : "parent",
+        branch: child ? record.branch : record.parentBranch };
+      await c.doc.sync();
+    }
+    host.space.id = "s2";
+    core.layout = [{ id: "s2", folder }];
+    host.shared.set(fields.projects, { s1: true, s2: true });
+    await host.attach();
+    assert.equal(core.value.forks.uuid[field], "s2");
+    await viewer.doc.sync(true);
+    assert.equal(viewer.shared.get(fields.forks)["box/uuid"][field], "box/s2");
+    assert.equal(viewer.space.id, "box/s1");
+    await viewer.attach();
+    assert.equal(core.value.forks.uuid[field], "s2");
+
+    // The other viewer missed s2 opening and closing. Its new space is
+    // already published, but its local projects document still points to s1.
+    assert.equal(delayed.shared.get(fields.forks)["desk/uuid"][field], "desk/s1");
+    delayed.space.id = "desk/s3";
+    delayed.machine.checkout.branch = "experiment";
+    core.layout = [{ id: "s3", folder }];
+    delayed.shared.set(fields.projects, { "desk/s1": true, "desk/s3": true });
+    await delayed.attach();
+    assert.deepEqual(core.value.forks.uuid, { ...record, [field]: "s3" });
+  }
+});
 
 test("migrate on the original device, wake elsewhere, keep a disconnected cache from resurrecting tabs", async () => {
   const core = { version: 0, value: null };

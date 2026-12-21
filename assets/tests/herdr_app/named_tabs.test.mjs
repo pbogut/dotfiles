@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import vm from "node:vm";
+import { bareId, translate } from "../../../dot_config/herdr-app/mods/pbogut-tabs/project-state.js";
 
 const root = new URL("../../../dot_config/herdr-app/mods/pbogut-tabs/", import.meta.url);
 const setupHash = "a".repeat(64);
@@ -38,11 +39,17 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
   const modules = {
     "./documents.js": mock({ default: class {
       ready(on) { return !failures.has(`sync:${on ?? "local"}`); }
+      async layout(on) {
+        if (creation.layout) return creation.layout;
+        return spaces.filter(s => (s.machine ?? null) === on).map(s => ({ id: bareId(s.id, on), folder: s.folder }));
+      }
       async sync(on, change) {
-        const value = { forks: persisted.get("pbogut.projects.forks"), pendingForks: creation.pendingForks };
+        const key = "pbogut.projects.forks";
+        const value = { forks: translate("forks", persisted.get(key), on, null), pendingForks: creation.pendingForks,
+          projects: translate("projects", persisted.get("pbogut.projects.spaces"), on, null) };
         change?.(value);
         creation.pendingForks = structuredClone(value.pendingForks);
-        if (value.forks) persisted.set("pbogut.projects.forks", JSON.parse(JSON.stringify(value.forks)));
+        persisted.set(key, { ...persisted.get(key), ...translate("forks", value.forks, null, on) });
         return value;
       }
       busy() { return false; }
@@ -79,8 +86,10 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
         .map(tab => ({ tab: tab.id, terminal: tab.terminal }))).concat(extraPanes),
       exec: async (name, args, options) => {
         executions.push([name, [...args], { ...options }]);
-        if (name === "/home/test/.scripts/herdr-app-child-worktree")
-          return { code: 0, stdout: JSON.stringify(creation.fork(...args)) };
+        if (name === "/home/test/.scripts/herdr-app-child-worktree" && args[0] === "identity")
+          return { code: 0, stdout: JSON.stringify(creation.identity ?? "tax") };
+        if (name === "/home/test/.scripts/herdr-app-child-worktree" || name === "/remote/home/.scripts/herdr-app-child-worktree")
+          return { code: 0, stdout: JSON.stringify(creation.fork(...args, options.cwd)) };
         if (name === "env") {
           if (args[4] === "--check-clean") {
             if (failures.has("editor")) throw new Error("Editor timed out");
@@ -147,7 +156,8 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
   const main = new vm.SourceTextModule(await readFile(new URL("main.js", root), "utf8"), { context });
   await main.link((name) => modules[name]);
   await main.evaluate();
-  const cx = { spawn: (fn) => fn(cx), notify: () => {
+  const sleeps = [];
+  const cx = { spawn: (fn) => fn(cx), sleep: ms => new Promise(resolve => sleeps.push({ ms, resolve })), notify: () => {
     // Queued commands take effect before the next native render.
     if (!operations.length) view.render(cx);
   }, timer: { every: (ms, fn) => {
@@ -161,7 +171,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
   let view = new main.namespace.default();
   view.init({}, cx);
   return {
-    calls, spaces, timers, intervals, files, reads, overlays, failures, persisted, native, extraPanes, executions, setupChecks, coreResults, sends, creation,
+    calls, spaces, timers, sleeps, intervals, files, reads, overlays, failures, persisted, native, extraPanes, executions, setupChecks, coreResults, sends, creation,
     roles: modules["./roles.js"].namespace,
     snooze: modules["./snooze-state.js"].namespace, machines, screen,
     activity: () => JSON.parse(storage.get("pbogut.projects.activity") ?? "{}"),
@@ -559,7 +569,7 @@ test("a failed space launch keeps the verified child worktree and retries with t
     parentIdentity: parent.identity, parentBranch: parent.branch };
   const requests = [];
   app.creation.fork = (action, input) => {
-    if (action === "inspect") return parent;
+    if (action === "inspect") return input === child.folder ? child : parent;
     if (action === "prepare") return { ...child, identity: undefined, baseCommit: "abcdef" };
     const request = JSON.parse(input);
     requests.push(request);
@@ -576,6 +586,7 @@ test("a failed space launch keeps the verified child worktree and retries with t
     assert.match(launch, /^pbogut-tabs\.project@/, details.body);
     await app.command(launch.slice("pbogut-tabs.".length));
     app.flush();
+    await new Promise(setImmediate);
   };
   app.failures.add("space.new");
   await open();
@@ -601,6 +612,263 @@ test("a failed space launch keeps the verified child worktree and retries with t
   await app.command(`new-child-worktree@${linked.space}`);
   assert.equal(app.overlays.length, 0);
   assert.match(app.calls.at(-1)[1].body, /from the parent worktree/);
+});
+
+test("Go to parent focuses the recorded project and verifies its checkout before reopening", async () => {
+  const app = await fixture();
+  const [child, parent] = app.spaces;
+  const checkout = { folder: parent.folder, branch: "cart", commonDir: "/.bare", identity: "original" };
+  const record = { id: "uuid", space: child.id, folder: child.folder, branch: "cart--tax", identity: "tax",
+    parentSpace: parent.id, parentProject: parent.folder, parentFolder: parent.folder, parentBranch: "cart",
+    parentIdentity: "original", commonDir: checkout.commonDir };
+  const key = "pbogut.projects.forks";
+  app.persisted.set(key, { uuid: record, other: { ...record, id: "other", folder: "/other", space: "sibling" } });
+  app.creation.fork = (action, folder) => {
+    assert.equal(action, "inspect");
+    assert.equal(folder, parent.folder);
+    return checkout;
+  };
+  app.spaces.unshift({ id: "plain", folder: parent.folder, tabs: [] });
+  app.persisted.set("pbogut.spaces.suspended", { two: { tab: "other" } });
+  app.creation.identity = "replacement";
+  await app.command("go-to-parent");
+  assert.match(app.calls.pop()[1].body, /child worktree changed/);
+  app.creation.identity = "tax";
+  await app.command("go-to-parent");
+  assert.deepEqual(app.calls, [["space.select", { id: parent.id }]]);
+  assert.deepEqual(app.reads, []);
+  app.flush();
+  app.spaces.splice(app.spaces.indexOf(parent), 1);
+  app.persisted.delete("pbogut.spaces.suspended");
+  for (const change of [{ branch: "different" }, { identity: "replacement" }, { commonDir: "/other" }]) {
+    app.creation.fork = () => ({ ...checkout, ...change });
+    await app.command("go-to-parent@one");
+    assert.match(app.calls.at(-1)[1].body, /parent worktree changed/);
+  }
+  app.creation.fork = () => checkout;
+  await app.command("go-to-parent@one");
+  const [launch] = app.calls.at(-1);
+  assert.match(launch, /^pbogut-tabs\.project@/);
+  // The controller can be busy with another request when the launch arrives.
+  await app.command("shell@one");
+  await app.command(launch.slice("pbogut-tabs.".length));
+  app.creation.fork = () => ({ ...checkout, branch: "payouts" });
+  await settle(app);
+  assert.match(app.calls.at(-1)[1].body, /parent worktree changed/);
+  assert.ok(!app.calls.some(([name]) => name === "space.new"));
+  app.creation.fork = () => checkout;
+  await app.command(launch.slice("pbogut-tabs.".length));
+  await settle(app);
+  const reopened = app.spaces.find(s => s.id.startsWith("space-"));
+  assert.equal(reopened.folder, parent.folder);
+  assert.ok(Object.values(app.persisted.get(key)).every(f => f.parentSpace === reopened.id));
+  assert.equal(app.persisted.get(key).uuid.space, child.id);
+  await app.command("go-to-parent@plain");
+  assert.match(app.calls.at(-1)[1].body, /Select a child worktree/);
+});
+
+async function closedParent(config) {
+  const app = await fixture();
+  const folder = "/cart";
+  const checkout = { folder, branch: "cart", commonDir: "/.bare", identity: "original" };
+  app.persisted.set("pbogut.projects.forks", {
+    uuid: { id: "uuid", space: "one", folder: "/project one", identity: "tax", parentSpace: "closed", parentProject: folder,
+      parentFolder: folder, parentBranch: "cart", parentIdentity: "original", commonDir: checkout.commonDir },
+  });
+  app.files.set(`${folder}/herdr-project.json`, config);
+  app.creation.fork = () => checkout;
+  await app.command("go-to-parent");
+  const command = app.calls.at(-1)[0].slice("pbogut-tabs.".length);
+  return { app, checkout, command };
+}
+
+for (const delayed of [false, true]) test(`a changed checkout before ${delayed ? "layout" : "space.new reply"} never launches project programs`, async () => {
+  const { app, checkout, command } = await closedParent(delayed ? '{"tabs":["dev"]}' : withSetup());
+  if (!delayed) app.creation.beforeReturn = () => { checkout.identity = "replacement"; };
+  await app.command(command);
+  if (delayed) checkout.branch = "payouts";
+  await settle(app);
+  assert.match(app.calls.at(-1)[1].body, /parent worktree changed/);
+  const created = app.spaces.find(s => s.folder === checkout.folder);
+  assert.equal(app.persisted.get("pbogut.projects.spaces")[created.id], undefined);
+  assert.ok(!app.calls.some(([name]) => name === "tab.new"));
+});
+
+for (const [during, expected] of [
+  ["setup", ["setup"]],
+  ["the first tab", ["setup", "shell"]],
+  [null, ["setup", "shell", "dev"]],
+]) test(during ? `Go to parent stops on a branch change during ${during}` : "Go to parent completes a verified layout", async () => {
+  const { app, checkout, command } = await closedParent(withSetup());
+  await app.command(command);
+  await settle(app);
+  const parent = app.spaces.find(s => s.folder === checkout.folder);
+  if (during === "setup") checkout.branch = "payouts";
+  setupResult(app, parent, "success");
+  await new Promise(setImmediate);
+  if (during === "the first tab") {
+    assert.deepEqual(creations(app).map(t => t.name), ["setup", "shell"]);
+    checkout.branch = "payouts";
+  }
+  await settle(app);
+  assert.deepEqual(creations(app).map(t => t.name), expected);
+  if (during) {
+    assert.match(app.calls.at(-1)[1].body, /parent worktree changed/);
+    assert.equal(app.calls.filter(([name]) => name === "notify").length, 1);
+    await app.command("shell-3@two");
+    app.flush();
+    assert.equal(creations(app).at(-1).name, "shell-3");
+  }
+});
+
+test("the project picker reattaches a child only when the checkout identity still matches", async () => {
+  const app = await fixture();
+  const key = "pbogut.projects.forks";
+  const record = { id: "uuid", space: "closed", folder: "/cart--tax", identity: "child", branch: "cart--tax",
+    commonDir: "/.bare", parentSpace: "one", parentProject: "/project one" };
+  app.persisted.set(key, { uuid: record, "desk/uuid": { ...record, space: "desk/closed", parentSpace: "desk/one" } });
+  const open = async identity => {
+    app.creation.fork = () => ({ ...record, identity });
+    await app.command(projectCommand({ folder: record.folder, label: "Cart" }));
+    await settle(app);
+  };
+  await open("different");
+  assert.equal(app.persisted.get(key).uuid.space, "closed");
+  const project = app.spaces.find(s => s.folder === record.folder);
+  await open("child");
+  assert.equal(app.persisted.get(key).uuid.space, project.id);
+  assert.equal(app.persisted.get(key)["desk/uuid"].space, "desk/closed");
+});
+
+test("restart repairs interrupted links only for unique marked projects with matching checkouts", async () => {
+  const app = await fixture();
+  const key = "pbogut.projects.forks";
+  const record = { id: "uuid", space: "closed", folder: "/cart--tax", identity: "child", branch: "cart--tax",
+    commonDir: "/.bare", parentSpace: "one", parentProject: "/project one" };
+  app.render();
+  app.persisted.set(key, { uuid: record });
+  app.creation.fork = () => { throw new Error("Disconnected during inspection"); };
+  await app.command(projectCommand({ folder: record.folder, label: "Cart" }));
+  await settle(app);
+  assert.equal(app.persisted.get(key).uuid.space, "closed");
+  const project = app.spaces.find(s => s.folder === record.folder);
+  app.spaces.unshift({ id: "ordinary", folder: record.folder, tabs: [] });
+  assert.ok(app.persisted.get("pbogut.projects.spaces")[project.id]);
+  app.creation.fork = () => record;
+  app.restart();
+  app.render();
+  await settle(app);
+  assert.equal(app.persisted.get(key).uuid.space, project.id);
+  const count = app.executions.length;
+  app.render();
+  await settle(app);
+  assert.equal(app.executions.length, count, "Do not repeat inspection on every render");
+});
+
+test("reconnect waits for the owning Core before repairing only that machine's child worktree", async () => {
+  const app = await fixture();
+  const machine = { name: "desk", layout: "ready" };
+  app.machines.push(machine);
+  app.render();
+  machine.layout = "unavailable";
+  app.render();
+  const key = "pbogut.projects.forks";
+  const record = { id: "uuid", space: "closed", folder: "/project one", identity: "child", branch: "cart--tax",
+    commonDir: "/.bare", parentSpace: "two", parentProject: "/project two" };
+  app.persisted.set(key, { uuid: record, "desk/uuid": { ...record, space: "desk/closed", parentSpace: "desk/two" } });
+  app.spaces.push({ ...app.spaces[0], machine: "desk", id: "desk/one", active: false, tabs: [] });
+  app.persisted.get("pbogut.projects.spaces")["desk/one"] = true;
+  app.creation.fork = () => record;
+  app.failures.add("sync:desk");
+  machine.layout = "ready";
+  app.render();
+  await settle(app);
+  assert.equal(app.persisted.get(key)["desk/uuid"].space, "desk/closed");
+  app.failures.delete("sync:desk");
+  app.render();
+  await settle(app);
+  assert.equal(app.persisted.get(key)["desk/uuid"].space, "desk/one");
+  assert.equal(app.persisted.get(key).uuid.space, "closed");
+  assert.equal(app.executions.find(([, args]) => args[0] === "inspect")[2].on, "desk");
+});
+
+test("recovery respects a concurrent link and stops when the marked project becomes ambiguous", async () => {
+  for (const visible of [true, false]) {
+    const app = await fixture();
+    const key = "pbogut.projects.forks";
+    const record = { id: "uuid", space: "closed", folder: "/project one", identity: "child", branch: "cart--tax",
+      commonDir: "/.bare", parentSpace: "two", parentProject: "/project two" };
+    app.persisted.set(key, { uuid: record });
+    app.creation.fork = () => {
+      if (visible) app.spaces[1].folder = record.folder;
+      else app.persisted.set(key, { uuid: { ...record, space: "other-client" } });
+      return record;
+    };
+    app.render();
+    await settle(app);
+    assert.equal(app.persisted.get(key).uuid.space, visible ? "closed" : "other-client");
+  }
+});
+
+test("reopening a parent on another branch restores its space ID without changing the saved target", async () => {
+  const app = await fixture();
+  const key = "pbogut.projects.forks";
+  const record = { id: "uuid", space: "one", folder: "/project one", identity: "tax", parentIdentity: "parent", parentBranch: "cart",
+    parentProject: "/cart", parentFolder: "/cart", commonDir: "/.bare", parentSpace: "closed" };
+  app.persisted.set(key, { uuid: record });
+  const checkout = { folder: "/cart", branch: "payouts", commonDir: "/.bare", identity: "parent" };
+  app.creation.fork = () => checkout;
+  await app.command(projectCommand({ folder: "/cart", label: "Store" }));
+  await settle(app);
+  const reopened = app.spaces.find(s => s.folder === "/cart");
+  assert.deepEqual(app.persisted.get(key).uuid, { ...record, parentSpace: reopened.id });
+  await app.command("go-to-parent@one");
+  assert.match(app.calls.at(-1)[1].body, /parent worktree changed/);
+  checkout.branch = "cart";
+  await app.command("go-to-parent@one");
+  assert.deepEqual(app.calls.at(-1), ["space.select", { id: reopened.id }]);
+});
+
+for (const timing of ["immediate", "delayed", "before retry"]) test(`a child reopened on another branch reattaches with Core layout timing: ${timing}`, async () => {
+  const app = await fixture();
+  const key = "pbogut.projects.forks";
+  const record = { id: "uuid", space: "closed", folder: "/cart--tax", identity: "tax", branch: "cart--tax",
+    parentProject: "/project one", parentFolder: "/project one", parentBranch: "cart",
+    parentIdentity: "parent", parentSpace: "one", commonDir: "/.bare" };
+  app.persisted.set(key, { uuid: record });
+  const checkout = { ...record, branch: "experiment" };
+  app.creation.fork = (_, folder) => folder === record.folder ? checkout :
+    { folder, identity: "parent", branch: "cart", commonDir: "/.bare" };
+  if (timing !== "immediate") app.creation.layout = [];
+  await app.command(projectCommand({ folder: record.folder, label: "Cart" }));
+  await settle(app);
+  const reopened = app.spaces.find(s => s.folder === record.folder);
+  if (timing === "delayed") {
+    let elapsed = 0;
+    while (elapsed < 2200) {
+      assert.equal(app.persisted.get(key).uuid.space, "closed");
+      const retry = app.sleeps.shift();
+      assert.ok(retry?.ms > 0);
+      elapsed += retry.ms;
+      if (elapsed >= 2200) delete app.creation.layout;
+      retry.resolve();
+      await settle(app);
+    }
+    assert.equal(app.sleeps.length, 0);
+  }
+  if (timing === "before retry") {
+    assert.equal(app.persisted.get(key).uuid.space, "closed");
+    delete app.creation.layout;
+  } else assert.equal(app.persisted.get(key).uuid.space, reopened.id);
+  checkout.branch = record.branch;
+  await app.command(`go-to-parent@${reopened.id}`);
+  assert.deepEqual(app.calls.at(-1), ["space.select", { id: "one" }]);
+  assert.deepEqual(app.persisted.get(key).uuid, { ...record, space: reopened.id });
+  if (timing === "before retry") {
+    app.sleeps.shift().resolve();
+    await settle(app);
+    assert.equal(app.sleeps.length, 0);
+  }
 });
 
 test("ordinary spaces ignore project definitions and keep manual tool shortcuts and normal close", async () => {

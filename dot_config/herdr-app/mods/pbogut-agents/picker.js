@@ -84,6 +84,7 @@ export default class AgentPicker extends View {
         address: a.address,
         name: label?.name || a.space_name,
         branch: label?.branch ?? "",
+        worktreeSearchText: label?.worktreeSearchText,
         folder: label?.folder ?? shared("pbogut.spaces.folders")?.fallback ?? "other",
         machine: space?.machine ?? null,
         path: space?.folder ?? "",
@@ -99,6 +100,7 @@ export default class AgentPicker extends View {
       const text = [
         row.name,
         row.branch,
+        row.worktreeSearchText,
         row.machine ?? "This computer",
         row.folder,
         row.path,

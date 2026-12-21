@@ -183,6 +183,11 @@ test("published picker rows include remote project metadata and live children, w
     folder: "work", machine: "server", path: "/srv/repos/api/feature",
     program: { icon: "icons/claude.svg", tint: true }, status: "working", compact: true,
   });
+  resolved(app, [{ id: "api", name: "Store", childName: "tax", branch: "", folder: "work",
+    worktreeSearchText: "tax Cart redesign" }]);
+  app.render();
+  assert.ok(app.shared.get("pbogut.agents.rows").every(row =>
+    row.name === "Store" && row.branch === "" && row.worktreeSearchText === "tax Cart redesign"));
   app.state.terminals[1].state = "exited";
   app.render();
   rows = app.shared.get("pbogut.agents.rows");

@@ -49,7 +49,7 @@ export default class SpacePicker {
     return rows.filter((row) => {
       row.asleep = !!saved[row.w.id];
       if (hidden.has(row.folder ?? fallback)) return false;
-      const text = [row.name, row.w.name, row.w.folder, row.w.machine, row.folder, row.branch]
+      const text = [row.name, row.w.name, row.w.folder, row.w.machine, row.folder, row.branch, row.worktreeSearchText]
         .join(" ")
         .toLowerCase();
       return words.every((word) => text.includes(word));
@@ -155,7 +155,7 @@ export default class SpacePicker {
                         .justify_center()
                         .rounded(7)
                         .cursor_pointer()
-                        .when(row.snoozeTip, (el) => el.tooltip(row.snoozeTip))
+                        .when(row.worktreeTip || row.snoozeTip, (el) => el.tooltip(row.worktreeTip || row.snoozeTip))
                         .when(range.start + offset === this.at, (el) => el.bg(t.selected))
                         .when(range.start + offset !== this.at, (el) =>
                           el.hover((style) => style.bg(t.hover)),
@@ -188,7 +188,7 @@ export default class SpacePicker {
                                 .min_w(0)
                                 .truncate()
                                 .when(row.w.active, (el) => el.font_semibold())
-                                .child(row.name),
+                                .child(row.childName ?? row.name),
                             )
                             .when(row.asleep, (el) => el.child(sleepIcon(t, 14)))
                             .when(row.snoozeTip, (el) => el.child(snoozeClock(t, 13)))
@@ -210,7 +210,7 @@ export default class SpacePicker {
                                   .truncate()
                                   .text_size(11)
                                   .text_color(t.branch ?? t.dim)
-                                  .when(!row.snoozeTip, (el) => el.tooltip(row.branch))
+                                  .when(!row.snoozeTip && !row.worktreeTip, (el) => el.tooltip(row.branch))
                                   .child(row.branch.replace(/^\d{4}-\d{2}-\d{2}-(?=.)/, "")),
                               ),
                             ),

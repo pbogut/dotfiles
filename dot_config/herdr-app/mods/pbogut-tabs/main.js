@@ -27,7 +27,7 @@ import ProjectClose from "./close.js";
 import ProjectTasks from "./tasks.js";
 import ProjectActivity from "./activity.js";
 import ProjectDocuments from "./documents.js";
-import { attachFork, handleFork } from "./forks.js";
+import { attachWorktree, goToParent, handleFork, unlinkedProjects, verifyParent } from "./forks.js";
 import { idleEditors } from "./idle.js";
 import Suspension from "./suspend.js";
 import { KEEP_AWAKE, confirmSnooze, snoozeKey, suspended, tabPlan, unsnooze, wake } from "./snooze-state.js";
@@ -44,6 +44,8 @@ export default class NamedTabs extends View {
     if (checking()) return;
     this.activity = new ProjectActivity();
     this.checkedStartup = new Set();
+    this.linkedMachines = new Set();
+    this.linking = new Set();
     this.documents = new ProjectDocuments(this.activity);
     this.suspension = new Suspension(this.documents, this.activity);
     this.documents.update(cx);
@@ -97,6 +99,18 @@ export default class NamedTabs extends View {
             id = recent.find((id) => openCodeTabs.has(id));
           }
           if (id && id !== recent[0]) run("tab.select", { id });
+          continue;
+        }
+        if (command === "go-to-parent" || command.startsWith("go-to-parent@")) {
+          const target = command.split("@")[1];
+          const child = spaces().find(s => target === undefined ? s.active : s.id === target);
+          cx.spawn(async () => {
+            try {
+              await goToParent(child, this.documents);
+            } catch (error) {
+              notify({ title: "Could not open parent worktree", body: String(error.message ?? error), level: "error" });
+            }
+          });
           continue;
         }
         if (command === "new-child-worktree" || command.startsWith("new-child-worktree@") ||
@@ -240,6 +254,20 @@ export default class NamedTabs extends View {
     return true;
   }
 
+  async parentReady(request, cx) {
+    try {
+      await verifyParent(request.project ?? request.layout.parent, request.paths, this.documents);
+      return this.pending === request;
+    } catch (error) {
+      if (this.pending !== request) return false;
+      this.pending = null;
+      if (request.layout) this.queue = this.queue.filter(next => next.layout !== request.layout);
+      notify({ title: "Could not open parent worktree", body: String(error.message ?? error), level: "error" });
+      this.drain(cx);
+      return false;
+    }
+  }
+
   openProject(request, cx) {
     cx.spawn(async (cx) => {
       const project = request.project;
@@ -274,6 +302,7 @@ export default class NamedTabs extends View {
           level: "error",
         });
       }
+      if (project.parentOf && !(await this.parentReady(request, cx))) return;
       if (this.pending !== request) return;
       const existing = spaces().find(
         (space) =>
@@ -284,9 +313,10 @@ export default class NamedTabs extends View {
               folderKey(space.folder) === folderKey(project.folder)),
       );
       if (existing) {
+        this.linkWorktree(existing, cx, request.paths);
         if (!request.reload) run("space.select", { id: existing.id });
         // Selecting a sleeping project must not start setup or fill default tabs.
-        if (request.failed || suspended()[existing.id] || this.suspension.busy.has(existing.id)) {
+        if (project.parentOf || request.failed || suspended()[existing.id] || this.suspension.busy.has(existing.id)) {
           this.pending = null;
           this.drain(cx);
         } else this.projectReady(request, existing, false, cx);
@@ -334,6 +364,49 @@ export default class NamedTabs extends View {
     });
   }
 
+  linkWorktree(space, cx, paths) {
+    if (this.linking.has(space.id)) return;
+    this.linking.add(space.id);
+    cx.spawn(async cx => {
+      try {
+        // space.new and the two Core documents can be delivered in any order.
+        // Back off until they agree, the space closes or the machine drops.
+        let delay = 100;
+        while (await attachWorktree(space, paths, this.documents) === "retry") {
+          await cx.sleep(delay);
+          if (this.documents.closed || !this.documents.ready(space.machine ?? null) ||
+              !spaces().some(s => s.id === space.id && isProject(s, shared(PROJECT_SPACES)))) break;
+          delay = Math.min(15000, delay * 2);
+        }
+      } catch (error) {
+        notify({ title: "Could not link worktree", body: String(error.message ?? error), level: "error" });
+      } finally {
+        this.linking.delete(space.id);
+      }
+    });
+  }
+
+  // space.new can return long before the layout arrives. Verify the parent
+  // after it appears, just before marking it and starting the project.
+  openedProject(request, cx) {
+    const current = () => spaces().find(space => space.id === request.created &&
+      (space.machine ?? null) === (request.project.machine ?? null) &&
+      folderKey(space.folder) === folderKey(request.project.folder));
+    const space = current();
+    if (!space) return;
+    if (!request.project.parentOf) return this.projectReady(request, space, true, cx);
+    request.loading = true;
+    cx.spawn(async cx => {
+      if (!(await this.parentReady(request, cx))) return;
+      const live = current();
+      if (live) this.projectReady(request, live, true, cx);
+      else {
+        this.pending = null;
+        this.drain(cx);
+      }
+    });
+  }
+
   projectReady(request, space, created, cx) {
     if (this.pending === request) this.pending = null;
     if (created) {
@@ -343,12 +416,12 @@ export default class NamedTabs extends View {
         [space.id]: request.project.label ?? "",
       });
       setShared(PROJECT_SPACES, { ...(shared(PROJECT_SPACES) ?? {}), [space.id]: true });
+      this.linkWorktree(space, cx, request.paths);
     }
     if (!isProject(space, shared(PROJECT_SPACES))) {
       this.drain(cx);
       return;
     }
-    if (request.project.fork) attachFork(request.project, space);
     if (this.closer.busy(space.id)) {
       this.drain(cx);
       return;
@@ -371,6 +444,7 @@ export default class NamedTabs extends View {
       );
     this.sortTabs(space);
     const layout = { initial: config.tabs.length ? request.initial : null };
+    if (request.project.parentOf) layout.parent = request.project;
     this.queue.unshift(
       ...config.tabs.map((role, index) => ({
         space: space.id,
@@ -412,6 +486,7 @@ export default class NamedTabs extends View {
           cwd: space.folder,
           on: space.machine ?? null,
         });
+        if (request.project.parentOf) await verifyParent(request.project, request.paths, this.documents);
         if (this.setups.get(space.id) !== job) return;
         const current = spaces().find((candidate) => candidate.id === space.id);
         if (!current) {
@@ -648,6 +723,27 @@ export default class NamedTabs extends View {
       }
       const space = spaces().find((space) => space.id === request.space);
       if (!space || this.suspension.busy.has(space.id) || suspended()[space.id]) continue;
+      // Setup and each previous tab can take arbitrarily long. Check the
+      // parent again before starting each program, then refresh the live tabs.
+      const parent = request.layout?.parent;
+      if (parent) {
+        if (this.closer.busy(space.id) || !isProject(space, shared(PROJECT_SPACES)) ||
+            (space.machine ?? null) !== (parent.machine ?? null) ||
+            folderKey(space.folder) !== folderKey(parent.folder)) continue;
+        if (!request.checked) {
+          this.pending = request;
+          request.loading = true;
+          cx.spawn(async cx => {
+            if (!(await this.parentReady(request, cx))) return;
+            request.loading = false;
+            request.checked = true;
+            this.pending = null;
+            this.queue.unshift(request);
+            this.drain(cx);
+          });
+          continue;
+        }
+      }
       const tab = space.tabs.find((tab) => tab.named && roleOf(tab.name) === request.role);
       if (tab) {
         if (tab.name !== request.role) run("tab.rename", { id: tab.id, name: request.role });
@@ -695,8 +791,13 @@ export default class NamedTabs extends View {
     this.updateSetups(cx);
     this.suspension.update(this.closer, cx);
     this.documents.update(cx);
-    const startup = machines().filter(m => m.layout === "ready" && !this.checkedStartup.has(m.name) &&
-      this.documents.ready(m.name));
+    const ready = machines().filter(m => m.layout === "ready" && this.documents.ready(m.name));
+    for (const { name } of ready) {
+      if (this.linkedMachines.has(name)) continue;
+      for (const space of unlinkedProjects(name)) this.linkWorktree(space, cx);
+    }
+    this.linkedMachines = new Set(ready.map(m => m.name));
+    const startup = ready.filter(m => !this.checkedStartup.has(m.name));
     if (startup.length && spaces().some(s => s.active) && terminals().length) {
       for (const m of startup) this.checkedStartup.add(m.name);
       this.checkIdle(cx, new Set(startup.map(m => m.name)));
@@ -705,15 +806,7 @@ export default class NamedTabs extends View {
       const request = this.pending;
       if (request.loading) return div().h(0);
       if (request.project) {
-        const space =
-          request.created &&
-          spaces().find(
-            (space) =>
-              space.id === request.created &&
-              (space.machine ?? null) === (request.project.machine ?? null) &&
-              folderKey(space.folder) === folderKey(request.project.folder),
-          );
-        if (space) this.projectReady(request, space, true, cx);
+        if (request.created) this.openedProject(request, cx);
         return div().h(0);
       }
       const space = spaces().find((space) => space.id === request.space);

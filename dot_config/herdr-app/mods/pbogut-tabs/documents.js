@@ -4,9 +4,9 @@ import { adoptWorktreeKeys, bareId, equal, fields, merge, translate } from "./pr
 const helper = () => `${appHome()}/mods/pbogut-tabs/documents.mjs`;
 const available = on => machines().some(m => m.name === on && m.layout === "ready");
 
-async function request(on, version, value) {
+async function request(params) {
   // Linux limits each argument separately. A Core document can be 1 MiB.
-  const chunks = JSON.stringify({ on, version, value }).match(/[\s\S]{1,24000}/gu);
+  const chunks = JSON.stringify(params).match(/[\s\S]{1,24000}/gu);
   const result = await exec("node", [helper(), ...chunks]);
   if (result.code !== 0) throw new Error(result.stderr.trim() || "Core document request failed.");
   return JSON.parse(result.stdout);
@@ -102,7 +102,7 @@ export class MachineDocument {
     for (let attempt = 0; attempt < 5; attempt++) {
       if (this.disconnected || !available(this.on)) throw new Error("Machine unavailable.");
       const cancelled = Object.entries(JSON.parse(localStorage.getItem(this.cancelKey) ?? "{}"));
-      const current = refresh || cancelled.length || !this.snapshot ? await request(this.on) : this.snapshot;
+      const current = refresh || cancelled.length || !this.snapshot ? await request({ on: this.on }) : this.snapshot;
       if (this.disconnected) throw new Error("Machine disconnected.");
       const core = current.value ?? {};
       if (typeof core !== "object" || Array.isArray(core))
@@ -121,7 +121,7 @@ export class MachineDocument {
       change?.(value);
       let version = current.version;
       if (!equal(value, core)) {
-        const reply = await request(this.on, version, value);
+        const reply = await request({ on: this.on, version, value });
         if (reply.conflict) {
           refresh = true;
           continue;
@@ -182,6 +182,10 @@ export default class ProjectDocuments {
   ready(on) {
     const doc = this.documents.get(on ?? null);
     return !!doc?.snapshot && !doc.retry;
+  }
+
+  layout(on) {
+    return request({ on, layout: true });
   }
 
   async sync(on, change) {

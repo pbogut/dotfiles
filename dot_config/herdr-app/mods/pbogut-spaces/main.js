@@ -35,6 +35,7 @@ import {
   folderNames,
   parseFolders,
   matchFolder,
+  nestWorktrees,
   orderFolders,
 } from "./folders.js";
 import SpaceMenu, { FolderFilter } from "./menu.js";
@@ -77,6 +78,23 @@ const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 const shortBranch = (branch) => branch.replace(/^\d{4}-\d{2}-\d{2}-(?=.)/, "");
 const projectKey = (s) => JSON.stringify([s.machine ?? null, s.folder]);
 const isProject = (s) => shared("pbogut.projects.spaces")?.[s.id] === true;
+const childFolds = "pbogut.worktrees.folded";
+
+function foldedGroups(key) {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(key) ?? "[]"));
+  } catch {
+    return new Set();
+  }
+}
+
+function worktreeTip(child, snooze, git) {
+  const tip = snoozeTooltip(snooze);
+  if (!child) return tip;
+  const current = git?.branch && git.branch !== child.branch ? `Terminal branch: ${git.branch}` : null;
+  return [child.branch, child.folder, `Parent: ${child.parentBranch}`, child.parentFolder, current, tip]
+    .filter(Boolean).join("\n");
+}
 
 function projectName(common, folder, fallback = "") {
   const repo = common.replace(/\/+$/, "").replace(/\/\.(git|bare)$/, "");
@@ -147,6 +165,7 @@ export default class Spaces extends View {
     }
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
+    this.worktreeKeys = new Set();
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
     this.pending = new Set(); // where()s to look at next
     this.busy = {}; // pane -> an agent working or a program in front of its shell
@@ -178,18 +197,9 @@ export default class Spaces extends View {
     } catch {
       this.reconnecting = {};
     }
-    try {
-      this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]"));
-    } catch {
-      this.folded = new Set();
-    }
-    try {
-      this.foldersFolded = new Set(
-        JSON.parse(localStorage.getItem("pbogut.folders.folded") ?? "[]"),
-      );
-    } catch {
-      this.foldersFolded = new Set();
-    }
+    this.folded = foldedGroups("machines.folded");
+    this.foldersFolded = foldedGroups("pbogut.folders.folded");
+    this.childrenFolded = foldedGroups(childFolds);
     this.showEmptyFolders = localStorage.getItem("pbogut.folders.show-empty") === "true";
     this.folderConfig = DEFAULT_FOLDERS;
     if (!shared("pbogut.folders.snoozed-initialized")) {
@@ -210,6 +220,12 @@ export default class Spaces extends View {
       cx.spawn(async (cx) => {
         for (;;) {
           const command = await nextCommand();
+          if (command === "toggle-children") {
+            const active = this.ordered().find(row => row.w.active);
+            if (active?.childrenKey) this.toggleChildren(active.childrenKey, cx);
+            else notify({ title: "Select a parent worktree with open children", level: "info" });
+            continue;
+          }
           if (!command.startsWith("reload@")) continue;
           try {
             const project = JSON.parse(decodeURIComponent(command.slice(7)));
@@ -434,6 +450,10 @@ export default class Spaces extends View {
     const at = {};
     for (const s of sp) at[s.id] = where(s, ps);
     const keys = new Set(Object.values(at).filter((k) => JSON.parse(k)[1]));
+    // Nest by the configured parent checkout even if its shell has changed directory.
+    const linked = new Set(Object.values(shared("pbogut.projects.forks") ?? {}).flatMap(f => [f.parentSpace, f.space]));
+    const projects = new Set(sp.filter(s => s.folder && linked.has(s.id)).map(projectKey));
+    for (const key of projects) keys.add(key);
     for (const k of Object.keys(this.git))
       if (!keys.has(k)) {
         delete this.git[k];
@@ -451,6 +471,8 @@ export default class Spaces extends View {
         pending.cancel();
       }
     const due = new Set([...keys].filter((k) => !(k in this.git)));
+    for (const key of projects) if (!this.worktreeKeys.has(key)) due.add(key);
+    this.worktreeKeys = projects;
     for (const [id, k] of Object.entries(at))
       if (this.at[id] && this.at[id] !== k && keys.has(k)) due.add(k);
     this.at = at;
@@ -611,6 +633,10 @@ export default class Spaces extends View {
         repo: JSON.stringify([on, repo]),
         linked: repo !== `${top}/.git`,
       };
+      if (this.worktreeKeys.has(key)) {
+        const result = await exec("sh", ["-c", 'exec "$HOME/.scripts/herdr-app-child-worktree" identity'], { cwd, on });
+        if (result.code === 0) info.identity = JSON.parse(result.stdout);
+      }
       this.git[key] = info;
       if (!on) this.watch(repo, cx);
     } catch {
@@ -723,7 +749,7 @@ export default class Spaces extends View {
     if (changed) setShared(ASSIGNMENTS, saved);
   }
 
-  // Spaces in folder order, each worktree space under its main checkout's.
+  // Spaces in folder order, with child worktrees under their recorded parent.
   // Updating core order also makes numbered and next/previous shortcuts agree.
   ordered() {
     const sp = spaces().filter(available().space),
@@ -743,21 +769,12 @@ export default class Spaces extends View {
       const g = this.git[where(w, ps)] ?? null;
       const snooze = entries[snoozeKey(w)];
       const folder = isSnoozed(snooze) ? SNOOZED : this.homeFolder(w);
-      return { w, i, g, folder, snooze, asleep: !!saved[w.id], group: g && JSON.stringify([g.repo, folder]) };
+      const key = projectKey(w);
+      return { w, i, g, checkout: this.unsure.has(key) ? null : this.git[key], folder, snooze,
+        asleep: !!saved[w.id], group: g && JSON.stringify([g.repo, folder]) };
     });
-    const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.group));
-    const nested = (r) => r.g?.linked && mains.has(r.group);
-    let out = [];
-    const placed = new Set(); // repos whose worktrees are listed (under the first of its spaces)
-    for (const r of list) {
-      if (nested(r)) continue;
-      out.push({ ...r, tree: null });
-      if (!r.g || r.g.linked || placed.has(r.group)) continue;
-      placed.add(r.group);
-      const kids = list.filter((k) => nested(k) && k.group === r.group);
-      kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
-    }
-    out = orderFolders(out, this.folderConfig);
+    const nested = nestWorktrees(list, shared("pbogut.projects.forks"), shared("pbogut.projects.spaces"));
+    const out = orderFolders(nested, this.folderConfig);
     // Only the owner may auto-sort its block. Herdr always puts local spaces
     // first, so these indexes don't depend on any retained remote layouts.
     const order = sp.filter((w) => !w.machine).map((w) => w.id);
@@ -777,15 +794,23 @@ export default class Spaces extends View {
     return out.map((r, i) => ({ ...r, i })).filter((r) => this.shown.has(r.w.id));
   }
 
-  // Reveal a switched-to space even when its machine or folder was folded.
+  toggleChildren(key, cx) {
+    if (!this.childrenFolded.delete(key)) this.childrenFolded.add(key);
+    localStorage.setItem(childFolds, JSON.stringify([...this.childrenFolded]));
+    cx.notify();
+  }
+
+  // Reveal a switched-to space even when its machine, folder or parent was folded.
   // Folding the current group by hand remains possible until selection changes.
   revealFolder(rows) {
     const active = rows.find((row) => row.w.active);
     const folder = active && JSON.stringify([active.w.machine ?? null, active.folder]);
-    const key = active && JSON.stringify([active.w.id, folder]);
+    const key = active && JSON.stringify([active.w.id, folder, active.childOf]);
     if (key === this.folderSelection) return;
     this.folderSelection = key;
     if (!active) return;
+    if (active.childOf && this.childrenFolded.delete(active.childOf))
+      localStorage.setItem(childFolds, JSON.stringify([...this.childrenFolded]));
     if (this.foldersFolded.delete(folder))
       localStorage.setItem("pbogut.folders.folded", JSON.stringify([...this.foldersFolded]));
     if (this.folded.delete(active.w.machine ?? null))
@@ -858,9 +883,10 @@ export default class Spaces extends View {
         );
       items.push(collapsed ? railCell(header) : header);
       if (!folded) {
-        const selected = mine.findIndex((row) => this.isSelected(row.w));
+        const visible = mine.filter(row => !row.childOf || !this.childrenFolded.has(row.childOf));
+        const selected = visible.findIndex((row) => this.isSelected(row.w));
         if (selected !== -1) activeAt = items.length + selected;
-        items.push(...mine.map(draw));
+        items.push(...visible.map(draw));
       }
     }
     return { items, activeAt };
@@ -1130,9 +1156,15 @@ export default class Spaces extends View {
     const snapshot = [null, ...remote].flatMap((machine) =>
       rows
         .filter((r) => (r.w.machine ?? null) === machine)
-        .map(({ w, g, tree, folder, snooze }) => ({
+        .map(({ w, g, tree, folder, snooze, worktree, parentName }) => ({
           id: w.id,
           name: this.name(w),
+          ...(worktree ? {
+            childName: worktree.name,
+            worktreeSearchText: [worktree.name, worktree.branch, parentName, worktree.parentBranch, worktree.parentFolder]
+              .filter(Boolean).join(" "),
+            worktreeTip: worktreeTip(worktree, snooze, g),
+          } : {}),
           folder,
           ...(snooze === RETURNED ? { returned: true } : {}),
           ...(isSnoozed(snooze) ? { snoozeTip: snoozeTooltip(snooze) } : {}),
@@ -1149,7 +1181,7 @@ export default class Spaces extends View {
   }
 
   // The full Git branch remains available on hover; only its display is shortened.
-  gitTail(g, t, showBranchTooltip) {
+  gitTail(g, t, showBranchTooltip, worktree) {
     const raw = g.branch ?? "(detached)";
     const branch = shortBranch(raw);
     return h_flex()
@@ -1166,24 +1198,25 @@ export default class Spaces extends View {
       .when(g.behind > 0, (el) =>
         el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)),
       )
-      .child(
+      .when(raw !== worktree?.branch, el => el.child(
         div()
           .min_w(0)
           .truncate()
           .when(showBranchTooltip, (el) => el.tooltip(raw))
           .child(branch),
-      );
+      ));
   }
 
   isSelected(w) {
     return this.hintState ? this.hintState.selected === w.id : w.active;
   }
 
-  row({ w, i, g, tree, snooze, asleep }, t, fromIndex = -1) {
-    const tip = snoozeTooltip(snooze);
+  row({ w, i, g, tree, snooze, asleep, worktree, childrenKey }, t, fromIndex = -1) {
+    const tip = worktreeTip(worktree, snooze, g);
     const on = this.isSelected(w);
-    const name = this.name(w);
+    const name = worktree?.name ?? this.name(w);
     const icon = this.icon(w, tree, t);
+    const folded = this.childrenFolded.has(childrenKey);
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -1272,9 +1305,28 @@ export default class Spaces extends View {
               .child(name),
           )
           .when(asleep, (el) => el.child(sleepIcon(t, 14)))
-          .when(tip, (el) => el.child(snoozeClock(t, 13)))
+          .when(isSnoozed(snooze), (el) => el.child(snoozeClock(t, 13)))
           .when(snooze === RETURNED, (el) => el.child(returnBell(t, 13)))
-          .child(g ? this.gitTail(g, t, !tip) : div().flex_1()),
+          .child(g ? this.gitTail(g, t, !tip, tree && worktree) : div().flex_1())
+          .when(childrenKey, el => el.child(
+            h_flex()
+              .id(`toggle-children-${w.id}`)
+              .size(20)
+              .flex_none()
+              .items_center()
+              .justify_center()
+              .rounded(5)
+              .cursor_pointer()
+              .tooltip(folded ? "Show child worktrees" : "Hide child worktrees")
+              .hover(s => s.bg(t.hover))
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_mouse_up("left", (_e, cx) => {
+                cx.stop_propagation();
+                this.toggleChildren(childrenKey, cx);
+              })
+              .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`)
+                .size(12).text_color(t.muted)),
+          )),
       )
       .when(Boolean(this.hintState?.hints[w.id]), (el) =>
         el.child(this.hintBadge(w.id, tree ? 30 : 8, t)),
@@ -1305,8 +1357,8 @@ export default class Spaces extends View {
       .child(hints[id].toUpperCase());
   }
 
-  compact({ w, i, snooze, asleep }, t) {
-    const tip = snoozeTooltip(snooze);
+  compact({ w, i, g, snooze, asleep, worktree }, t) {
+    const tip = worktreeTip(worktree, snooze, g);
     return railCell(
       h_flex()
         .id(`space-${w.id}`)
@@ -1328,7 +1380,7 @@ export default class Spaces extends View {
         .child(asleep
           ? div().absolute().right(0).top(0).child(sleepIcon(t, 11))
           : div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status)))
-        .when(tip, (el) => el.child(div().absolute().left(0).top(0).child(snoozeClock(t, 10))))
+        .when(isSnoozed(snooze), (el) => el.child(div().absolute().left(0).top(0).child(snoozeClock(t, 10))))
         .when(snooze === RETURNED, (el) =>
           el.child(div().absolute().left(0).top(0).child(returnBell(t, 10))),
         )

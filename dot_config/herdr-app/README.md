@@ -376,6 +376,39 @@ Git locks the new worktree with that request ID until the helper records the
 checkout identity in `herdr-fork-<id>` in Git's common directory. If the
 connection drops, Herdr checks this evidence before opening the worktree.
 
+### Navigate child worktrees
+
+The Spaces sidebar lists each child worktree under its parent worktree by
+its short name, such as `tax-rate`. Hover over it for both full branch names
+and paths. Herdr uses the relationship saved on the owning Core. A `--` in
+an ordinary branch name has no special effect.
+
+Click the chevron on the parent row, or select the parent and run **Toggle
+child worktrees** from the palette. Each client remembers its own folds.
+Ctrl+Shift+PageUp/PageDown still visits folded children. Selecting one expands
+the group. The Spaces and Agents pickers accept both parent and child names
+in the same search.
+
+Right-click a child and choose **Go to parent**, or run it from the palette.
+Herdr checks the original checkout and branch on the owning machine. It
+selects the parent space if open, or reopens the project if closed. Selecting
+a suspended parent leaves it asleep. Closing or snoozing the parent leaves
+its unsnoozed children accessible.
+
+If you switch the parent worktree to another branch, its children appear
+separately until you switch back. **Go to parent** checks the parent branch
+again before launching setup and each configured tab. A branch change stops
+the remaining launches. Programs already running stay open.
+
+Reopening either project in the project picker keeps the original branch
+names in the link, even when you temporarily check out a different branch.
+On startup and reconnect, Herdr can repair an interrupted link when the
+window and the owning Core agree on a single marked project for that checkout.
+
+Update `~/.scripts/herdr-app-child-worktree` on each machine that owns
+worktrees. The sidebar uses its `identity` command to distinguish a checkout
+from a replacement at the same path.
+
 ### Project tab definitions
 
 Put `herdr-project.json` beside `.bare` so sibling worktrees share it:
@@ -712,7 +745,8 @@ Matching uses the shared repository root resolved from the space's configured
 folder. All worktrees of a `.bare` or regular Git repository follow that root,
 even when a worktree lives elsewhere. Non-Git spaces use their configured folder.
 Changing a terminal's directory does not change its group.
-Initial folder matching and worktree nesting are independent of the project marker.
+Initial folder matching and ordinary Git worktree nesting are independent of
+the project marker. Explicit child worktree links apply only to marked projects.
 
 Config changes load within five seconds. Invalid edits retain the previous
 configuration and show an error indicator beside Spaces. Tests use synthetic

@@ -1,6 +1,9 @@
 {
   "place": "none",
   "title": "Spaces",
+  "palette": [
+    { "command": "pbogut-spaces.toggle-children", "title": "Toggle child worktrees", "group": "Space", "words": "fold collapse expand parent" }
+  ],
   "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 680, "height": 0.7 },
   "cloned_from": { "name": "spaces", "version": "0.1.16" }
 }

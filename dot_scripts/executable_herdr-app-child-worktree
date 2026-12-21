@@ -15,6 +15,14 @@ function worktrees(cwd) {
     .split("\0\0").map(row => row.split("\0"));
 }
 
+// Detect even a replacement worktree with the same path and branch. The
+// sidebar also needs this identity while a rebase has detached HEAD.
+function checkoutIdentity(cwd) {
+  const directory = git(cwd, "rev-parse", "--path-format=absolute", "--git-dir");
+  const stat = statSync(directory, { bigint: true });
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
+
 function checkout(cwd, registered = worktrees(cwd)) {
   const rev = flag => git(cwd, "rev-parse", "--path-format=absolute", flag);
   const folder = rev("--show-toplevel");
@@ -27,10 +35,7 @@ function checkout(cwd, registered = worktrees(cwd)) {
   if (!registered.some(([path, commit, ref]) =>
     path === `worktree ${folder}` && commit === `HEAD ${head}` && ref === `branch refs/heads/${branch}`
   )) throw new Error("The checkout is missing or changed. Reopen New child worktree.");
-  // Detect even a replacement worktree with the same path and branch.
-  const stat = statSync(rev("--git-dir"), { bigint: true });
-  const identity = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
-  return { folder, commonDir, branch, head, identity };
+  return { folder, commonDir, branch, head, identity: checkoutIdentity(cwd) };
 }
 
 function inspect(registered) {
@@ -136,9 +141,10 @@ function create(input) {
 try {
   const [action, input] = process.argv.slice(2);
   if (action === "inspect") console.log(JSON.stringify(inspect()));
+  else if (action === "identity") console.log(JSON.stringify(checkoutIdentity(process.cwd())));
   else if (action === "prepare") console.log(JSON.stringify(prepare(JSON.parse(input))));
   else if (action === "create") console.log(JSON.stringify(create(JSON.parse(input))));
-  else throw new Error("Expected inspect, prepare or create.");
+  else throw new Error("Expected inspect, identity, prepare or create.");
 } catch (error) {
   console.error(error.stderr?.toString().trim() || error.message);
   process.exitCode = 1;

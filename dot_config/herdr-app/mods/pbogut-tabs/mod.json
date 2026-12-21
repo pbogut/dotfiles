@@ -9,6 +9,12 @@
       "words": "parent project branch"
     },
     {
+      "command": "pbogut-tabs.go-to-parent",
+      "group": "Space",
+      "title": "Go to parent",
+      "words": "child worktree project"
+    },
+    {
       "command": "pbogut-tabs.reload-project",
       "group": "Space",
       "title": "Reload project config",

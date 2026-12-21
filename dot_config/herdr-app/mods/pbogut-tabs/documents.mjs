@@ -37,12 +37,18 @@ async function watch() {
   }
 }
 
+async function spaces(on) {
+  const { value } = await core("doc.get", { name: "herdr-app", on });
+  return (value?.spaces ?? []).map(({ id, folder }) => ({ id, folder }));
+}
+
 if (process.argv[2] === "watch") {
   await watch();
 } else {
-  const { on, value, version } = JSON.parse(process.argv.slice(2).join(""));
+  const { on, value, version, layout } = JSON.parse(process.argv.slice(2).join(""));
   try {
-    const result = await core(version === undefined ? "doc.get" : "doc.set", { name, on, version, value });
+    const result = layout ? await spaces(on) :
+      await core(version === undefined ? "doc.get" : "doc.set", { name, on, version, value });
     console.log(JSON.stringify(result));
   } catch (error) {
     if (error.kind !== "conflict") throw error;
