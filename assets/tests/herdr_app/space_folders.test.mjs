@@ -316,12 +316,12 @@ test("picker rows match sidebar machine, folder and worktree order, including fo
   const snapshot = app.shared.get("pbogut.spaces.rows");
   const folders = app.shared.get("pbogut.spaces.folders");
   assert.deepEqual(JSON.parse(JSON.stringify(folders)), { names: ["work", "personal", "other", "snoozed"], fallback: "other" });
-  assert.deepEqual(Array.from(snapshot, row => row.id), ["main", "linked", "notes", "a", "z"]);
+  assert.deepEqual(Array.from(snapshot, row => row.id), ["linked", "main", "notes", "a", "z"]);
   assert.deepEqual(Array.from(snapshot, row => `space-${row.id}`), Array.from(visible, row => row.attrs.id[0]));
   assert.equal(snapshot[1].name, "Pharmacy");
   assert.equal(snapshot[1].folder, "work");
-  assert.equal(snapshot[1].branch, "2026-11-18-feature");
-  assert.equal(snapshot[1].tree, "└─");
+  assert.equal(snapshot[0].branch, "2026-11-18-feature");
+  assert.equal(snapshot[0].tree, null, "A linked checkout isn't a child of the primary checkout");
   app.view.foldersFolded.add('[null,"work"]');
   app.view.folded.add("a-server");
   app.view.grouped({}, false);
@@ -331,6 +331,94 @@ test("picker rows match sidebar machine, folder and worktree order, including fo
   app.view.grouped({}, false);
   assert.deepEqual(JSON.parse(JSON.stringify(app.shared.get("pbogut.spaces.folders"))),
     { names: ["personal", "work", "empty", "unfiled", "snoozed"], fallback: "unfiled" });
+});
+
+test("projects group at their first worktree and fold independently of registered children", async () => {
+  const spaces = ["feature", "tax", "other", "bugfix"].map(id => ({
+    id, name: "PMS", folder: `/repo/${id}`, active: id === "feature",
+  }));
+  const app = await sidebar(spaces);
+  app.shared.set("pbogut.projects.spaces", Object.fromEntries(spaces.map(s => [s.id, true])));
+  const branches = { feature: "2026-12-21-feature", tax: "2026-12-21-feature--tax-fix", other: "other" };
+  for (const { id, folder } of spaces) {
+    const key = JSON.stringify([null, folder]);
+    app.view.projects.set(key, { name: "PMS", nameLoaded: true });
+    app.view.git[key] = { repo: id === "other" ? '[null,"/other/.bare"]' : '[null,"/repo/.bare"]',
+      branch: branches[id] ?? id, linked: true, identity: id, ahead: id === "feature" ? 2 : 0 };
+  }
+  app.shared.set("pbogut.projects.forks", { tax: {
+    space: "tax", name: "tax-fix", identity: "tax", branch: branches.tax, folder: "/repo/tax",
+    parentSpace: "feature", parentProject: "/repo/feature", parentIdentity: "feature",
+    parentBranch: branches.feature, commonDir: "/repo/.bare",
+  } });
+  const text = el => typeof el === "string" ? [el] : el.nodes.flatMap(text);
+  const render = () => app.view.grouped({}, false);
+  const labels = rows => Array.from(rows.filter(el => el.attrs.id[0].startsWith("space-")),
+    el => [el.attrs.id[0], el.nodes[0].attrs.pl?.[0] ?? 0, ...text(el)]);
+  const rows = render();
+  const header = rows[1];
+  assert.match(header.attrs.id[0], /^project-/);
+  assert.ok(text(header).includes("PMS"));
+  assert.deepEqual(labels(rows), [
+    ["space-feature", 22, "feature", "↑2"],
+    ["space-tax", 34, "tax-fix"],
+    ["space-bugfix", 22, "bugfix"],
+    ["space-other", 0, "P", "PMS", "other"],
+  ]);
+  assert.equal(rows[app.view.activeAt].attrs.id[0], "space-feature");
+  assert.deepEqual(spaces.map(s => s.id), ["feature", "tax", "bugfix", "other"]);
+  const snapshot = app.shared.get("pbogut.spaces.rows");
+  assert.deepEqual(Array.from(snapshot, r => r.id), spaces.map(s => s.id));
+  assert.equal(snapshot[1].depth, 1, "The picker has no extra header");
+  const toggle = find(rows[2], "toggle-children-feature");
+  toggle.attrs["on_mouse_up:left"](null, app.cx);
+  header.attrs["on_mouse_down:left"](null, app.cx);
+  header.attrs["on_mouse_up:left"](null, app.cx);
+  assert.deepEqual(labels(render()).map(([id]) => id), ["space-other"]);
+  assert.deepEqual(Array.from(app.view.hintTargets), ["other"]);
+  assert.equal(app.shared.get("pbogut.spaces.rows"), snapshot);
+  spaces[0].active = false;
+  spaces[2].active = true;
+  assert.deepEqual(labels(render()).map(([id]) => id), ["space-feature", "space-bugfix", "space-other"]);
+  spaces[2].active = false;
+  spaces[1].active = true;
+  assert.equal(labels(render()).length, 4);
+  app.shared.set("pbogut.spaces.snoozes", { '[null,"/repo/bugfix"]': null });
+  assert.deepEqual(labels(render()).slice(0, 2), [
+    ["space-feature", 0, "P", "PMS", "↑2", "feature"], ["space-tax", 22, "tax-fix"],
+  ]);
+  assert.ok(!render().some(el => el.attrs.id[0].startsWith("project-")));
+});
+
+test("a missing or uncertain checkout never overwrites the owner's worktree order", async () => {
+  const spaces = ["a", "b", "c"].map(id => ({ id, name: id, folder: `/repo/${id}` }));
+  const app = await sidebar(spaces);
+  app.shared.set("pbogut.projects.spaces", { a: true, b: true, c: true });
+  const key = id => JSON.stringify([null, `/repo/${id}`]);
+  const git = id => ({ repo: '[null,"/repo/.bare"]', branch: id, linked: true });
+  app.view.git[key("a")] = git("a");
+  app.view.git[key("c")] = git("c");
+  app.view.ordered();
+  app.state.exec = async () => { throw new Error("offline"); };
+  await app.view.check(key("b"), app.cx);
+  app.view.ordered();
+  app.state.exec = async (_bin, args) => ({ code: 0, stdout: args.includes("--git-common-dir") ? "/repo/.bare\n"
+    : args.includes("--show-toplevel") ? "/repo/b\n" : args.includes("symbolic-ref") ? "refs/heads/b\n" : "0 0\n" });
+  app.view.watch = () => {};
+  const retry = app.view.check(key("b"), app.cx);
+  app.view.ordered();
+  await retry;
+  assert.ok(!app.view.unsure.has(key("b")));
+  assert.deepEqual(Array.from(app.view.ordered(), row => row.w.id), ["a", "b", "c"]);
+  assert.deepEqual(app.moves, []);
+});
+
+test("a single marked checkout keeps its native nesting under an ordinary primary space", async () => {
+  const app = await sidebar([{ id: "p", folder: "/repo" }, { id: "task", folder: "/task" }]);
+  app.shared.set("pbogut.projects.spaces", { task: true });
+  app.view.git['[null,"/repo"]'] = { repo: "/repo/.git", linked: false, branch: "main" };
+  app.view.git['[null,"/task"]'] = { repo: "/repo/.git", linked: true, branch: "work" };
+  assert.deepEqual(Array.from(app.view.ordered(), r => [r.project, r.tree]), [[null, null], [null, "└─"]]);
 });
 
 test("child worktrees follow the recorded parent, fold locally and reveal on selection", async () => {

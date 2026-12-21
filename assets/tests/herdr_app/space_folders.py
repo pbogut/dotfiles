@@ -143,8 +143,11 @@ def main():
                 opened[str(folder)] = open_project(name, folder) if folder in (main_tree, outside) else \
                     app("do", "space.new", "--name", name, "--folder", str(folder))["space"]
             wait(lambda: [s["folder"] for s in app("ls")["spaces"]] == expected, "Core space order matches work, personal, other")
-            wait(lambda: json.loads((root / "app/shared.json").read_text()).get("pbogut.spaces.hintTargets") ==
-                 [opened[folder] for folder in expected], "All four sidebar rows have rendered")
+            def visible_spaces():
+                return json.loads((root / "app/shared.json").read_text()).get("pbogut.spaces.hintTargets")
+
+            wait(lambda: visible_spaces() == [opened[folder] for folder in expected], "All four sidebar rows have rendered")
+            wait(lambda: (selected_top("selected-row") or 0) > 155, "The project header and both branches have rendered")
             call("xdotool", "mousemove", "900", "700")
             call("herdr-app", "shot", str(root / "before-hints.png"))
             key("alt+o")
@@ -157,7 +160,7 @@ def main():
                 icons = (9, 85, 68, 330)
                 assert before.crop(icons).tobytes() != after.crop(icons).tobytes(), "Hints did not appear over the icons"
                 # Inspect the ink inside the first badge, excluding its border.
-                assert len(after.crop((19, 112, 31, 124)).getcolors()) > 1, "First hint F is blank"
+                assert len(after.crop((41, 142, 53, 154)).getcolors()) > 1, "First hint F is blank"
             key("f")
             wait(lambda: app("status")["space"] == opened[expected[0]], "Hint selects first sidebar space")
             key("alt+o", "j", "Escape")
@@ -175,8 +178,12 @@ def main():
             wait(lambda: app("status")["space"] == opened[str(personal)], "Previous space follows folder order")
             before = selected_top("folders")
             assert before is not None
+            call("xdotool", "mousemove", "100", "120", "click", "1")
+            wait(lambda: visible_spaces() == [opened[str(personal)], opened[str(notes)]],
+                 "Folding the project hides both worktrees from hints")
+            wait(lambda: selected_top("project-folded") == before - 56, "Folding leaves the project header visible")
             call("xdotool", "mousemove", "100", "93", "click", "1")
-            wait(lambda: selected_top("folded") == before - 60, "Folding work hides its two rows")
+            wait(lambda: selected_top("folded") == before - 86, "Folding work also hides the project header")
             open_picker()
             wait(lambda: picker_state().get("selected") == opened[str(personal)], "The picker starts on the current space")
             assert [row["id"] for row in picker_state()["rows"]] == [opened[folder] for folder in expected], \
@@ -237,7 +244,7 @@ def main():
             for folder in (main_tree, outside):
                 wait(lambda: document()["names"][opened[str(folder)]].get("name") == names[str(folder)],
                      "Core confirms the automatic project name")
-            drag(120, 239)
+            drag_to_other(opened[str(main_tree)], [opened[str(notes)]])
             moved_order = [str(personal), str(main_tree), str(outside), str(notes)]
             wait(lambda: [s["folder"] for s in app("ls")["spaces"]] == moved_order,
                  "Dropping one worktree onto other moves both siblings")
@@ -280,7 +287,7 @@ def main():
             app("do", "space.select", "--id", opened[str(notes)])
             notes_before = selected_top("non-git-notes-before")
             app("do", "space.select", "--id", opened[str(personal)])
-            drag(selected_top("non-git-source") + 10, 239)
+            drag_to_other(opened[str(personal)], [opened[str(notes)]])
             app("do", "space.select", "--id", opened[str(notes)])
             wait(lambda: selected_top("non-git-moved") == notes_before - 28,
                  "Moving the non-Git directory into other hides its now-empty personal header")

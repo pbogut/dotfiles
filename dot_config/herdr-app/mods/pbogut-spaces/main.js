@@ -469,7 +469,9 @@ export default class Spaces extends View {
     const at = {};
     for (const s of sp) at[s.id] = where(s, ps);
     const keys = new Set(Object.values(at).filter((k) => JSON.parse(k)[1]));
-    // Nest by the configured parent checkout even if its shell has changed directory.
+    // Group marked projects by their configured checkout even after a shell cd.
+    for (const s of sp) if (s.folder && isProject(s)) keys.add(projectKey(s));
+    // Only recorded parent/child links need the extra identity check.
     const linked = new Set(Object.values(shared("pbogut.projects.forks") ?? {}).flatMap(f => [f.parentSpace, f.space]));
     const projects = new Set(sp.filter(s => s.folder && linked.has(s.id)).map(projectKey));
     for (const key of projects) keys.add(key);
@@ -615,7 +617,6 @@ export default class Spaces extends View {
   async check(key, cx) {
     const [on, cwd] = JSON.parse(key);
     this.checked[key] = Date.now();
-    this.unsure.delete(key);
     try {
       // Ref-only reads avoid scanning the worktree or waking its index watch.
       // Two reads: a folder name may itself contain a newline.
@@ -628,7 +629,10 @@ export default class Spaces extends View {
         if (!/not a git repository|must be run in a work tree/i.test(r.code !== 0 ? r.stderr : common.stderr)) {
           this.unsure.add(key);
           this.git[key] ??= null;
-        } else this.git[key] = null;
+        } else {
+          this.git[key] = null;
+          this.unsure.delete(key);
+        }
         return;
       }
       // The repo's own .git folder names it; a worktree's top differs from it.
@@ -657,6 +661,7 @@ export default class Spaces extends View {
         if (result.code === 0) info.identity = JSON.parse(result.stdout);
       }
       this.git[key] = info;
+      this.unsure.delete(key);
       if (!on) this.watch(repo, cx);
     } catch {
       // Couldn't ask (the machine is away): keep what it showed, look again later.
@@ -793,14 +798,19 @@ export default class Spaces extends View {
       return { w, i, g, checkout: this.unsure.has(key) ? null : this.git[key], folder, snooze,
         asleep: !!saved[w.id], group: g && JSON.stringify([g.repo, folder]) };
     });
-    const nested = nestWorktrees(list, shared("pbogut.projects.forks"), shared("pbogut.projects.spaces"));
+    const projects = shared("pbogut.projects.spaces");
+    const nested = nestWorktrees(list, shared("pbogut.projects.forks"), projects);
     const out = orderFolders(nested, this.folderConfig);
     // Only the owner may auto-sort its block. Herdr always puts local spaces
     // first, so these indexes don't depend on any retained remote layouts.
     const order = sp.filter((w) => !w.machine).map((w) => w.id);
     const target = out.filter((r) => !r.w.machine).map((r) => r.w.id);
     const key = JSON.stringify([order, target]);
-    if (order.every((id, i) => id === target[i])) {
+    // Missing one checkout can split a project temporarily. Don't save that
+    // partial grouping over the user's branch order.
+    const pending = list.some(({ w }) => !w.machine && w.folder && projects?.[w.id] &&
+      (!(projectKey(w) in this.git) || this.unsure.has(projectKey(w))));
+    if (pending || order.every((id, i) => id === target[i])) {
       this.ordering = null;
     } else if (this.ordering?.key !== key || this.orderingDue(Date.now())) {
       this.ordering = { key, at: Date.now() };
@@ -825,11 +835,12 @@ export default class Spaces extends View {
   revealFolder(rows) {
     const active = rows.find((row) => row.w.active);
     const folder = active && JSON.stringify([active.w.machine ?? null, active.folder]);
-    const key = active && JSON.stringify([active.w.id, folder, active.ancestors]);
+    const key = active && JSON.stringify([active.w.id, folder, active.project, active.ancestors]);
     if (key === this.folderSelection) return;
     this.folderSelection = key;
     if (!active) return;
     const folded = this.childrenFolded.size;
+    if (active.project) this.childrenFolded.delete(active.project);
     for (const ancestor of active.ancestors) this.childrenFolded.delete(ancestor);
     if (folded !== this.childrenFolded.size)
       localStorage.setItem(childFolds, JSON.stringify([...this.childrenFolded]));
@@ -837,6 +848,32 @@ export default class Spaces extends View {
       localStorage.setItem("pbogut.folders.folded", JSON.stringify([...this.foldersFolded]));
     if (this.folded.delete(active.w.machine ?? null))
       localStorage.setItem("machines.folded", JSON.stringify([...this.folded]));
+  }
+
+  projectHeader({ w, project }, t, collapsed) {
+    const folded = this.childrenFolded.has(project);
+    const name = this.name(w);
+    const header = h_flex()
+      .id(`project-${project}`)
+      .h(30).flex_none().items_center().gap(9).px(collapsed ? 0 : 8).rounded(8)
+      .cursor_pointer().hover(s => s.bg(t.hover))
+      .tooltip(name)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_mouse_up("left", (_e, cx) => {
+        cx.stop_propagation();
+        if (this.pressed !== null) {
+          this.pressed = this.over = this.overFolder = null;
+          cx.notify();
+          return;
+        }
+        this.toggleChildren(project, cx);
+      })
+      .child(this.tile(this.icon(w, null, t)))
+      .when(!collapsed, el => el
+        .child(div().flex_1().truncate().font_semibold().text_color(t.foreground).child(name))
+        .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`)
+          .size(12).flex_none().text_color(t.muted)));
+    return collapsed ? railCell(header) : header;
   }
 
   foldered(rows, machine, t, collapsed, draw) {
@@ -905,10 +942,15 @@ export default class Spaces extends View {
         );
       items.push(collapsed ? railCell(header) : header);
       if (!folded) {
-        const visible = mine.filter(row => !row.ancestors.some(key => this.childrenFolded.has(key)));
-        const selected = visible.findIndex((row) => this.isSelected(row.w));
-        if (selected !== -1) activeAt = items.length + selected;
-        items.push(...visible.map(draw));
+        let previous;
+        for (const row of mine) {
+          if (row.project && row.project !== previous)
+            items.push(this.projectHeader(row, t, collapsed));
+          previous = row.project;
+          if (this.childrenFolded.has(row.project) || row.ancestors.some(key => this.childrenFolded.has(key))) continue;
+          if (this.isSelected(row.w)) activeAt = items.length;
+          items.push(draw(row));
+        }
       }
     }
     return { items, activeAt };
@@ -1168,6 +1210,12 @@ export default class Spaces extends View {
     };
   }
 
+  tile(icon) {
+    return h_flex().size(18).flex_none().rounded(5).bg(icon.color)
+      .items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff")
+      .child(icon.initial);
+  }
+
   // Give the picker and agents the sidebar's resolved order and labels, before folding.
   publishRows(rows, t) {
     const folders = { names: folderNames(this.folderConfig), fallback: this.folderConfig.fallback };
@@ -1204,7 +1252,7 @@ export default class Spaces extends View {
   }
 
   // The full Git branch remains available on hover; only its display is shortened.
-  gitTail(g, t, showBranchTooltip, worktree) {
+  gitTail(g, t, showBranchTooltip, shownBranch) {
     const raw = g.branch ?? "(detached)";
     const branch = shortBranch(raw);
     return h_flex()
@@ -1221,7 +1269,7 @@ export default class Spaces extends View {
       .when(g.behind > 0, (el) =>
         el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)),
       )
-      .when(raw !== worktree?.branch, el => el.child(
+      .when(raw !== shownBranch, el => el.child(
         div()
           .min_w(0)
           .truncate()
@@ -1234,20 +1282,23 @@ export default class Spaces extends View {
     return this.hintState ? this.hintState.selected === w.id : w.active;
   }
 
-  row({ w, i, g, tree, snooze, asleep, worktree, childrenKey, ancestors }, t, fromIndex = -1) {
+  row({ w, i, g, checkout, project, tree, snooze, asleep, worktree, childrenKey, ancestors }, t, fromIndex = -1) {
     const tip = worktreeTip(worktree, snooze, g);
     const on = this.isSelected(w);
-    const name = worktree?.name ?? this.name(w);
+    const branch = project && !worktree ? checkout?.branch : null;
+    const name = worktree?.name ?? (branch ? shortBranch(branch) : this.name(w));
     const state = progress(worktree, w.status);
-    const icon = this.icon(w, tree, t);
+    const nested = tree || project;
+    const icon = this.icon(w, nested, t);
     const folded = this.childrenFolded.has(childrenKey);
-    const indent = tree ? 22 + Math.min(60, Math.max(0, ancestors.length - 1) * 12) : 0;
+    const depth = (ancestors?.length ?? 0) + (project ? 1 : 0);
+    const indent = nested ? 22 + Math.min(60, Math.max(0, depth - 1) * 12) : 0;
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
       .when(tip, (el) => el.tooltip(tip))
       .px(8)
-      .h(rowHeight({ tree }))
+      .h(rowHeight({ tree: nested }))
       .flex_none()
       .justify_center()
       .rounded(8)
@@ -1302,30 +1353,16 @@ export default class Spaces extends View {
         h_flex()
           .gap(9)
           .items_center()
-          .when(Boolean(tree), (el) =>
+          .when(Boolean(nested), (el) =>
             el.pl(indent).child(svg(icon.svg).size(13).flex_none().text_color(t.dim)),
           )
-          .when(!tree, (el) =>
-            el.child(
-              h_flex()
-                .size(18)
-                .flex_none()
-                .rounded(5)
-                .bg(icon.color)
-                .items_center()
-                .justify_center()
-                .text_size(10.5)
-                .font_bold()
-                .text_color("#ffffff")
-                .child(icon.initial),
-            ),
-          )
+          .when(!nested, el => el.child(this.tile(icon)))
           .child(
             div()
               .flex_initial()
               .min_w(SIDE_MIN)
               .truncate()
-              .when(!tip, (el) => el.tooltip(w.folder || w.name))
+              .when(!tip, (el) => el.tooltip(branch ? `${branch}\n${w.folder}` : w.folder || w.name))
               .text_color(t.foreground)
               .child(name),
           )
@@ -1333,7 +1370,7 @@ export default class Spaces extends View {
           .when(isSnoozed(snooze), (el) => el.child(snoozeClock(t, 13)))
           .when(snooze === RETURNED, (el) => el.child(returnBell(t, 13)))
           .child(state ? div().flex_none().text_size(11).text_color(t.muted).child(state)
-            : g ? this.gitTail(g, t, !tip, tree && worktree) : div().flex_1())
+            : g ? this.gitTail(g, t, !tip, branch ?? (tree && worktree?.branch)) : div().flex_1())
           .when(childrenKey, el => el.child(
             h_flex()
               .id(`toggle-children-${w.id}`)

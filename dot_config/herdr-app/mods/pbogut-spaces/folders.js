@@ -100,33 +100,46 @@ export function nestWorktrees(rows, forks, projects) {
     return [...terms].join(" ");
   }
 
-  // Keep ordinary linked checkouts in their usual Git group.
+  // Only independent project roots count. A child waiting to reconnect to
+  // its parent must not turn a single worktree into a project group.
+  const first = new Map();
+  for (const r of live.values()) {
+    if (!r.checkout?.repo || records.has(r.w.id)) continue;
+    const key = JSON.stringify(["project", r.checkout.repo, r.folder]);
+    if (!first.has(key)) first.set(key, r);
+    else first.get(key).project = r.project = key;
+  }
+
+  // Outside a project group keep the usual primary/linked checkout layout.
   const mains = new Map();
   for (const r of rows) {
-    if (r.g && !r.g.linked && !r.worktree && !mains.has(r.group)) mains.set(r.group, r.w.id);
+    if (r.g && !r.g.linked && !r.worktree && !r.project && !mains.has(r.group)) mains.set(r.group, r.w.id);
   }
-  const roots = [], groups = new Map();
+  const roots = new Map(), groups = new Map();
   for (const r of rows) {
     const parent = r.worktree ? children.get(r.w.id)
-      : r.g?.linked && !r.childrenKey && mains.get(r.group);
-    if (!parent) roots.push(r);
-    else {
+      : r.g?.linked && !r.project && !r.childrenKey && mains.get(r.group);
+    if (parent) {
       if (!groups.has(parent)) groups.set(parent, []);
       groups.get(parent).push(r);
+    } else {
+      // Map insertion order puts each project at its first root.
+      const key = r.project ?? r.w.id;
+      if (!roots.has(key)) roots.set(key, []);
+      roots.get(key).push(r);
     }
   }
   const ordered = [], seen = new Set();
-  function visit(r, ancestors = [], tree = null) {
+  function visit(r, project = null, ancestors = [], tree = null) {
     if (seen.has(r.w.id)) return;
     seen.add(r.w.id);
-    ordered.push({ ...r, tree, ancestors, worktreeSearchText: r.worktree && searchText(r.worktree) });
+    ordered.push({ ...r, project, tree, ancestors, worktreeSearchText: r.worktree && searchText(r.worktree) });
     const kids = groups.get(r.w.id) ?? [];
-    // Keep explicit children together, ahead of any ordinary linked worktrees.
     if (r.childrenKey) kids.sort((a, b) => Number(!!b.childOf) - Number(!!a.childOf));
-    kids.forEach((kid, i) => visit(kid, kid.childOf ? [...ancestors, kid.childOf] : [],
+    kids.forEach((kid, i) => visit(kid, project, kid.childOf ? [...ancestors, kid.childOf] : [],
       i === kids.length - 1 ? "└─" : "├─"));
   }
-  for (const root of roots) visit(root);
+  for (const peers of roots.values()) for (const root of peers) visit(root, root.project);
   // Keep every row reachable even if a damaged document contains a cycle.
   for (const row of rows) visit(row);
   return ordered;
