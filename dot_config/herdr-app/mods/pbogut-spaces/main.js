@@ -80,6 +80,16 @@ const projectKey = (s) => JSON.stringify([s.machine ?? null, s.folder]);
 const isProject = (s) => shared("pbogut.projects.spaces")?.[s.id] === true;
 const childFolds = "pbogut.worktrees.folded";
 
+// Set only real space positions. Both arrays use native indexes.
+function moveSpaces(order, target) {
+  for (let i = 0; i < target.length; i++) {
+    if (order[i] === target[i]) continue;
+    const from = order.indexOf(target[i]);
+    run("space.move", { id: target[i], index: i + 1 });
+    order.splice(i, 0, order.splice(from, 1)[0]);
+  }
+}
+
 function foldedGroups(key) {
   try {
     return new Set(JSON.parse(localStorage.getItem(key) ?? "[]"));
@@ -814,12 +824,7 @@ export default class Spaces extends View {
       this.ordering = null;
     } else if (this.ordering?.key !== key || this.orderingDue(Date.now())) {
       this.ordering = { key, at: Date.now() };
-      for (let i = 0; i < target.length; i++) {
-        const from = order.indexOf(target[i]);
-        if (from === i) continue;
-        run("space.move", { id: target[i], index: i + 1 });
-        order.splice(i, 0, order.splice(from, 1)[0]);
-      }
+      moveSpaces(order, target);
     }
     return out.map((r, i) => ({ ...r, i })).filter((r) => this.shown.has(r.w.id));
   }
@@ -850,24 +855,100 @@ export default class Spaces extends View {
       localStorage.setItem("machines.folded", JSON.stringify([...this.folded]));
   }
 
-  projectHeader({ w, project }, t, collapsed) {
+  dragRow(id) {
+    return id && this.sidebarRows.find(r => r.w.id === id || r.project === id);
+  }
+
+  visible(row) {
+    return !this.childrenFolded.has(row.project) && !row.ancestors.some(key => this.childrenFolded.has(key));
+  }
+
+  dropMarker() {
+    if (!this.pressed || !this.over || this.pressed === this.over) return;
+    const source = this.dragRow(this.pressed), target = this.dragRow(this.over);
+    if (!source || !target) return;
+    const down = source.i < target.i;
+    let id = this.over;
+    if (target.project && source.project !== target.project) {
+      const last = down && this.sidebarRows.findLast(r => r.project === target.project && this.visible(r));
+      id = last ? last.w.id : target.project;
+    }
+    return { id, down };
+  }
+
+  moveRows(source, target) {
+    const order = spaces().map(s => s.id);
+    if (source.project === target.project) {
+      const index = order.indexOf(target.w.id);
+      if (index !== -1) run("space.move", { id: source.w.id, index: index + 1 });
+      return;
+    }
+    // A remote layout can interleave the worktrees of different projects.
+    // Reorder the displayed blocks first, then use just this folder's slots.
+    const blocks = new Map();
+    for (const r of this.sidebarRows) {
+      if ((r.w.machine ?? null) !== (source.w.machine ?? null) || r.folder !== source.folder) continue;
+      const key = r.project ?? r.w.id;
+      if (!blocks.has(key)) blocks.set(key, []);
+      blocks.get(key).push(r.w.id);
+    }
+    const keys = [...blocks.keys()];
+    const from = keys.indexOf(this.pressed), to = keys.indexOf(target.project ?? target.w.id);
+    keys.splice(to, 0, keys.splice(from, 1)[0]);
+    const desired = keys.flatMap(key => blocks.get(key));
+    const ids = new Set(desired);
+    let i = 0;
+    const next = order.map(id => ids.has(id) ? desired[i++] : id);
+    if (i === desired.length) moveSpaces(order, next);
+  }
+
+  draggable(el, row, t, header = false) {
+    const id = header ? row.project : row.w.id;
+    const accepts = from => {
+      if (!from || (from.w.machine ?? null) !== (row.w.machine ?? null) || from.folder !== row.folder) return false;
+      if (from.project === row.project) return !header && this.pressed !== row.project;
+      return !from.project || this.pressed === from.project;
+    };
+    return el.relative()
+      .when(this.pressed === id && this.over !== id, el => el.opacity(0.5))
+      .when(this.marker?.id === id, el => el.child(
+        div().absolute().left(0).right(0).h(2).bg(t.accent)
+          .when(this.marker.down, line => line.bottom(0))
+          .when(!this.marker.down, line => line.top(0)),
+      ))
+      .on_mouse_down("left", () => {
+        this.pressed = this.over = id;
+        this.overFolder = null;
+      })
+      .on_mouse_move((_e, cx) => {
+        if (this.pressed === null) return;
+        const over = this.pressed === id || accepts(this.dragRow(this.pressed)) ? id : null;
+        if (this.over !== over || this.overFolder !== null) {
+          this.over = over;
+          this.overFolder = null;
+          cx.notify();
+        }
+      })
+      .on_mouse_up("left", (_e, cx) => {
+        const from = this.dragRow(this.pressed);
+        if (this.pressed === id) {
+          if (header) this.toggleChildren(row.project, cx);
+          else run("space.select", { id });
+        } else if (accepts(from)) this.moveRows(from, row);
+        this.pressed = this.over = this.overFolder = null;
+        cx.notify();
+      });
+  }
+
+  projectHeader(row, t, collapsed) {
+    const { w, project } = row;
     const folded = this.childrenFolded.has(project);
     const name = this.name(w);
-    const header = h_flex()
+    const header = this.draggable(h_flex(), row, t, true)
       .id(`project-${project}`)
       .h(30).flex_none().items_center().gap(9).px(collapsed ? 0 : 8).rounded(8)
       .cursor_pointer().hover(s => s.bg(t.hover))
       .tooltip(name)
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_mouse_up("left", (_e, cx) => {
-        cx.stop_propagation();
-        if (this.pressed !== null) {
-          this.pressed = this.over = this.overFolder = null;
-          cx.notify();
-          return;
-        }
-        this.toggleChildren(project, cx);
-      })
       .child(this.tile(this.icon(w, null, t)))
       .when(!collapsed, el => el
         .child(div().flex_1().truncate().font_semibold().text_color(t.foreground).child(name))
@@ -947,7 +1028,7 @@ export default class Spaces extends View {
           if (row.project && row.project !== previous)
             items.push(this.projectHeader(row, t, collapsed));
           previous = row.project;
-          if (this.childrenFolded.has(row.project) || row.ancestors.some(key => this.childrenFolded.has(key))) continue;
+          if (!this.visible(row)) continue;
           if (this.isSelected(row.w)) activeAt = items.length;
           items.push(draw(row));
         }
@@ -959,13 +1040,14 @@ export default class Spaces extends View {
   // The rows, under machine headers, then folder headers.
   grouped(t, collapsed) {
     const rows = this.ordered();
-    const fromIndex = this.pressed === null ? -1 : (rows.find((r) => r.w.id === this.pressed)?.i ?? -1);
+    this.sidebarRows = rows;
+    this.marker = this.dropMarker();
     this.publishRows(rows, t);
     this.revealFolder(rows);
     this.hintTargets = [];
     const draw = (r) => {
       this.hintTargets.push(r.w.id);
-      return collapsed ? this.compact(r, t) : this.row(r, t, fromIndex);
+      return collapsed ? this.compact(r, t) : this.row(r, t);
     };
     // Where the active space's row lands among the children this returns: the list scrolls by its direct
     // children, and machine headers, login notes and loading rows count too.
@@ -1282,7 +1364,8 @@ export default class Spaces extends View {
     return this.hintState ? this.hintState.selected === w.id : w.active;
   }
 
-  row({ w, i, g, checkout, project, tree, snooze, asleep, worktree, childrenKey, ancestors }, t, fromIndex = -1) {
+  row(row, t) {
+    const { w, g, checkout, project, tree, snooze, asleep, worktree, childrenKey, ancestors } = row;
     const tip = worktreeTip(worktree, snooze, g);
     const on = this.isSelected(w);
     const branch = project && !worktree ? checkout?.branch : null;
@@ -1293,8 +1376,7 @@ export default class Spaces extends View {
     const folded = this.childrenFolded.has(childrenKey);
     const depth = (ancestors?.length ?? 0) + (project ? 1 : 0);
     const indent = nested ? 22 + Math.min(60, Math.max(0, depth - 1) * 12) : 0;
-    return v_flex()
-      .relative()
+    return this.draggable(v_flex(), row, t)
       .id(`space-${w.id}`)
       .when(tip, (el) => el.tooltip(tip))
       .px(8)
@@ -1304,50 +1386,6 @@ export default class Spaces extends View {
       .rounded(8)
       .when(on, (el) => el.bg(t.selected))
       .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
-      .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
-      .when(fromIndex >= 0 && this.over === w.id && this.pressed !== w.id, (el) =>
-        el.child(
-          div()
-            .absolute()
-            .left(0)
-            .right(0)
-            .h(2)
-            .bg(t.accent)
-            .when(fromIndex < i, (line) => line.bottom(0))
-            .when(fromIndex > i, (line) => line.top(0)),
-        ),
-      )
-      .on_mouse_down("left", () => {
-        this.pressed = w.id;
-        this.over = w.id;
-        this.overFolder = null;
-      })
-      .on_mouse_move((_e, cx) => {
-        const source = spaces().find((s) => s.id === this.pressed);
-        const over =
-          source &&
-          (source.machine ?? null) === (w.machine ?? null) &&
-          this.folderFor(source) === this.folderFor(w)
-            ? w.id
-            : null;
-        if (this.pressed !== null && (this.over !== over || this.overFolder !== null)) {
-          this.over = over;
-          this.overFolder = null;
-          cx.notify();
-        }
-      })
-      .on_mouse_up("left", (_e, cx) => {
-        const from = this.pressed;
-        const over = this.over;
-        this.pressed = null;
-        this.over = null;
-        this.overFolder = null;
-        if (from !== null && over === w.id && from !== w.id) {
-          const index = spaces().findIndex((s) => s.id === w.id);
-          if (index !== -1) run("space.move", { id: from, index: index + 1 });
-        } else if (from === w.id) run("space.select", { id: w.id });
-        cx.notify();
-      })
       .on_mouse_down("right", () => this.menu(w))
       .child(
         h_flex()
@@ -1385,6 +1423,11 @@ export default class Spaces extends View {
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_mouse_up("left", (_e, cx) => {
                 cx.stop_propagation();
+                if (this.pressed !== null) {
+                  this.pressed = this.over = this.overFolder = null;
+                  cx.notify();
+                  return;
+                }
                 this.toggleChildren(childrenKey, cx);
               })
               .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`)
@@ -1420,12 +1463,12 @@ export default class Spaces extends View {
       .child(hints[id].toUpperCase());
   }
 
-  compact({ w, i, g, snooze, asleep, worktree }, t) {
+  compact(row, t) {
+    const { w, i, g, snooze, asleep, worktree } = row;
     const tip = worktreeTip(worktree, snooze, g);
     return railCell(
-      h_flex()
+      this.draggable(h_flex(), row, t)
         .id(`space-${w.id}`)
-        .relative()
         .w(RAIL_CELL)
         .h(26)
         .rounded(6)
@@ -1433,7 +1476,6 @@ export default class Spaces extends View {
         .items_center()
         .when(this.isSelected(w), (el) => el.bg(t.selected))
         .when(!this.isSelected(w), (el) => el.hover((s) => s.bg(t.hover)))
-        .on_click(() => run("space.select", { id: w.id }))
         .on_mouse_down("right", () => this.menu(w))
         .child(
           div()

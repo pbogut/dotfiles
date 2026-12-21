@@ -916,8 +916,34 @@ Matching uses the shared repository root resolved from the space's configured
 folder. All worktrees of a `.bare` or regular Git repository follow that root,
 even when a worktree lives elsewhere. Non-Git spaces use their configured folder.
 Changing a terminal's directory does not change its group.
-Initial folder matching and ordinary Git worktree nesting are independent of
-the project marker. Explicit child worktree links apply only to marked projects.
+Initial folder matching applies to ordinary spaces and marked projects alike.
+
+Open two worktrees of the same repository as projects in one folder on one
+machine and the sidebar shows a collapsible project header. Each branch appears
+once underneath it. For example:
+
+```text
+work
+  PMS
+    checkout
+      tax-fix
+      receipts
+    stock
+    master
+  API · main
+```
+
+The group takes the position of its first worktree. Branches keep their manual
+order. `master` is optional. Registered children stay with their parent and
+fold independently. With just one top-level worktree, the project keeps its
+single row and any children underneath.
+
+Click the project header to fold it on this device. Drag it to reorder the
+whole group within its folder, or drag branches within the group. The machine
+that owns the spaces saves their order, including moves made from a connected
+laptop. With the same folder rules and layout, both clients show the same tree.
+The picker and keyboard shortcuts follow the spaces in that order, including
+folded branches. Headers have no space number or shortcut.
 
 Config changes load within five seconds. Invalid edits retain the previous
 configuration and show an error indicator beside Spaces. Tests use synthetic
@@ -927,7 +953,7 @@ managed configuration.
 Click a folder header to fold it. The folder button beside + shows or hides empty
 folders; they start hidden. Folding and the empty-folder preference survive App
 restarts. Ctrl+Shift+PageUp/PageDown follows sidebar order, including folded
-spaces. Switching to a folded space expands its folder and machine and scrolls
+spaces. Switching to a folded space expands its ancestors and scrolls
 its row into view. Only the local machine automatically sorts its native spaces.
 Viewing a remote machine never writes the viewer's folder order back to it.
 
@@ -1197,6 +1223,7 @@ node --experimental-vm-modules --test assets/tests/herdr_app/space_initials.test
 node --experimental-vm-modules --test assets/tests/herdr_app/space_folders.test.mjs
 node --experimental-vm-modules --test assets/tests/herdr_app/space_picker.test.mjs
 python3 -B assets/tests/herdr_app/space_folders.py
+python3 -B assets/tests/herdr_app/project_tree.py
 node --test assets/tests/herdr_app/projects.test.mjs
 node --experimental-vm-modules --test assets/tests/herdr_app/project_machines.test.mjs
 node --test assets/tests/herdr_app/project_tabs.test.mjs

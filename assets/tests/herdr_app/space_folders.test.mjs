@@ -371,6 +371,10 @@ test("projects group at their first worktree and fold independently of registere
   assert.deepEqual(Array.from(snapshot, r => r.id), spaces.map(s => s.id));
   assert.equal(snapshot[1].depth, 1, "The picker has no extra header");
   const toggle = find(rows[2], "toggle-children-feature");
+  header.attrs["on_mouse_down:left"](null, app.cx);
+  toggle.attrs["on_mouse_up:left"](null, app.cx);
+  assert.equal(app.view.pressed, null);
+  assert.equal(labels(render()).length, 4, "Releasing over a child chevron cancels the drag");
   toggle.attrs["on_mouse_up:left"](null, app.cx);
   header.attrs["on_mouse_down:left"](null, app.cx);
   header.attrs["on_mouse_up:left"](null, app.cx);
@@ -672,6 +676,67 @@ test("drag markers use sidebar positions while drops use native indexes with ret
   assert.equal(line.attrs.top, undefined);
   destination.attrs["on_mouse_up:left"](null, app.cx);
   assert.deepEqual(Array.from(app.moves, m => [m.id, m.index]), [["pc/a", 4]]);
+});
+
+test("dragging project headers reorders entire groups including folded worktrees", async () => {
+  const spaces = ["a1", "a2", "b1", "b2", "solo"].map(id => ({ id, name: id, folder: `/${id}` }));
+  const app = await sidebar(spaces);
+  app.shared.set("pbogut.projects.spaces", Object.fromEntries(spaces.map(w => [w.id, true])));
+  for (const w of spaces) app.view.git[JSON.stringify([null, w.folder])] = {
+    repo: `${w.id[0]}/.bare`, branch: w.id, linked: true,
+  };
+  const rows = () => app.view.grouped({}, false);
+  const headers = () => rows().filter(el => el.attrs.id[0].startsWith("project-"));
+  const ids = () => spaces.map(s => s.id);
+  const drop = (from, to) => {
+    from.attrs["on_mouse_down:left"](null, app.cx);
+    to.attrs.on_mouse_move[0](null, app.cx);
+    to.attrs["on_mouse_up:left"](null, app.cx);
+    rows();
+    assert.equal(app.view.pressed, null);
+  };
+  const [a, b] = headers();
+  drop(a, a);
+  assert.deepEqual(Array.from(app.view.hintTargets), ["b1", "b2", "solo"]);
+  drop(a, b);
+  assert.deepEqual(ids(), ["b1", "b2", "a1", "a2", "solo"]);
+  drop(headers()[1], rows().at(-1));
+  assert.deepEqual(ids(), ["b1", "b2", "solo", "a1", "a2"]);
+  drop(headers()[1], headers()[0]);
+  assert.deepEqual(ids(), ["a1", "a2", "b1", "b2", "solo"]);
+  assert.deepEqual(Array.from(app.view.hintTargets), ["b1", "b2", "solo"]);
+  const native = id => rows().find(el => el.attrs.id[0] === `space-${id}`);
+  drop(native("b2"), native("b1"));
+  assert.deepEqual(ids(), ["a1", "a2", "b2", "b1", "solo"]);
+  assert.ok(app.state.commands.every(c => c.command !== "space.select"));
+});
+
+test("remote header drops use the displayed group boundary even when native rows are interleaved", async () => {
+  const spaces = ["a1", "a2", "b1", "solo", "b2"].map(id => ({
+    id: `desk/${id}`, machine: "desk", name: id, folder: `/${id}`,
+  }));
+  const app = await sidebar(spaces);
+  app.shared.set("pbogut.projects.spaces", Object.fromEntries(spaces.map(w => [w.id, true])));
+  for (const w of spaces) app.view.git[JSON.stringify(["desk", w.folder])] = {
+    repo: `desk/${w.name[0]}/.bare`, branch: w.name, linked: true,
+  };
+  const rows = (rail = false) => app.view.grouped({}, rail);
+  const [a, b] = rows().filter(el => el.attrs.id?.[0].startsWith("project-"));
+  assert.deepEqual(app.moves, [], "Viewing a remote machine never auto-sorts it");
+  a.attrs["on_mouse_down:left"]();
+  b.attrs.on_mouse_move[0](null, app.cx);
+  const last = rows().find(el => el.attrs.id?.[0] === "space-desk/b2");
+  assert.ok(last.nodes.some(n => n?.attrs?.bottom?.[0] === 0), "The drop marker follows the last branch");
+  b.attrs["on_mouse_up:left"](null, app.cx);
+  rows();
+  assert.deepEqual(Array.from(app.view.hintTargets), ["desk/b1", "desk/b2", "desk/a1", "desk/a2", "desk/solo"]);
+  const rail = { nodes: rows(true) };
+  find(rail, a.attrs.id[0]).attrs["on_mouse_down:left"]();
+  const destination = find(rail, "space-desk/solo");
+  destination.attrs.on_mouse_move[0](null, app.cx);
+  destination.attrs["on_mouse_up:left"](null, app.cx);
+  rows();
+  assert.deepEqual(Array.from(app.view.hintTargets), ["desk/b1", "desk/b2", "desk/solo", "desk/a1", "desk/a2"]);
 });
 
 test("project folder-header drops move marked worktrees but reject drops across machines", async () => {
