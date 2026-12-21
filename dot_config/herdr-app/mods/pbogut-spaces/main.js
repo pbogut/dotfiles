@@ -88,11 +88,29 @@ function foldedGroups(key) {
   }
 }
 
+function progress(child, status) {
+  if (!child) return;
+  if (status === "blocked") return "Needs you";
+  if ([child.assignment, child.integration].some(job => ["occupied", "failed"].includes(job?.state))) return "Handoff failed";
+  if (status === "working") return "Working";
+  const state = child.operation?.state;
+  if (state) return ({
+    "waiting-for-parent": "Waiting for parent", "retry-limit": "Retry limit",
+    "needs-verification": "Review and verify", "verification-failed": "Checks failed",
+    stopped: "Needs you", rebasing: "Rebasing", verified: "Verified",
+  })[state];
+  if (child.assignment?.state === "opening") return "Setup";
+  if ([child.assignment, child.integration].some(job => job?.state === "starting")) return "Starting";
+}
+
 function worktreeTip(child, snooze, git) {
   const tip = snoozeTooltip(snooze);
   if (!child) return tip;
   const current = git?.branch && git.branch !== child.branch ? `Terminal branch: ${git.branch}` : null;
-  return [child.branch, child.folder, `Parent: ${child.parentBranch}`, child.parentFolder, current, tip]
+  return [child.branch, child.folder, `Parent: ${child.parentBranch}`, child.parentFolder, child.purpose,
+    current, progress(child), child.operation?.reason,
+    ["occupied", "failed"].includes(child.assignment?.state) && "Close oc-task and reload the project to retry.",
+    ["occupied", "failed"].includes(child.integration?.state) && "Close oc-integrate and retry the same action.", tip]
     .filter(Boolean).join("\n");
 }
 
@@ -670,11 +688,12 @@ export default class Spaces extends View {
 
   menu(w) {
     // A popup is as tall as its items; height is only the most.
+    const child = Object.values(shared("pbogut.projects.forks") ?? {}).some(f => f.space === w.id);
     openOverlay({
       mod: "pbogut-spaces",
       kind: "popup",
-      width: 240,
-      height: 370,
+      width: child ? 360 : 240,
+      height: child ? 510 : 370,
       props: { spaceMenu: { id: w.id, folderKey: this.folderKey(w), snoozeKey: snoozeKey(w) } },
     });
   }
@@ -1161,6 +1180,7 @@ export default class Spaces extends View {
           name: this.name(w),
           ...(worktree ? {
             childName: worktree.name,
+            worktreeProgress: progress(worktree, w.status),
             worktreeSearchText: [worktree.name, worktree.branch, parentName, worktree.parentBranch, worktree.parentFolder]
               .filter(Boolean).join(" "),
             worktreeTip: worktreeTip(worktree, snooze, g),
@@ -1215,6 +1235,7 @@ export default class Spaces extends View {
     const tip = worktreeTip(worktree, snooze, g);
     const on = this.isSelected(w);
     const name = worktree?.name ?? this.name(w);
+    const state = progress(worktree, w.status);
     const icon = this.icon(w, tree, t);
     const folded = this.childrenFolded.has(childrenKey);
     return v_flex()
@@ -1307,7 +1328,8 @@ export default class Spaces extends View {
           .when(asleep, (el) => el.child(sleepIcon(t, 14)))
           .when(isSnoozed(snooze), (el) => el.child(snoozeClock(t, 13)))
           .when(snooze === RETURNED, (el) => el.child(returnBell(t, 13)))
-          .child(g ? this.gitTail(g, t, !tip, tree && worktree) : div().flex_1())
+          .child(state ? div().flex_none().text_size(11).text_color(t.muted).child(state)
+            : g ? this.gitTail(g, t, !tip, tree && worktree) : div().flex_1())
           .when(childrenKey, el => el.child(
             h_flex()
               .id(`toggle-children-${w.id}`)

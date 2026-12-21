@@ -285,6 +285,9 @@ exec node "$0.cjs" "$@"
         call(env, "git", "-C", str(child), "commit", "-m", "Tax")
         waiting = integrate("roll-up", checks=[["test", "-f", "tax"]])
         assert waiting["state"] == "waiting-for-parent", waiting
+        wait(lambda: any(row.get("childName") == "tax-rate" and row["id"] == space(child)["id"] and
+                         row.get("worktreeProgress") == "Waiting for parent" for row in rows(viewer)),
+             "The sidebar shows the waiting operation")
         unchanged()
         git("add", "tracked", "wip")
         git("commit", "-m", "Checkpoint")
@@ -302,6 +305,8 @@ exec node "$0.cjs" "$@"
         key = (machine + "/" if machine else "") + record["id"]
         wait(lambda: shared(viewer, "pbogut.projects.forks").get(key, {}).get("lastRollUp") == rolled,
              "The viewing client receives the roll-up from the owning Core")
+        wait(lambda: any(row["id"] == space(child)["id"] and not row.get("worktreeProgress") for row in rows(viewer)),
+             "The sidebar clears the waiting operation")
         assert not ui("status")["errors"]
         return reopened, children
 

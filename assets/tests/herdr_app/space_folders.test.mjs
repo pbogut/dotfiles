@@ -596,12 +596,20 @@ test("Use matching rules resets all local worktrees while retaining remote assig
   assert.equal(app.state.commands.at(-1).args.id, "linked");
   popup.popup.choose(1);
   assert.equal(app.state.commands.at(-1).command, "pbogut-tabs.new-child-worktree@linked");
-  app.shared.set("pbogut.projects.forks", { child: { space: "linked" } });
+  const child = { space: "linked", parentBranch: "feature/cart" };
+  app.shared.set("pbogut.projects.forks", { child });
   assert.ok(popup.popup.items().every(row => row[0] !== "New child worktree"));
   assert.equal(popup.popup.items()[1][0], "Go to parent");
   popup.popup.choose(1);
   assert.equal(app.state.commands.at(-1).command, "pbogut-tabs.go-to-parent@linked");
-  popup.popup.choose(3);
+  assert.deepEqual(Array.from(popup.popup.items().slice(2, 5), row => row[0]),
+    ["Compare with parent", "Update from parent", "Roll up to parent · feature/cart"]);
+  popup.popup.choose(4);
+  assert.equal(app.state.commands.at(-1).command, "pbogut-tabs.child-roll-up@linked");
+  child.operation = { state: "waiting-for-parent" };
+  assert.deepEqual(Array.from(popup.popup.items().slice(3, 5), row => row[0]),
+    ["Resume child worktree operation", "Abort child worktree operation"]);
+  popup.popup.choose(popup.popup.items().findIndex(item => item[0] === "Open worktree"));
   assert.equal(app.state.overlays.at(-1).mod, "worktree");
   assert.equal(app.state.overlays.at(-1).props.action, "open");
 });

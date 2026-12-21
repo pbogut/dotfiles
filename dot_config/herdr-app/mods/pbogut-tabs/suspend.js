@@ -105,6 +105,19 @@ export default class Suspension {
     if (idle && !idle.valid(ready)) return;
     const tabs = checkTabs(ready, approved);
     if (!tabs.length || tabs.length !== approved.length) throw new Error("Tabs changed. Try again.");
+    const child = Object.values(shared("pbogut.projects.forks") ?? {}).find(f => f.space === id);
+    if (child) {
+      for (const item of tabs) {
+        const job = item.name === "oc-task" ? child.assignment : item.name === "oc-integrate" ? child.integration : null;
+        if (!job?.session) continue;
+        const live = panes().filter(p => p.tab === item.id).map(p => p.terminal);
+        if (terminals().some(t => live.includes(t.address) && t.state === "live" &&
+            t.labels?.["pbogut.oc.session"] === job.session)) {
+          item.childSession = job.session;
+          item.folder = space.folder;
+        }
+      }
+    }
     // Keep the space alive when its last terminal closes.
     const bare = bareId(id, space.machine);
     const tab = await newTab(id, { name: "Suspended", mod: "pbogut-spaces", props: { suspendedSpace: bare } });
@@ -180,7 +193,10 @@ export default class Suspension {
       const live = current(id);
       // Partial restores and interruptions can leave some tabs in place.
       if (live.tabs.some((tab) => tab.id === item.id)) continue;
-      const argv = item.role && commandFor(item.role, live, paths.appHome, paths.home, config.dev);
+      // Reattach only. The original task must never be submitted on wake.
+      const argv = /^ses_[0-9a-f-]{36}$/.test(item.childSession)
+        ? ["env", "-u", "HERDR_ENV", "opencode", "--session", item.childSession]
+        : item.role && commandFor(item.role, live, paths.appHome, paths.home, config.dev);
       item.id = await newTab(id, {
         name: item.role || item.name || undefined,
         folder: item.folder || undefined,

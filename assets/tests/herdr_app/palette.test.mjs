@@ -103,6 +103,11 @@ test("project commands are discovered from the source manifest, searchable, and 
   assert.deepEqual(projects.map(e => [e.name, e.title, e.group]), [
     ["pbogut-tabs.new-child-worktree", "New child worktree", "Space"],
     ["pbogut-tabs.go-to-parent", "Go to parent", "Space"],
+    ["pbogut-tabs.child-compare", "Compare with parent", "Space"],
+    ["pbogut-tabs.child-update", "Update from parent", "Space"],
+    ["pbogut-tabs.child-roll-up", "Roll up to parent", "Space"],
+    ["pbogut-tabs.child-resume", "Resume child worktree operation", "Space"],
+    ["pbogut-tabs.child-abort", "Abort child worktree operation", "Space"],
     ["pbogut-tabs.reload-project", "Reload project config", "Space"],
     ["pbogut-tabs.tasks", "Run project task", "Space"],
     ["pbogut-tabs.suspend", "Suspend space", "Space"],
@@ -113,6 +118,11 @@ test("project commands are discovered from the source manifest, searchable, and 
   for (const [query, name] of [
     ["new child worktree", "pbogut-tabs.new-child-worktree"],
     ["go to parent", "pbogut-tabs.go-to-parent"],
+    ["compare with parent", "pbogut-tabs.child-compare"],
+    ["update from parent", "pbogut-tabs.child-update"],
+    ["roll up to parent", "pbogut-tabs.child-roll-up"],
+    ["resume child worktree operation", "pbogut-tabs.child-resume"],
+    ["abort child worktree operation", "pbogut-tabs.child-abort"],
     ["toggle child worktrees", "pbogut-spaces.toggle-children"],
     ["snooze space", "pbogut-keys.snooze-current"],
     ["snooze workspace", "pbogut-keys.snooze-current"],

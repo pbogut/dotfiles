@@ -163,7 +163,7 @@ export default class SpaceMenu {
     const { id, folderKey, snoozeKey } = this.target;
     const assigned = folderKey && (shared(ASSIGNMENTS) ?? {})[folderKey] !== undefined;
     const project = shared("pbogut.projects.spaces")?.[id] === true;
-    const fork = Object.values(shared("pbogut.projects.forks") ?? {}).some(item => item.space === id);
+    const fork = Object.values(shared("pbogut.projects.forks") ?? {}).find(item => item.space === id);
     const asleep = !!suspended()[id];
     const snoozed = isSnoozed(snoozes()[snoozeKey]);
     return [
@@ -172,6 +172,16 @@ export default class SpaceMenu {
       ...(project && fork
         ? [["Go to parent", `pbogut-tabs.go-to-parent@${id}`, {}, "git-branch"]]
         : []),
+      ...(project && fork && !asleep ? [
+        ["Compare with parent", `pbogut-tabs.child-compare@${id}`, {}, "git-branch"],
+        ...(fork.operation ? [
+          ["Resume child worktree operation", `pbogut-tabs.child-resume@${id}`, {}, "git-branch"],
+          ["Abort child worktree operation", `pbogut-tabs.child-abort@${id}`, {}, "x"],
+        ] : [
+          ["Update from parent", `pbogut-tabs.child-update@${id}`, {}, "git-branch"],
+          [`Roll up to parent · ${fork.parentBranch}`, `pbogut-tabs.child-roll-up@${id}`, {}, "git-branch"],
+        ]),
+      ] : []),
       ...(project && !fork && this.projectGit
         ? [["New child worktree", `pbogut-tabs.new-child-worktree@${id}`, {}, "git-branch"]]
         : []),
@@ -271,7 +281,7 @@ export default class SpaceMenu {
                     .flex_none()
                     .text_color(t.muted),
                 )
-                .child(div().flex_1().child(item[0]))
+                .child(div().flex_1().min_w(0).truncate().tooltip(item[0]).child(item[0]))
                 .when(item[1] === "keep-awake", (el) => el
                   .role("check_box").checked(item[2].checked).accessibility_label(item[0])
                   .when(item[2].checked, (row) => row.child(

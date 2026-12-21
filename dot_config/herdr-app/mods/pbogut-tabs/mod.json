@@ -15,6 +15,36 @@
       "words": "child worktree project"
     },
     {
+      "command": "pbogut-tabs.child-compare",
+      "group": "Space",
+      "title": "Compare with parent",
+      "words": "child worktree commits diff"
+    },
+    {
+      "command": "pbogut-tabs.child-update",
+      "group": "Space",
+      "title": "Update from parent",
+      "words": "child worktree rebase OpenCode"
+    },
+    {
+      "command": "pbogut-tabs.child-roll-up",
+      "group": "Space",
+      "title": "Roll up to parent",
+      "words": "child worktree integrate OpenCode"
+    },
+    {
+      "command": "pbogut-tabs.child-resume",
+      "group": "Space",
+      "title": "Resume child worktree operation",
+      "words": "continue update roll up to parent OpenCode"
+    },
+    {
+      "command": "pbogut-tabs.child-abort",
+      "group": "Space",
+      "title": "Abort child worktree operation",
+      "words": "cancel update roll up to parent"
+    },
+    {
       "command": "pbogut-tabs.reload-project",
       "group": "Space",
       "title": "Reload project config",

@@ -17,7 +17,7 @@ async function client(core, on = null) {
   const machine = { name: on, layout: "ready", renames: [], reads: 0 };
   const space = { id: prefix + "s1", machine: on, folder: "/project", tabs: [{ id: prefix + "placeholder" }] };
   const api = {
-    home: () => "/home", openOverlay: assert.fail,
+    home: () => "/home", openOverlay: assert.fail, terminals: () => [],
     appHome: () => "/test", shared: key => shared.get(key), setShared: (key, value) => shared.set(key, plain(value)),
     spaces: () => [space], machines: () => [machine], notify: assert.fail,
     run(command, args) {

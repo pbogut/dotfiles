@@ -562,6 +562,56 @@ test("a competing reservation between preview and save prevents starting Git", a
   assert.deepEqual(app.creation.pendingForks[winner.folder], winner);
 });
 
+test("child worktree actions bind the selected project, parent and interrupted operation", async () => {
+  const app = await fixture();
+  const fork = { id: "uuid", space: "two", parentSpace: "one", folder: "/project two",
+    parentBranch: "cart", branch: "cart--tax", name: "tax" };
+  const save = () => app.persisted.set("pbogut.projects.forks", { uuid: fork });
+  save();
+  await app.command("child-update");
+  assert.match(app.calls.at(-1)[1].body, /Select a child/);
+  await app.command("child-compare@two");
+  assert.equal(app.calls.at(-1)[1].argv.at(-1), "--compare-child");
+  await app.command("child-update@two");
+  const tab = app.calls.at(-1)[1];
+  assert.equal(tab.space, "two");
+  assert.equal(tab.focus, false);
+  assert.equal(tab.folder, fork.folder);
+  assert.deepEqual(JSON.parse(tab.argv.at(-1)), { child: "uuid", parent: "cart", action: "update" });
+  fork.integration = { state: "sent", owner: "t1", session: "ses_previous", tab: "other" };
+  app.native.push({ state: "live", address: "t1", foreground: { pid: 7 },
+    labels: { "herdr.tab": "other", "pbogut.oc.session": "ses_previous", "pbogut.oc.session-pid": "7" } });
+  save();
+  await app.command("child-update@two");
+  assert.match(app.calls.at(-1)[1].body, /integration tab is open/);
+  app.native[0].foreground.pid = 8; // Only a shell remains in the previous split.
+  await app.command("child-roll-up@two");
+  assert.match(app.overlays.at(-1).props.detail, /cart--tax → cart/);
+  await app.confirm();
+  assert.equal(JSON.parse(app.calls.at(-1)[1].argv.at(-1)).action, "roll-up");
+  fork.operation = { action: "roll-up", id: "first" };
+  save();
+  await app.command("child-update@two");
+  assert.match(app.calls.at(-1)[1].body, /Resume or Abort/);
+  await app.command("child-resume@two");
+  await app.confirm();
+  assert.equal(JSON.parse(app.calls.at(-1)[1].argv.at(-1)).operation, "first");
+  await app.command("child-abort@two");
+  fork.operation.id = "second";
+  save();
+  await app.confirm();
+  assert.match(app.calls.at(-1)[1].body, /operation changed/);
+  app.creation.fork = (action, input, folder) => {
+    assert.equal(folder, fork.folder);
+    assert.equal(action, "abort");
+    assert.deepEqual(JSON.parse(input), { operation: "second" });
+    return { state: "aborted" };
+  };
+  await app.command("child-abort@two");
+  await app.confirm();
+  assert.match(app.calls.at(-1)[1].title, /aborted/);
+});
+
 test("a failed space launch keeps the verified child worktree and retries with the returned space ID", async () => {
   const app = await fixture();
   const parent = { folder: "/project one", prefix: "/feature--", identity: "parent", branch: "feature" };

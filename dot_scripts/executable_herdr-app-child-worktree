@@ -145,11 +145,25 @@ async function main() {
   if (action === "identity") return checkoutIdentity(process.cwd());
   if (action === "prepare") return prepare(JSON.parse(input));
   if (action === "create") return create(JSON.parse(input));
-  if (!["compare", "update", "roll-up", "continue", "abort"].includes(action))
-    throw new Error("Expected inspect, identity, prepare, create, compare, update, roll-up, continue or abort.");
   const home = process.env.HERDR_APP_HOME ??
     join(process.env.XDG_CONFIG_HOME || join(process.env.HOME, ".config"), "herdr-app");
+  if (action === "delegate") {
+    const { delegate } = await import(pathToFileURL(join(home, "mods/pbogut-tabs/child-session.mjs")));
+    return delegate(JSON.parse(readFileSync(0, "utf8")), inspect(), prepare);
+  }
   const { integrate } = await import(pathToFileURL(join(home, "mods/pbogut-tabs/child-worktree.mjs")));
+  if (action === "launch" || action === "deliver") {
+    const { launch, deliver, failedHandoff } = await import(pathToFileURL(join(home, "mods/pbogut-tabs/child-session.mjs")));
+    const compare = () => integrate("compare", {}, { checkout, checkoutIdentity });
+    try {
+      return action === "launch" ? await launch(JSON.parse(input), await compare()) : await deliver(input, compare);
+    } catch (error) {
+      await failedHandoff().catch(() => {});
+      throw error;
+    }
+  }
+  if (!["compare", "update", "roll-up", "continue", "abort"].includes(action))
+    throw new Error("Unknown child worktree action.");
   return integrate(action, JSON.parse(input ?? "{}"), { checkout, checkoutIdentity });
 }
 

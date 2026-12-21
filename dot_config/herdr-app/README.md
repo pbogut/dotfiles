@@ -376,6 +376,38 @@ Git locks the new worktree with that request ID until the helper records the
 checkout identity in `herdr-fork-<id>` in Git's common directory. If the
 connection drops, Herdr checks this evidence before opening the worktree.
 
+### Delegate from OpenCode
+
+In the parent's OpenCode tab, ask "Create a child worktree and implement the
+receipt layout." The `child-worktree` skill previews the local commit, branch
+and path. In Plan mode it stops there. In Build mode the helper can reserve the
+child on Core. One connected Herdr App window opens it in the background,
+leaving your selection alone. You can also ask to create a child worktree
+without assigning work.
+
+The helper matches `OPENCODE_SESSION_ID` to one live foreground OpenCode
+process, its terminal, tab and marked project. Keep the parent conversation
+open in just one Herdr App terminal. The OpenCode service and the terminal
+must use the same owning Core and user account.
+
+After setup succeeds, `oc-task` opens a new session in the child with the
+requesting agent and session permission rules. The `herdr-subject` extension
+confirms the selected session before the helper queues the task. Approve
+permissions or answer questions in that tab.
+`sent` means OpenCode accepted the message. Check the session for results.
+The short purpose appears in the sidebar tooltip. The task and context stay
+in a private file under `$XDG_STATE_HOME/herdr-app/assignments` until delivery
+is confirmed. Keep secrets out of the assignment.
+
+If setup fails, use **Reload project config** in the child or retry the same
+name through **New child worktree** in the parent. If delivery fails, check
+the child session, close `oc-task` and reload. The helper uses the original
+session and message IDs to reconcile a lost reply. If it finds an unrelated
+message, retrying opens a fresh session. Repeating an identical `delegate`
+request from the parent reports its state. A different assignment needs a
+different name. Waking a suspended child reattaches its OpenCode tabs without
+resending the work.
+
 ### Navigate child worktrees
 
 The Spaces sidebar lists each child worktree under its parent worktree by
@@ -411,6 +443,18 @@ from a replacement at the same path.
 
 ### Update or roll up a child worktree
 
+Right-click a child or use the command palette. **Compare with parent** opens
+a read-only view in `less`. Press `q` to close it. **Update from parent** and
+**Roll up to parent** open `oc-integrate` in the child. Confirm the parent
+branch shown for a roll-up. The sidebar reports progress, including **Waiting
+for parent** when local work blocks the final fast-forward.
+
+Continue in the integration tab if it is still open. After closing that tab,
+use **Resume child worktree operation** to open a fresh session for the
+pending operation. **Abort child worktree operation** asks for confirmation
+before calling the helper. Aborting an active rebase discards pending conflict
+resolutions. After a completed rebase it leaves the rewritten commits in place.
+
 In an OpenCode session in the child worktree, use:
 
 - `/child-worktree-update` to update from the parent and test the combined changes.
@@ -422,10 +466,12 @@ asks about incompatible requirements and checks behaviour even when Git
 reports no conflicts. It stops if checks fail or aren't available. `/rebase`
 keeps its existing confirmation policy.
 
-Install the skill and commands on the OpenCode machine. The owning machine
-needs the updated `herdr-app-child-worktree` helper and
-`mods/pbogut-tabs/child-worktree.mjs`. To use the helper directly, run it from
-the child worktree root in the same Core session as Herdr:
+Install the skill, commands and `herdr-subject` extension on the OpenCode
+machine. Each owning machine needs the updated `herdr-app-child-worktree`
+and `herdr-app-opencode` scripts, `mods/pbogut-tabs/child-worktree.mjs` and
+`child-session.mjs`. Herdr's actions use OpenCode V2, `jq` and `less`.
+To use the helper directly, run it from the child worktree root in the same
+Core session as Herdr:
 
 ```sh
 herdr-app-child-worktree compare
@@ -1130,6 +1176,7 @@ node --test assets/tests/herdr_app/worktrees.test.mjs
 node --test assets/tests/herdr_app/child_worktrees.test.mjs
 python3 -B assets/tests/herdr_app/child_worktrees.py
 python3 -B assets/tests/herdr_app/child_worktree_opencode.py
+python3 -B assets/tests/herdr_app/child_worktree_handoff.py
 node --test assets/tests/herdr_app/opencode_session.test.mjs
 node --test assets/tests/herdr_app/opencode_rpc.test.mjs
 node --test assets/tests/herdr_app/tab_recovery.test.mjs

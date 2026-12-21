@@ -1,6 +1,6 @@
 ---
 name: child-worktree
-description: Use when asked to compare, update, roll up or resume a registered Herdr App child worktree against its parent worktree. Leave ordinary Git rebases and the /rebase command to their existing workflow.
+description: Use for New child worktree, delegating a task to a child worktree in Herdr App, or comparing, updating, resuming or rolling up a registered child worktree to its parent. Leave ordinary rebases and /rebase to their existing workflow.
 ---
 
 # Child worktrees
@@ -10,6 +10,37 @@ mode, inspect and propose only. Never switch modes to run this workflow.
 Use `herdr-app-child-worktree` from the current project's Git root on the
 owning machine. The helper uses Herdr Core to identify the parent worktree.
 Never infer it from focus, a `--` suffix, the default branch or command arguments.
+
+## New child worktree
+
+For a request like "create a child worktree and implement the receipt layout",
+work from the parent. Run `herdr-app-child-worktree inspect`. Pick a short
+suffix such as `receipt-layout`. Show the exact branch `<branch>--<suffix>`,
+directory `<prefix><suffix>` and local `head`. Uncommitted edits stay in the
+parent. In Plan mode stop here. For a child without an assignment, omit `task`
+and `context` below. `created` means the checkout exists and Herdr can open it.
+
+When the user asks to delegate work, send the assignment once as JSON on
+stdin. Use the `branch` and full `head` from inspect. Keep the purpose short
+and suitable for display. Include only relevant context, no secrets. Use a
+quoted heredoc with a delimiter that does not occur in the input:
+
+```sh
+herdr-app-child-worktree delegate <<'HERDR_TASK'
+{"name":"receipt-layout","parentBranch":"<branch>","head":"<head>","purpose":"Print the tax breakdown","task":"Implement and test the receipt layout.","context":"Use the existing tax API."}
+HERDR_TASK
+```
+
+The helper identifies this session's live Herdr App terminal. Never override
+its session or terminal IDs. Stop on missing or ambiguous identity. Report
+`queued` or `opening` as pending setup, `starting` as awaiting delivery and
+`sent` as handed off. The child has its own visible `oc-task` tab. Leave the
+assignment there. To check a lost reply repeat the identical request. For
+`occupied` or `failed`, have the user check and close `oc-task`, then use
+**Reload project config** in the child. To recover interrupted creation,
+reopen the same name via **New child worktree**.
+Never send a second prompt or approve a permission on the child's behalf.
+Stop here for a creation request.
 
 ## Inspect both sides
 

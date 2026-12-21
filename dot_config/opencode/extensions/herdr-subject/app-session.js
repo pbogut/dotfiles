@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process"
 import { writeFile } from "node:fs/promises"
-import { isAbsolute } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const document = "pbogut-opencode"
@@ -160,6 +160,21 @@ export function trackSession(ctx, terminalID = process.env.HC_TERMINAL_ID, rpc =
           labels["pbogut.oc.resume-dir"] = ctx.data.session.get(sessionID)?.location?.directory ?? process.cwd()
         }
         await rpc("terminal.label", { terminal: terminalID, labels })
+        if (term.labels["pbogut.oc.handoff"] === sessionID && selected() === sessionID && !disposed) {
+          if (term.foreground?.pid !== process.pid) {
+            retryAt = Date.now() + 1000
+            return
+          }
+          const send = spawn(join(process.env.HOME, ".scripts/herdr-app-child-worktree"), ["deliver", sessionID], {
+            cwd: ctx.data.session.get(sessionID)?.location?.directory ?? process.cwd(), stdio: "ignore",
+          })
+          send.once("error", () => {
+            // A failed spawn never reached the helper. Retry once Core and
+            // the selected route agree again.
+            if (labeled === sessionID) labeled = undefined
+            retryAt = Date.now() + 5000
+          })
+        }
         labeled = sessionID
         refreshAt = 0
       }

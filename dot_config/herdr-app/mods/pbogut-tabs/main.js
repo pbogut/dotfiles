@@ -27,7 +27,9 @@ import ProjectClose from "./close.js";
 import ProjectTasks from "./tasks.js";
 import ProjectActivity from "./activity.js";
 import ProjectDocuments from "./documents.js";
-import { attachWorktree, goToParent, handleFork, unlinkedProjects, verifyParent } from "./forks.js";
+import {
+  acceptAssignment, attachWorktree, childAction, childSession, goToParent, handleFork, unlinkedProjects, verifyParent,
+} from "./forks.js";
 import { idleEditors } from "./idle.js";
 import Suspension from "./suspend.js";
 import { KEEP_AWAKE, confirmSnooze, snoozeKey, suspended, tabPlan, unsnooze, wake } from "./snooze-state.js";
@@ -46,6 +48,7 @@ export default class NamedTabs extends View {
     this.checkedStartup = new Set();
     this.linkedMachines = new Set();
     this.linking = new Set();
+    this.assignments = new Set();
     this.documents = new ProjectDocuments(this.activity);
     this.suspension = new Suspension(this.documents, this.activity);
     this.documents.update(cx);
@@ -99,6 +102,22 @@ export default class NamedTabs extends View {
             id = recent.find((id) => openCodeTabs.has(id));
           }
           if (id && id !== recent[0]) run("tab.select", { id });
+          continue;
+        }
+        if (/^child-(compare|update|roll-up|resume|abort)(@|$)/.test(command)) {
+          const target = command.split("@")[1];
+          const child = spaces().find(s => target === undefined ? s.active : s.id === target);
+          cx.spawn(async () => {
+            try {
+              const result = await childAction(command, child, this.documents, s =>
+                !this.setups.has(s.id) && !this.closer.busy(s.id) && !suspended()[s.id] &&
+                !this.suspension.busy.has(s.id) && !this.documents.busy(s) &&
+                !this.closer.hook(s, "setup", "running") && !this.closer.hook(s, "setup", "failed"));
+              if (result) notify({ title: `Child worktree: ${result.state}`, level: "info" });
+            } catch (error) {
+              notify({ title: "Child worktree", body: String(error.message ?? error), level: "error" });
+            }
+          });
           continue;
         }
         if (command === "go-to-parent" || command.startsWith("go-to-parent@")) {
@@ -314,7 +333,7 @@ export default class NamedTabs extends View {
       );
       if (existing) {
         this.linkWorktree(existing, cx, request.paths);
-        if (!request.reload) run("space.select", { id: existing.id });
+        if (!request.reload && !project.background) run("space.select", { id: existing.id });
         // Selecting a sleeping project must not start setup or fill default tabs.
         if (project.parentOf || request.failed || suspended()[existing.id] || this.suspension.busy.has(existing.id)) {
           this.pending = null;
@@ -336,6 +355,7 @@ export default class NamedTabs extends View {
               name: project.label,
               folder: project.folder,
               machine: project.machine ?? "",
+              ...(project.background ? { focus: false } : {}),
             }),
           ]);
           if (result.code !== 0)
@@ -432,6 +452,27 @@ export default class NamedTabs extends View {
       this.drain(cx);
       return;
     }
+    const assigned = request.project.assignment || Object.entries(shared("pbogut.projects.forks") ?? {})
+      .find(([key, f]) => key === (space.machine ? `${space.machine}/${f.id}` : f.id) &&
+        f.folder === folderKey(space.folder) && f.assignment?.task && f.assignment.state !== "sent")?.[1].id;
+    if (!request.failed && assigned) {
+      cx.spawn(async cx => {
+        try {
+          // Wait for the marked space to reach the owning Core before launch.
+          while (await attachWorktree(space, request.paths, this.documents) === "retry") {
+            if (this.documents.closed || !spaces().some(s => s.id === space.id)) return;
+            await cx.sleep(250);
+          }
+          const value = await this.documents.sync(space.machine ?? null);
+          const record = value.forks?.[assigned];
+          if (!record?.assignment?.task || record.folder !== folderKey(space.folder) || record.assignment.state === "sent" ||
+              suspended()[space.id] || this.closer.busy(space.id) || !spaces().some(s => s.id === space.id)) return;
+          childSession(space, request.paths, record, "assignment", false);
+        } catch (error) {
+          notify({ title: "Could not open the child session", body: String(error.message ?? error), level: "error" });
+        }
+      });
+    }
     const { config } = request;
     if (!request.failed)
       run(
@@ -461,6 +502,9 @@ export default class NamedTabs extends View {
   startSetup(request, space, cx) {
     const previous = this.setups.get(space.id);
     if (previous) {
+      // The failed terminal can print its retry instructions before the
+      // remote status label reaches this window.
+      if (previous.request.project.assignment) previous.retry = request;
       if (previous.tab && space.active && !request.reload) run("tab.select", { id: previous.tab });
       return;
     }
@@ -545,6 +589,10 @@ export default class NamedTabs extends View {
     const space = spaces().find((space) => space.id === job.space);
     if (!space) return;
     if (!success) {
+      if (job.retry) {
+        this.startSetup(job.retry, space, cx);
+        return;
+      }
       notify({ title: "Project setup failed", body: `${space.folder}\n${detail}`, level: "error" });
       return;
     }
@@ -793,6 +841,20 @@ export default class NamedTabs extends View {
     this.documents.update(cx);
     const ready = machines().filter(m => m.layout === "ready" && this.documents.ready(m.name));
     for (const { name } of ready) {
+      const pending = this.documents.documents?.get(name)?.snapshot?.value.pendingForks;
+      for (const record of Object.values(pending ?? {})) {
+        if (record.assignment?.state !== "queued" || this.assignments.has(record.id)) continue;
+        this.assignments.add(record.id);
+        cx.spawn(async () => {
+          try {
+            await acceptAssignment(name, record, this.documents);
+          } catch (error) {
+            notify({ title: "Could not create child worktree", body: String(error.message ?? error), level: "error" });
+          } finally {
+            this.assignments.delete(record.id);
+          }
+        });
+      }
       if (this.linkedMachines.has(name)) continue;
       for (const space of unlinkedProjects(name)) this.linkWorktree(space, cx);
     }

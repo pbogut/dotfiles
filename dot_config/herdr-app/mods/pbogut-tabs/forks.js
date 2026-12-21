@@ -1,4 +1,4 @@
-import { appHome, exec, home, openOverlay, run, shared, spaces } from "herdr";
+import { appHome, exec, home, openOverlay, run, shared, spaces, terminals } from "herdr";
 import { folderKey, isProject, machinePaths } from "./project.js";
 import { bareId, fields, translate } from "./project-state.js";
 
@@ -69,7 +69,31 @@ export async function goToParent(space, documents) {
   else openProject({ machine: on, folder: record.parentProject, label: record.parentBranch, parentOf: record.id });
 }
 
-export async function handleFork(command, documents) {
+// A remote Core may have no window of its own. Exactly one connected viewer
+// claims a queued request, then uses the same path as New child worktree.
+export async function acceptAssignment(on, record, documents) {
+  const space = spaces().find(s => (s.machine ?? null) === on && bareId(s.id, on) === record.parentSpace &&
+    folderKey(s.folder) === record.parentProject && isProject(s, shared(fields.projects)));
+  if (!space) return;
+  let claimed;
+  await documents.sync(on, value => {
+    const pending = value.pendingForks?.[record.folder];
+    claimed = pending?.id === record.id && pending.assignment?.state === "queued";
+    if (!claimed) return;
+    value.pendingForks = { ...value.pendingForks, [record.folder]: {
+      ...pending, assignment: { ...pending.assignment, state: "opening" },
+    } };
+  });
+  if (!claimed) return;
+  const paths = await machinePaths(on, exec, { home: home(), appHome: appHome() });
+  const parent = await helper(paths, on, space.folder, "inspect");
+  if (parent.head !== record.baseCommit || parent.identity !== record.parentIdentity ||
+      parent.branch !== record.parentBranch) throw new Error("The parent changed. Review New child worktree to retry.");
+  const request = { space: space.id, machine: on, parent, name: record.name, reopen: record.id };
+  await handleFork(`create-child-worktree@${encodeURIComponent(JSON.stringify(request))}`, documents, true);
+}
+
+export async function handleFork(command, documents, background = false) {
   const [action, payload] = command.split("@");
   const request = action === "create-child-worktree" ? JSON.parse(decodeURIComponent(payload)) : null;
   const target = request?.space ?? payload;
@@ -110,6 +134,7 @@ export async function handleFork(command, documents) {
     });
   }
   const fork = await git("create", JSON.stringify({ parent, name, existing }));
+  if (fork.assignment && !fork.assignment.task) fork.assignment.state = "created";
   if (!existing.identity) {
     await documents.sync(on, value => {
       if (value.pendingForks?.[fork.folder]?.id !== fork.id || !fork.identity) throw new Error(changed);
@@ -121,7 +146,81 @@ export async function handleFork(command, documents) {
       };
     });
   }
-  openProject({ machine: on, folder: fork.folder, label: fork.branch });
+  const project = { machine: on, folder: fork.folder, label: fork.branch };
+  if (fork.assignment?.task && fork.assignment.state !== "sent") project.assignment = fork.id;
+  if (background) project.background = true;
+  openProject(project);
+}
+
+export function childSession(space, paths, record, action, focus) {
+  const request = { child: record.id, parent: record.parentBranch, action, operation: record.operation?.id };
+  run("tab.new", {
+    name: action === "assignment" ? "oc-task" : "oc-integrate",
+    space: space.id, folder: space.folder, focus,
+    argv: ["exec", "env", `HERDR_APP_HOME=${paths.appHome}`, `${paths.home}/.scripts/herdr-app-opencode`,
+      "--child-worktree", JSON.stringify(request)],
+  });
+}
+
+export async function childAction(command, space, documents, available) {
+  const [action, , operation, child] = command.split("@");
+  if (!space?.folder || !isProject(space, shared(fields.projects))) throw new Error("Select a child worktree.");
+  const on = space.machine ?? null;
+  const paths = await machinePaths(on, exec, { home: home(), appHome: appHome() });
+  const value = await documents.sync(on);
+  const record = Object.values(value.forks ?? {}).find(f =>
+    f.space === bareId(space.id, on) && f.folder === folderKey(space.folder));
+  const live = spaces().find(s => s.id === space.id && s.folder === space.folder);
+  if (!record || !live || !isProject(live, shared(fields.projects))) throw new Error("Select a child worktree.");
+  if (!available(live)) throw new Error("Wake the project and wait for setup or teardown to finish.");
+  if (action === "child-compare") {
+    run("tab.new", {
+      space: space.id, folder: space.folder, name: "Compare with parent", focus: live.active,
+      argv: ["exec", "env", `HERDR_APP_HOME=${paths.appHome}`, `${paths.home}/.scripts/herdr-app-opencode`,
+        "--compare-child"],
+    });
+    return;
+  }
+  const op = record.operation;
+  if (action === "child-abort") {
+    if (!op) throw new Error("No pending operation to abort.");
+    if (!operation) {
+      openOverlay({
+        mod: "confirm", kind: "dialog", width: 470, height: 190,
+        props: {
+          title: `Abort ${op.action} in ${record.name}?`,
+          detail: "Aborting a rebase discards pending conflict resolutions. A completed rebase keeps its rewritten commits.",
+          command: { name: `pbogut-tabs.child-abort@${space.id}@${op.id}@${record.id}` },
+        },
+      });
+      return;
+    }
+    if (operation !== op.id || child !== record.id) throw new Error("The operation changed. Compare again.");
+    return helper(paths, on, record.folder, "abort", JSON.stringify({ operation }));
+  }
+  if (action === "child-resume" && !op) throw new Error("No pending operation to resume.");
+  if (action !== "child-resume" && op) throw new Error("Use Resume or Abort for the pending operation.");
+  const job = record.integration;
+  if (job && terminals().some(t => t.state === "live" && (t.machine ?? null) === on &&
+      ((job.state === "starting" && t.labels?.["herdr.tab"] === job.tab && bareId(t.address, on) === job.owner) ||
+       (t.foreground?.pid && t.labels?.["pbogut.oc.session"] === job.session &&
+        t.labels["pbogut.oc.session-pid"] === String(t.foreground.pid)))))
+    throw new Error("An integration tab is open. Continue there or close it before starting a new session.");
+  const intent = op?.action ?? (action === "child-update" ? "update" : "roll-up");
+  if (intent === "roll-up" && !child) {
+    openOverlay({
+      mod: "confirm", kind: "dialog", width: 480, height: 180,
+      props: {
+        title: "Roll up to parent",
+        detail: `${record.branch} → ${record.parentBranch}\nReview and verify in OpenCode before advancing the parent.`,
+        command: { name: `pbogut-tabs.${action}@${space.id}@${op?.id ?? ""}@${record.id}` },
+      },
+    });
+    return;
+  }
+  if (child && (child !== record.id || (operation || undefined) !== op?.id))
+    throw new Error("The operation changed. Compare again.");
+  childSession(live, paths, record, intent, live.active);
 }
 
 // A restart or disconnect can interrupt inspection after the controller marks
