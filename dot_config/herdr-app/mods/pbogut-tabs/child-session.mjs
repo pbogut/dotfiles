@@ -132,6 +132,10 @@ function assignmentData(job) {
   return JSON.parse(text);
 }
 
+function sessionPolicy(job) {
+  return job.action === "assignment" ? assignmentData(job).policy : { agent: "build" };
+}
+
 function samePolicy(session, policy) {
   return (!policy.agent || session.agent === policy.agent) &&
     isDeepStrictEqual(session.permissions ?? [], policy.permissions ?? []);
@@ -171,7 +175,7 @@ export async function launch(request, comparison) {
     return job;
   });
   const title = { assignment: "Child worktree", update: "Update from parent", "roll-up": "Roll up to parent" };
-  const policy = assignment ? assignmentData(job).policy : {};
+  const policy = sessionPolicy(job);
   const session = api("/api/session", { id: job.session, title: title[job.action],
     location: { directory: process.cwd() }, metadata: { herdrChild: job.child }, ...policy });
   if (session.id !== job.session || session.location?.directory !== process.cwd() ||
@@ -205,7 +209,7 @@ function prompt(record, job) {
   const action = job.action === "roll-up" ? "Roll up to parent" : "Update from parent. Leave the parent unchanged";
   const expected = job.operation ? `Resume only operation ${job.operation}` : "Stop if an operation is pending";
   return `Load the child-worktree skill. Stop if unavailable. ${action}. Use ${job.action} in this session. ` +
-    `${expected}. Respect Plan mode and permissions. Compare first. Stop and list blockingChildren if any. ` +
+    `${expected}. Respect the current mode and permissions. Compare first. Stop and list blockingChildren if any. ` +
     `Only integrate one level. Leave all worktrees open. Stop if the recorded branches differ from ` +
     `these data: ${JSON.stringify({ child: record.branch, parent: record.parentBranch })}.`;
 }
@@ -237,7 +241,7 @@ export async function deliver(sessionID, compare) {
   const comparison = await compare();
   validRequest(record, job, comparison);
   const text = prompt(record, job);
-  const policy = key === "assignment" ? assignmentData(job).policy : {};
+  const policy = sessionPolicy(job);
   await verify();
   // Do the slow Git work first. The user may have started a different
   // conversation in this tab while we were inspecting the checkout.
@@ -257,7 +261,7 @@ export async function deliver(sessionID, compare) {
       });
       throw new Error("This session is already in use. Close the tab and retry in a fresh session.");
     }
-    if (!samePolicy(session, policy)) throw new Error("The OpenCode session permissions changed.");
+    if (!samePolicy(session, policy)) throw new Error("The OpenCode session agent or permissions changed.");
     // Looking up the OpenCode session takes several requests. A different
     // terminal may have reserved a child or archived this worktree meanwhile.
     const [active, latest] = await Promise.all([verify(), core("doc.get", { name })]);

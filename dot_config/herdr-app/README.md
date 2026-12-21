@@ -460,12 +460,13 @@ from a replacement at the same path.
 
 Right-click a child or use the command palette. **Compare with parent** opens
 a read-only view in `less`. Press `q` to close it. **Update from parent** and
-**Roll up to parent** open `oc-integrate` in the child. Confirm the parent
-branch shown for a roll-up. The sidebar reports progress, including **Waiting
-for parent** when local work blocks the final fast-forward.
+**Roll up to parent** open `oc-integrate` in the child in Build mode, even if
+OpenCode defaults to Plan. Confirm the parent branch shown for a roll-up.
+The sidebar reports progress, including **Waiting for parent** when local
+work blocks the final fast-forward.
 
 Continue in the integration tab if it is still open. After closing that tab,
-use **Resume child worktree operation** to open a fresh session for the
+use **Resume child worktree operation** to open a fresh Build session for the
 pending operation. **Abort child worktree operation** asks for confirmation
 before calling the helper. Aborting an active rebase discards pending conflict
 resolutions. After a completed rebase it leaves the rewritten commits in place.

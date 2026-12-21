@@ -156,6 +156,7 @@ def main(root):
         config = Path(host["XDG_CONFIG_HOME"]) / "opencode"
         config.mkdir()
         (config / "opencode.jsonc").write_text(json.dumps({
+            "default_agent": "plan",
             "model": "fixture/test", "permissions": [{"action": "shell", "resource": "*", "effect": "ask"}],
             "providers": {"fixture": {
                 "name": "Fixture", "env": ["TEST_KEY"], "package": "@opencode/ai/providers/openai-compatible",
@@ -175,6 +176,9 @@ def main(root):
         source_session = dict(id="ses_parent", agent="build", permissions=policy, location=dict(directory=str(parent)))
         call({**host, "OPENCODE_PASSWORD": password}, binary, "--server", url, "api", "post", "/api/session",
              "--data", json.dumps(source_session))
+
+        def session_info(session):
+            return json.loads(call(host, "opencode", "api", "get", f"/api/session/{session}"))["data"]
 
         def permissions(session):
             return json.loads(call(host, "opencode", "api", "get", f"/api/session/{session}/permission"))["data"]
@@ -235,7 +239,7 @@ def main(root):
             assert all(task[k] in prompts()[0]["prompt"]["text"] for k in ("task", "purpose", "context"))
             pending = wait(lambda: permissions(visible["visible"]), "Permission prompt remains with the child")
             assert pending[0]["action"] == "shell" and pending[0]["resources"] == ["touch marker"]
-            session = json.loads(call(host, "opencode", "api", "get", f"/api/session/{visible['visible']}"))["data"]
+            session = session_info(visible["visible"])
             assert session["permissions"] == policy and session["agent"] == "build"
             wait(lambda: document()["forks"][request["id"]]["assignment"]["state"] == "failed",
                  "A lost reply is visible and recoverable")
@@ -269,6 +273,7 @@ def main(root):
             assert "Update from parent" in prompts()[1]["prompt"]["text"]
             assert prompts()[1]["cwd"] == str(child) and ui("status")["space"] == focus
             assert prompts()[1]["prompt"]["sessionID"] != visible["visible"]
+            assert session_info(prompts()[1]["prompt"]["sessionID"]).get("agent") == "build"
             assert len([e for e in events() if "visible" in e]) == 4
             assert permissions(visible["visible"]) == pending and not (child / "marker").exists()
             ui("do", "space.select", "--id", target)
@@ -339,6 +344,18 @@ def main(root):
             assert "pending update" in delegate({**blocked, "head": op["childTip"]}, origin, source).stderr
             assert not document().get("pendingForks") and len(prompts()) == 5
             assert not (home / f"{source.name}--blocked").exists()
+            # A confirmed roll-up and a resumed update both need Build even with Plan as the default.
+            for action, folder, expected in [("roll-up", home / "cart--empty", "Roll up to parent"),
+                                             ("resume", source, f"Resume only operation {op['id']}")]:
+                count = len(prompts())
+                ui("do", f"pbogut-tabs.child-{action}@" + space(folder)["id"])
+                if action == "roll-up":
+                    wait(lambda: "confirm" in ui("status")["overlays"], "Confirm roll-up to parent")
+                    call(viewer, "xdotool", "key", "Return")
+                wait(lambda: len(prompts()) == count + 1, f"Deliver {action} to the integration tab")
+                sent = prompts()[-1]
+                assert sent["cwd"] == str(folder) and expected in sent["prompt"]["text"]
+                assert session_info(sent["prompt"]["sessionID"]).get("agent") == "build"
             # A second terminal requests a child after the integration tab
             # opens, while the helper checks whether its inbox is empty.
             other_session = document()["forks"][occupied["id"]]["assignment"]["session"]
@@ -350,7 +367,7 @@ def main(root):
             wait(lambda: document()["forks"][occupied["id"]].get("integration", {}).get("state")
                  in ("failed", "sent"), "Handoff finished")
             assert document()["forks"][occupied["id"]]["integration"]["state"] == "failed"
-            assert len(prompts()) == 5
+            assert len(prompts()) == 7
             assert not any("unexpectedInput" in e for e in events())
             assert not ui("status")["errors"]
             print("PASS: three remote delegation levels, collisions, archive and update guards, recovery and V2 permissions.")
