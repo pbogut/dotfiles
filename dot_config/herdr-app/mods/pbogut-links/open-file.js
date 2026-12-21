@@ -5,12 +5,13 @@ export async function openFileHint(hit, source) {
   const options = { on: source.machine };
   // Inspect only the selected file. Hosts without `file` can still use the editor.
   const type = await exec("file", ["-Lb", "--mime-type", "--", path], options).catch(() => null);
-  if (!type?.stdout.startsWith("image/")) return openFile(hit, source);
+  const mime = type?.code === 0 ? type.stdout.trim() : "";
+  if (mime !== "application/pdf" && !/^(image|audio|video)\//.test(mime)) return openFile(hit, source);
   try {
     const result = await exec("xdg-open", [path], options);
     if (result.code !== 0) throw new Error(result.stderr?.trim() || path);
   } catch (error) {
-    notify({ title: "Could not open image", body: String(error.message ?? error), level: "error" });
+    notify({ title: "Could not open file with xdg-open", body: String(error.message ?? error), level: "error" });
   }
 }
 

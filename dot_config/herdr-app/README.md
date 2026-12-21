@@ -48,8 +48,8 @@ Files must exist on the pane's machine. Absolute paths work directly, and
 relative paths use the pane's working directory. Enclose paths with spaces in
 quotes or parentheses, such as `(/tmp/My Screenshot.png)`. After you choose a
 hint, the overlay closes and the shortcut controller checks the file's MIME
-type with `file`. Images open with `xdg-open`. Other files open in the space's
-`nvim` tab.
+type with `file`. Images, PDFs, audio and video open with `xdg-open`.
+Other files open in the space's `nvim` tab.
 `src/main.lua:20` and `src/main.lua:20-22` both jump to line 20.
 `src/main.lua#L20` and `src/main.lua#L20-L22` open at the same line.
 Both range formats also accept an en dash.

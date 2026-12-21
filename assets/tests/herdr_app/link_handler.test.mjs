@@ -26,13 +26,23 @@ async function fixture(exec = async () => ({ code: 0 })) {
   return { handleLink: handler.namespace.handleLink, openFileHint: helper.namespace.openFileHint, calls, notices };
 }
 
-test("relative image hints use the pane's machine and folder, even without an extension", async () => {
+for (const mime of ["image/png", "application/pdf", "audio/mpeg", "video/mp4"]) {
+  test(`${mime} hints use xdg-open on the pane's machine even without an extension`, async () => {
+    const { openFileHint, calls, notices } = await fixture(async cmd => cmd === "file"
+      ? { code: 0, stdout: `${mime}\n` } : { code: 0 });
+    await openFileHint({ path: "-preview" }, { ...source, machine: "server" });
+    assert.equal(calls[0][1].at(-1), "/clicked/repo/-preview");
+    assert.equal(calls[0][2].on, "server");
+    assert.deepEqual(calls.slice(1), [["xdg-open", ["/clicked/repo/-preview"], { on: "server" }]]);
+    assert.deepEqual(notices, []);
+  });
+}
+
+test("JSON hints still open in Neovim even with a .pdf extension", async () => {
   const { openFileHint, calls, notices } = await fixture(async cmd => cmd === "file"
-    ? { code: 0, stdout: "image/png\n" } : { code: 0 });
-  await openFileHint({ path: "-preview" }, { ...source, machine: "server" });
-  assert.equal(calls[0][1].at(-1), "/clicked/repo/-preview");
-  assert.equal(calls[0][2].on, "server");
-  assert.deepEqual(calls.slice(1), [["xdg-open", ["/clicked/repo/-preview"], { on: "server" }]]);
+    ? { code: 0, stdout: "application/json\n" } : { code: 0 });
+  await openFileHint({ path: "data.pdf" }, source);
+  assert.deepEqual(calls.at(-1)[1].slice(-3), ["herdr-app-vim", "--", "data.pdf"]);
   assert.deepEqual(notices, []);
 });
 
