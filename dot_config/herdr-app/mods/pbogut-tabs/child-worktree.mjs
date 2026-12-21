@@ -353,8 +353,15 @@ async function resume(record, checkout, action) {
     if (git(folder, "rev-parse", "HEAD") !== expected)
       throw new Error("The stopped rebase moved outside the helper. Review it before continuing or aborting.");
   }
-  if (op.recoveryRef && git(folder, "rev-parse", "--verify", op.recoveryRef) !== op.originalTip)
-    throw new Error("The recovery ref changed. Review the child history.");
+  if (op.recoveryRef) {
+    const saved = pseudoRef(folder, op.recoveryRef);
+    // The operation must win the Core version race before writing even
+    // the recovery ref. A crash between those writes leaves Git untouched.
+    if (!saved && !active && op.state === "rebasing" && git(folder, "rev-parse", "HEAD") === op.originalTip)
+      git(folder, "update-ref", op.recoveryRef, op.originalTip, "");
+    else if (saved !== op.originalTip)
+      throw new Error("The recovery ref changed. Review the child history.");
+  }
   if (action === "abort") {
     if (active) {
       protectFiles(folder, op.originalTip);
@@ -421,8 +428,8 @@ async function prepare(record, checkout, op) {
   next.recoveryRef = `refs/herdr/child-worktrees/${record.id}/${op.id}/${op.attempt}`;
   privateBranch(record, base, childTip);
   protectFiles(folder, parentTip, next);
-  git(folder, "update-ref", next.recoveryRef, childTip, "");
   await save(record, { ...next, state: "rebasing" });
+  git(folder, "update-ref", next.recoveryRef, childTip, "");
   return startRebase(record, checkout);
 }
 

@@ -24,9 +24,10 @@ export function parentOf(record) {
 }
 
 export function requireParent(value, parent) {
-  const matches = Object.values(value.forks ?? {}).filter(f =>
-    f.folder === parent.folder || (parent.identity && f.identity === parent.identity));
-  if (value.pendingForks?.[parent.folder]) throw new Error("Finish creating the parent worktree first.");
+  const same = f => f.folder === parent.folder || (parent.identity && f.identity === parent.identity) ||
+    (parent.commonDir && f.commonDir === parent.commonDir && f.branch === parent.branch);
+  const matches = Object.values(value.forks ?? {}).filter(same);
+  if (Object.values(value.pendingForks ?? {}).some(same)) throw new Error("Finish creating the parent worktree first.");
   if (!matches.length) return;
   const [record] = matches;
   if (matches.length !== 1 || record.folder !== parent.folder || record.identity !== parent.identity ||
@@ -35,6 +36,16 @@ export function requireParent(value, parent) {
   if (record.archived) throw new Error(`Reopen ${record.branch} before using it as a parent.`);
   if (record.operation) throw new Error(`Finish the pending ${record.operation.action} in ${record.branch} first.`);
   return record;
+}
+
+export const forkRecords = value => [...Object.values(value.forks ?? {}), ...Object.values(value.pendingForks ?? {})];
+
+export function reserveChild(value, parent, record) {
+  requireParent(value, parent);
+  if (forkRecords(value).some(f => f.folder === record.folder ||
+      (f.commonDir === record.commonDir && f.branch === record.branch)))
+    throw new Error("The child worktree list changed. That folder or branch is already reserved.");
+  value.pendingForks = { ...value.pendingForks, [record.folder]: record };
 }
 
 export function blockingChildren(value, record) {

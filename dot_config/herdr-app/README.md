@@ -363,7 +363,9 @@ underscores are also allowed.
 The child worktree starts at the displayed local commit, including unpushed work.
 Staged, unstaged and untracked files stay in the parent worktree. The child gets its
 own project space and runs the normal setup and configured tabs on the
-parent's machine. That machine needs Git, Node, `flock` and `~/.scripts/herdr-app-child-worktree`.
+parent's machine. That machine needs Git, Node, `getconf`, `flock` and
+`~/.scripts/herdr-app-child-worktree`. Herdr checks filesystem limits before
+reserving the name. Shorten it if the folder or Git ref would be too long.
 Create additional children from the parent worktree.
 
 If creation, opening the space or setup fails, choose **New child worktree** on the
@@ -372,6 +374,7 @@ from the original commit. **Open** verifies the saved child worktree and retries
 without resetting its branch. Herdr refuses unrelated folders and branches.
 
 Before creating a branch, Herdr saves a pending request on the owning Core.
+The helper checks the reservation again before it writes to Git.
 Git locks the new worktree with that request ID until the helper records the
 checkout identity in `herdr-fork-<id>` in Git's common directory. If the
 connection drops, Herdr checks this evidence before opening the worktree.

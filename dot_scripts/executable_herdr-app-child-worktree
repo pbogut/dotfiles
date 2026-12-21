@@ -3,7 +3,7 @@
 const { execFileSync } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const { closeSync, constants, lstatSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } = require("node:fs");
-const { dirname, join } = require("node:path");
+const { basename, dirname, join } = require("node:path");
 const { pathToFileURL } = require("node:url");
 
 function git(cwd, ...args) {
@@ -63,20 +63,55 @@ function destination({ parent, name }) {
   return { record, registered, head: current.head };
 }
 
-function available({ folder, branch, parentFolder }, registered) {
+function checkPaths(dir, ...paths) {
+  const limit = key => Number(execFileSync("getconf", [key, dir], { encoding: "utf8" }));
+  const pathMax = limit("PATH_MAX"), nameMax = limit("NAME_MAX");
+  if (paths.some(path => Buffer.byteLength(path) >= pathMax ||
+      path.slice(dir.length).split("/").some(part => Buffer.byteLength(part) > nameMax)))
+    throw new Error("The child branch or folder is too long for this filesystem. Use a shorter name.");
+}
+
+function available({ folder, branch, parentFolder, commonDir }, registered) {
+  // Check before reserving a destination. Git may create the ref before it
+  // discovers that the checkout or its administrative directory won't fit.
+  checkPaths(dirname(folder), folder);
+  checkPaths(commonDir, join(commonDir, "logs/refs/heads", `${branch}.lock`),
+    join(commonDir, "worktrees", basename(folder), "index.lock"));
   // Git can leave -b's new branch behind if the path is missing but registered.
   if (registered.some(([path]) => path === `worktree ${folder}`) ||
       lstatSync(folder, { throwIfNoEntry: false }))
     throw new Error(`The destination already exists: ${folder}`);
-  if (git(parentFolder, "branch", "--list", "--format=%(refname)", branch))
+  if (git(parentFolder, "branch", "--list", "--format=%(refname)", branch, `${branch}/*`))
     throw new Error(`The branch already exists: ${branch}`);
 }
 
 // The caller saves this exact request on Core before allowing Git to create anything.
-function prepare(input) {
-  const { record, registered, head } = destination(input);
+function prepare({ record, registered, head }) {
   available(record, registered);
   return { ...record, id: randomUUID(), baseCommit: head };
+}
+
+// Never trust the caller's copy of a reservation. The owning Core must
+// already count this child as active before the first Git write.
+async function creation(action, input, modules) {
+  const { core } = await import(new URL("recovery.mjs", modules));
+  const { requireParent } = await import(new URL("project-state.js", modules));
+  const { value } = await core("doc.get", { name: "pbogut-projects" });
+  const target = destination(input);
+  const source = requireParent(value ?? {}, input.parent);
+  if (source) verifyReceipt(source);
+  if (action === "prepare") return prepare(target);
+  const { existing } = input;
+  const live = existing?.identity ? value?.forks?.[existing.id] : value?.pendingForks?.[existing?.folder];
+  if (!live || live.id !== existing.id || live.identity !== existing.identity || live.baseCommit !== existing.baseCommit)
+    throw new Error("The child worktree reservation changed. Reopen New child worktree.");
+  return create(live, target);
+}
+
+function verifyReceipt(record) {
+  if (!/^[0-9a-f-]{36}$/.test(record.id) ||
+      readFileSync(join(record.commonDir, `herdr-fork-${record.id}`), "utf8") !== record.identity)
+    throw new Error("Invalid child worktree receipt.");
 }
 
 function verify(record, identity, registered) {
@@ -87,12 +122,11 @@ function verify(record, identity, registered) {
   return child;
 }
 
-function create(input) {
-  const { existing } = input;
-  const { record, registered, head } = destination(input);
-  if (!existing || Object.keys(record).some(key => existing[key] !== record[key]))
+function create(existing, { record, registered, head }) {
+  if (Object.keys(record).some(key => existing[key] !== record[key]))
     throw new Error("That name belongs to a different child worktree.");
   if (existing.identity) {
+    verifyReceipt(existing);
     verify(existing, existing.identity, registered);
     return existing;
   }
@@ -143,17 +177,17 @@ async function main() {
   const [action, input] = process.argv.slice(2);
   if (action === "inspect") return inspect();
   if (action === "identity") return checkoutIdentity(process.cwd());
-  if (action === "prepare") return prepare(JSON.parse(input));
-  if (action === "create") return create(JSON.parse(input));
   const home = process.env.HERDR_APP_HOME ??
     join(process.env.XDG_CONFIG_HOME || join(process.env.HOME, ".config"), "herdr-app");
+  const modules = pathToFileURL(join(home, "mods/pbogut-tabs/"));
+  if (action === "prepare" || action === "create") return creation(action, JSON.parse(input), modules);
   if (action === "delegate") {
-    const { delegate } = await import(pathToFileURL(join(home, "mods/pbogut-tabs/child-session.mjs")));
-    return delegate(JSON.parse(readFileSync(0, "utf8")), inspect(), prepare);
+    const { delegate } = await import(new URL("child-session.mjs", modules));
+    return delegate(JSON.parse(readFileSync(0, "utf8")), inspect(), request => prepare(destination(request)));
   }
-  const { integrate } = await import(pathToFileURL(join(home, "mods/pbogut-tabs/child-worktree.mjs")));
+  const { integrate } = await import(new URL("child-worktree.mjs", modules));
   if (action === "launch" || action === "deliver") {
-    const { launch, deliver, failedHandoff } = await import(pathToFileURL(join(home, "mods/pbogut-tabs/child-session.mjs")));
+    const { launch, deliver, failedHandoff } = await import(new URL("child-session.mjs", modules));
     const compare = () => integrate("compare", {}, { checkout, checkoutIdentity });
     try {
       return action === "launch" ? await launch(JSON.parse(input), await compare()) : await deliver(input, compare);

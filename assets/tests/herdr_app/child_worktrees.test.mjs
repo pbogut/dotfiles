@@ -7,21 +7,22 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { reserveChild } from "../../../dot_config/herdr-app/mods/pbogut-tabs/project-state.js";
 
 const script = fileURLToPath(new URL("../../../dot_scripts/executable_herdr-app-child-worktree", import.meta.url));
 const app = fileURLToPath(new URL("../../../dot_config/herdr-app/", import.meta.url));
 
-function fixture(t, integration = false, refFormat = "files") {
+function fixture(t, refFormat = "files") {
   const root = mkdtempSync(join(tmpdir(), "child worktree-"));
   const options = {
     encoding: "utf8", stdio: "pipe",
-    env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: "1" },
+    env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: "1",
+      XDG_RUNTIME_DIR: root, HC_SESSION: "roll-up", HERDR_APP_HOME: app, HERDR_TELEMETRY: "0" },
   };
-  if (integration) Object.assign(options.env, {
-    XDG_RUNTIME_DIR: root, HC_SESSION: "roll-up", HERDR_APP_HOME: app, HERDR_TELEMETRY: "0",
-  });
+  const doc = (request = {}) => JSON.parse(execFileSync(process.execPath,
+    [join(app, "mods/pbogut-tabs/documents.mjs"), JSON.stringify(request)], options));
   t.after(() => {
-    if (integration) execFileSync("hc", ["server", "stop"], options);
+    execFileSync("hc", ["server", "stop"], options);
     rmSync(root, { recursive: true, force: true });
   });
   const folder = join(root, "parent's checkout");
@@ -35,21 +36,27 @@ function fixture(t, integration = false, refFormat = "files") {
   git(folder, "add", "tracked");
   git(folder, "commit", "-m", "Local work");
   const parent = run("inspect");
-  const prepare = name => run("prepare", { parent, name });
-  const create = (name, existing = prepare(name)) => run("create", { parent, name, existing });
-  return { root, folder, git, run, parent, prepare, create, options };
+  const prepare = (name, source = parent) => {
+    const request = run("prepare", { parent: source, name }, source.folder);
+    const snapshot = doc();
+    snapshot.value ??= {};
+    reserveChild(snapshot.value, source, request);
+    assert.ok(doc(snapshot).version);
+    return request;
+  };
+  const create = (name, existing = prepare(name), source = parent) =>
+    run("create", { parent: source, name, existing }, source.folder);
+  return { root, folder, git, run, parent, prepare, create, doc, options };
 }
 
 function project(t, refFormat) {
-  const repo = fixture(t, true, refFormat);
-  const { run, git, options } = repo;
-  const doc = (request = {}) => JSON.parse(execFileSync(process.execPath,
-    [join(app, "mods/pbogut-tabs/documents.mjs"), JSON.stringify(request)], options));
+  const repo = fixture(t, refFormat);
+  const { run, git, doc, prepare, create } = repo;
   const register = (name, source = { folder: repo.folder, space: "parent" }) => {
     const parent = run("inspect", {}, source.folder);
-    const existing = run("prepare", { parent, name }, source.folder);
-    const child = { ...run("create", { parent, name, existing }, source.folder), parentSpace: source.space, space: name };
+    const child = { ...create(name, prepare(name, parent), parent), parentSpace: source.space, space: name };
     const { version, value } = doc();
+    delete value.pendingForks[child.folder];
     assert.ok(doc({ version, value: { ...value, forks: { ...value?.forks, [child.id]: child } } }).version);
     return child;
   };
@@ -175,6 +182,76 @@ test("an already applied patch stops instead of silently dropping a child commit
 });
 
 const checks = [["git", "diff", "--exit-code", "HEAD"]];
+
+test("direct creation requires the live reservation and the registered parent branch and receipt", t => {
+  const { child, invoke, git, doc, parent } = project(t);
+  const request = { parent: invoke("inspect"), name: "next" };
+  const existing = invoke("prepare", request);
+  const add = () => invoke("create", { ...request, existing });
+  assert.throws(add, /reservation changed/);
+  const snapshot = doc();
+  reserveChild(snapshot.value, request.parent, { ...existing, id: child.id });
+  assert.ok(doc(snapshot).version);
+  assert.throws(add, /reservation changed/);
+  git(child.folder, "switch", "-c", "experiment");
+  assert.throws(() => invoke("prepare", { ...request, parent: invoke("inspect") }), /registered parent/);
+  git(child.folder, "switch", child.branch);
+  writeFileSync(join(parent.commonDir, `herdr-fork-${child.id}`), "stale");
+  assert.throws(() => invoke("prepare", request), /receipt/);
+  assert.equal(git(child.folder, "branch", "--list", existing.branch), "");
+});
+
+test("a pending integration or archive invalidates creation even with an earlier preview", t => {
+  const { doc, child, commit, invoke, git } = project(t);
+  commit(child.folder, "local");
+  const parent = invoke("inspect");
+  const request = { parent, name: "next" };
+  const preview = invoke("prepare", request);
+  const stale = doc();
+  reserveChild(stale.value, parent, preview);
+  const op = invoke("roll-up");
+  assert.equal(doc(stale).conflict, true);
+  for (const reason of [/pending roll-up/, /Reopen/]) {
+    assert.throws(() => reserveChild(doc().value, parent, preview), reason);
+    assert.throws(() => invoke("prepare", request), reason);
+    assert.throws(() => invoke("create", { ...request, existing: preview }), reason);
+    if (!doc().value.forks[child.id].archived) {
+      invoke("continue", { operation: op.id, checks });
+      invoke("archive");
+    }
+  }
+  assert.equal(git(child.folder, "branch", "--list", preview.branch), "");
+});
+
+test("a reservation that wins the version race prevents rebase and verification", t => {
+  const { doc, root, child, folder, git, commit, invoke, options } = project(t);
+  const tip = commit(child.folder, "tax");
+  const base = commit(folder, "receipt");
+  const parent = invoke("inspect");
+  const pending = invoke("prepare", { parent, name: "next" });
+  const snapshot = doc();
+  reserveChild(snapshot.value, parent, pending);
+  // A second client saves the reservation just before the first doc.set.
+  writeFileSync(join(root, "hc"), `#!/usr/bin/env node
+const { spawn, execFileSync } = require("node:child_process");
+process.env.PATH = process.env.ORIGINAL_PATH;
+process.stdin.once("data", data => {
+  if (JSON.parse(data).method === "doc.set")
+    execFileSync(process.execPath, [process.env.DOC, process.env.SNAPSHOT]);
+  const hc = spawn("hc", ["connect"], { stdio: ["pipe", "inherit", "inherit"] });
+  hc.stdin.write(data);
+  process.stdin.pipe(hc.stdin);
+});
+`, { mode: 0o700 });
+  Object.assign(options.env, { ORIGINAL_PATH: options.env.PATH, PATH: `${root}:${options.env.PATH}`,
+    DOC: join(app, "mods/pbogut-tabs/documents.mjs"), SNAPSHOT: JSON.stringify(snapshot) });
+  assert.throws(() => invoke("roll-up", { checks }), /tax--next \(pending\)/);
+  options.env.PATH = options.env.ORIGINAL_PATH;
+  assert.equal(doc().value.forks[child.id].operation, undefined);
+  assert.equal(git(child.folder, "for-each-ref", "refs/herdr/child-worktrees"), "");
+  assert.equal(git(child.folder, "rev-parse", "HEAD"), tip);
+  assert.equal(git(folder, "rev-parse", "HEAD"), base);
+});
 
 test("pending and closed children block integration and archive even after roll-up", t => {
   const { child, run, invoke, doc, register, commit, git, folder, parent } = project(t);
@@ -609,6 +686,8 @@ test("restart before or after rebase recognizes actual Git progress without repl
   assert.equal(op.state, "rebasing");
   assert.equal(git(child.folder, "rev-parse", "HEAD"), original);
   rmSync(guard);
+  // Simulate interruption just after Core granted the operation.
+  git(child.folder, "update-ref", "-d", op.recoveryRef, original);
   const ready = invoke("continue", { operation: op.id });
   assert.equal(ready.state, "needs-verification");
   // Restore the snapshot from just before Git ran as if the response was lost.
@@ -810,8 +889,8 @@ test("create a child worktree from the local commit, leaving staged, unstaged an
 });
 
 test("retry only reopens the original registered checkout, even after more work", t => {
-  const { folder, git, create, run } = fixture(t);
-  const fork = create("receipt");
+  const { folder, git, create, run, register } = project(t);
+  const fork = register("receipt");
   assert.throws(() => create("receipt"), /already exists/);
   git(fork.folder, "commit", "--allow-empty", "-m", "Progress");
   assert.deepEqual(create("receipt", fork), fork);
@@ -884,10 +963,12 @@ test("reject path traversal, occupied folders, existing branches and a stale pre
   const { folder, git, run, parent, create } = fixture(t);
   mkdirSync(parent.prefix + "taken");
   git(folder, "branch", "feature/cart--existing");
+  git(folder, "branch", "feature/cart--prefix/sub");
   const before = git(folder, "worktree", "list", "--porcelain");
   for (const name of ["", "../oops", "bad/name", "bad\nname", "a;echo", "-b"])
     assert.throws(() => create(name), /Start with/);
-  for (const name of ["taken", "existing"]) assert.throws(() => create(name), /already exists/);
+  for (const name of ["taken", "existing", "prefix"]) assert.throws(() => create(name), /already exists/);
+  assert.throws(() => create("x".repeat(256)), /too long.*shorter name/);
   git(folder, "commit", "--allow-empty", "-m", "Head advanced");
   assert.throws(() => create("late"), /parent changed/);
   git(folder, "checkout", "--detach", parent.head);
