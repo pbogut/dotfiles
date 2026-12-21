@@ -5,6 +5,7 @@ import { closeSync, constants, existsSync, openSync, readFileSync, realpathSync 
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { core } from "./recovery.mjs";
+import { blockingChildren, parentOf, requireLeaf, requireParent } from "./project-state.js";
 
 const name = "pbogut-projects";
 const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -79,7 +80,7 @@ async function relationship() {
       ![op.base, op.parentTip, op.originalTip, op.childTip ?? op.originalTip].every(tip => oid.test(tip)) ||
       (op.recoveryRef && op.recoveryRef !== `refs/herdr/child-worktrees/${id}/${op.id}/${op.attempt}`)))
     throw new Error("Invalid child worktree operation. Review the saved record.");
-  return record;
+  return { record, value };
 }
 
 // Never overwrite concurrent changes to the space IDs or another child's
@@ -87,21 +88,26 @@ async function relationship() {
 function current(record, value) {
   const live = value?.forks?.[record.id];
   if (!live || ["id", "folder", "branch", "identity", "commonDir", "baseCommit", "parentFolder",
-    "parentBranch", "parentIdentity", "operation", "lastUpdate", "lastRollUp"].some(key =>
+    "parentBranch", "parentIdentity", "operation", "lastUpdate", "lastRollUp", "archived"].some(key =>
     !isDeepStrictEqual(live[key], record[key])))
     throw new Error("The recorded child worktree changed. Compare again before continuing.");
+  requireLeaf(value, live);
+  requireParent(value, parentOf(live));
   return live;
 }
 
-async function save(record, operation, extra) {
+async function save(record, operation, extra, validate) {
   for (let attempt = 0; attempt < 5; attempt++) {
     const { value, version } = await core("doc.get", { name });
     const next = { ...current(record, value), ...extra, operation };
+    validate?.();
     if (!operation) delete next.operation;
+    if (!next.archived) delete next.archived;
     value.forks[record.id] = next;
     try {
       await core("doc.set", { name, version, value });
       delete record.operation;
+      delete record.archived;
       Object.assign(record, next);
       return;
     } catch (error) {
@@ -230,13 +236,46 @@ function tips(record, checkout) {
   return { childTip: child.head, parentTip: parentHead(record, checkout) };
 }
 
-function compare(record, { parentTip, childTip }) {
+function checkHistory({ folder, baseCommit, lastRollUp, lastUpdate }, { childTip, parentTip }) {
+  for (const base of new Set([lastRollUp?.childTip ?? baseCommit, lastUpdate?.parentTip ?? baseCommit])) {
+    if (!ancestor(folder, base, parentTip) || !ancestor(folder, base, childTip))
+      throw new Error("History no longer matches the recorded base or a previous update.");
+  }
+}
+
+async function lifecycle(record, checkout, action, input) {
+  const { folder, archived } = record;
+  const closing = action === "archive";
+  if ((input.child !== undefined && input.child !== record.id) || closing === !!archived)
+    throw new Error("The child worktree or its archive status changed. Compare again.");
+  if (record.operation) throw new Error("Finish or abort the pending operation first.");
+  const pair = tips(record, checkout);
+  // Recheck both tips after reading each Core version. A parent can have
+  // completed a rebase since the previous read, including while we were offline.
+  await save(record, null, { archived: closing ? pair : null }, () => {
+    idle(folder);
+    if (!isDeepStrictEqual(tips(record, checkout), pair)) throw new Error("The worktrees moved. Compare again.");
+    if (closing) {
+      clean(folder);
+      if (!ancestor(folder, pair.childTip, pair.parentTip))
+        throw new Error(`Integrate ${record.branch} into ${record.parentBranch} before archiving.`);
+    } else if (!ancestor(folder, archived.childTip, pair.childTip) ||
+               !ancestor(folder, archived.parentTip, pair.parentTip)) {
+      throw new Error("History changed since archive. Leave this worktree archived and create a fresh child.");
+    }
+    checkHistory(record, pair);
+  });
+  return { state: closing ? "archived" : "reopened", ...pair };
+}
+
+function compare(record, { parentTip, childTip }, value) {
   const { folder, branch, parentBranch, parentFolder, operation, lastUpdate, lastRollUp } = record;
   const base = git(folder, "merge-base", "--all", parentTip, childTip);
   if (!oid.test(base)) throw new Error("Expected one shared merge base.");
   const commits = git(folder, "log", "--reverse", "--format=%H %s", "-z", `${base}..${childTip}`);
   const result = {
     supportsReviewedTip: true,
+    archived: record.archived, blockingChildren: blockingChildren(value, record),
     branch, parentBranch, parentFolder, parentTip, childTip, base, operation, lastUpdate, lastRollUp,
     commits: commits.split("\0").filter(Boolean),
     diff: git(folder, "diff", "--no-color", "--no-ext-diff", "--no-textconv", base, childTip, "--"),
@@ -359,17 +398,13 @@ function startRebase(record, checkout) {
 }
 
 async function prepare(record, checkout, op) {
-  const { folder, baseCommit, lastRollUp, lastUpdate, operation: previous } = record;
+  const { folder, operation: previous } = record;
   idle(folder);
   const { childTip, parentTip } = tips(record, checkout);
   clean(folder);
   if (previous && (previous.childTip !== childTip || !ancestor(folder, previous.parentTip, parentTip)))
     throw new Error("The child changed or the parent history was rewound. Compare again.");
-  if (!ancestor(folder, lastRollUp?.childTip ?? baseCommit, parentTip) ||
-      !ancestor(folder, lastUpdate?.parentTip ?? baseCommit, parentTip) ||
-      !ancestor(folder, lastUpdate?.parentTip ?? baseCommit, childTip) ||
-      !ancestor(folder, lastRollUp?.childTip ?? baseCommit, childTip))
-    throw new Error("History no longer matches the recorded base or a previous update.");
+  checkHistory(record, { parentTip, childTip });
   if (ancestor(folder, childTip, parentTip)) {
     if (previous) return complete(record, parentTip);
     return { state: "already-in-parent", childTip, parentTip };
@@ -552,16 +587,18 @@ export async function integrate(action, input, { checkout, checkoutIdentity }) {
   if (checks !== undefined && (!Array.isArray(checks) || !checks.length ||
     checks.some(args => !Array.isArray(args) || !args[0] || args.some(arg => typeof arg !== "string"))))
     throw new Error("Supply one or more checks as argument arrays.");
-  const record = await relationship();
+  const { record, value } = await relationship();
   if (checkoutIdentity(record.folder) !== record.identity) throw new Error("The child worktree changed.");
   if (action === "compare") {
     if (ownedRebase(record))
-      return compare(record, { parentTip: parentHead(record, checkout), childTip: record.operation.originalTip });
-    return compare(record, tips(record, checkout));
+      return compare(record, { parentTip: parentHead(record, checkout), childTip: record.operation.originalTip }, value);
+    return compare(record, tips(record, checkout), value);
   }
   return locked(record.folder, "child", async () => {
     current(record, (await core("doc.get", { name })).value);
     const op = record.operation;
+    if (action === "archive" || action === "reopen") return lifecycle(record, checkout, action, input);
+    if (record.archived) throw new Error(`Reopen ${record.branch} before integrating it.`);
     if (input.rebaseOnly && (action !== "continue" || checks || !["stopped", "rebasing"].includes(op?.state)))
       throw new Error("The rebase state changed. Compare again.");
     if (reviewedTip !== undefined && (action !== "continue" || !checks ||

@@ -42,11 +42,13 @@ function fixture(t, integration = false, refFormat = "files") {
 
 function project(t, refFormat) {
   const repo = fixture(t, true, refFormat);
-  const { create, run, git, options } = repo;
+  const { run, git, options } = repo;
   const doc = (request = {}) => JSON.parse(execFileSync(process.execPath,
     [join(app, "mods/pbogut-tabs/documents.mjs"), JSON.stringify(request)], options));
-  const register = name => {
-    const child = { ...create(name), parentSpace: "parent", space: name };
+  const register = (name, source = { folder: repo.folder, space: "parent" }) => {
+    const parent = run("inspect", {}, source.folder);
+    const existing = run("prepare", { parent, name }, source.folder);
+    const child = { ...run("create", { parent, name, existing }, source.folder), parentSpace: source.space, space: name };
     const { version, value } = doc();
     assert.ok(doc({ version, value: { ...value, forks: { ...value?.forks, [child.id]: child } } }).version);
     return child;
@@ -173,6 +175,75 @@ test("an already applied patch stops instead of silently dropping a child commit
 });
 
 const checks = [["git", "diff", "--exit-code", "HEAD"]];
+
+test("pending and closed children block integration and archive even after roll-up", t => {
+  const { child, run, invoke, doc, register, commit, git, folder, parent } = project(t);
+  const middle = commit(child.folder, "middle");
+  const leaf = register("detail", child);
+  const pending = run("prepare", { parent: invoke("inspect"), name: "next" }, child.folder);
+  const snapshot = doc();
+  snapshot.value.pendingForks = { [pending.folder]: pending };
+  delete snapshot.value.forks[leaf.id].space;
+  assert.ok(doc(snapshot).version);
+  const result = invoke("compare");
+  assert.equal(result.childTip, middle);
+  assert.deepEqual(result.blockingChildren, [leaf.branch, `${pending.branch} (pending)`]);
+  for (const action of ["update", "roll-up", "archive"])
+    assert.throws(() => invoke(action, { checks }), /tax--detail.*tax--next \(pending\)/);
+  const tip = commit(leaf.folder, "detail");
+  assert.equal(invoke("roll-up", { checks }, leaf).head, tip);
+  assert.equal(git(child.folder, "rev-parse", "HEAD"), tip);
+  assert.equal(git(folder, "rev-parse", "HEAD"), parent.head);
+  assert.throws(() => invoke("roll-up"), /tax--detail/);
+  assert.equal(invoke("archive", {}, leaf).state, "archived");
+  assert.deepEqual(invoke("compare").blockingChildren, [`${pending.branch} (pending)`]);
+  assert.throws(() => invoke("update"), /tax--next \(pending\)/);
+  assert.equal(doc().value.forks[child.id].operation, undefined);
+});
+
+test("archive requires clean integrated work and reopening restores the immediate parent guard", t => {
+  const { child, register, invoke, commit, git, folder, options } = project(t);
+  const leaf = register("detail", child);
+  const tip = commit(leaf.folder, "detail");
+  assert.throws(() => invoke("archive", {}, leaf), /Integrate .* before archiving/);
+  const op = invoke("roll-up", {}, leaf);
+  assert.throws(() => invoke("archive", {}, leaf), /pending operation/);
+  assert.equal(invoke("continue", { operation: op.id, checks }, leaf).head, tip);
+  writeFileSync(join(leaf.folder, "notes"), "draft");
+  assert.throws(() => invoke("archive", {}, leaf), /Uncommitted work.*notes/);
+  rmSync(join(leaf.folder, "notes"));
+  assert.throws(() => invoke("archive", { child: child.id }, leaf), /status changed/);
+  assert.equal(invoke("archive", {}, leaf).state, "archived");
+  execFileSync("hc", ["server", "stop"], options);
+  assert.deepEqual(invoke("compare", {}, leaf).archived, { childTip: tip, parentTip: tip });
+  assert.throws(() => invoke("update", {}, leaf), /Reopen/);
+  assert.equal(git(leaf.folder, "branch", "--show-current"), leaf.branch);
+  const ready = invoke("roll-up");
+  assert.throws(() => invoke("reopen", {}, leaf), /pending roll-up/);
+  assert.equal(invoke("continue", { operation: ready.id, checks }).head, tip);
+  assert.equal(git(folder, "rev-parse", "HEAD"), tip);
+  assert.equal(invoke("archive").state, "archived");
+  assert.throws(() => invoke("reopen", {}, leaf), /Reopen feature\/cart--tax before/);
+  assert.equal(invoke("reopen").state, "reopened");
+  assert.equal(invoke("reopen", {}, leaf).state, "reopened");
+  assert.throws(() => invoke("roll-up"), /tax--detail/);
+});
+
+test("a parent rebase leaves the archived checkout intact and prevents unsafe reactivation", t => {
+  const { folder, child, register, invoke, commit, git } = project(t);
+  const leaf = register("detail", child);
+  const tip = commit(leaf.folder, "detail");
+  invoke("roll-up", { checks }, leaf);
+  invoke("archive", {}, leaf);
+  commit(folder, "receipt");
+  const rolled = invoke("roll-up", { checks });
+  assert.equal(rolled.state, "rolled-up");
+  assert.notEqual(rolled.head, tip);
+  assert.throws(() => invoke("reopen", {}, leaf), /History changed since archive/);
+  assert.equal(invoke("compare", {}, leaf).archived.childTip, tip);
+  assert.equal(git(leaf.folder, "rev-parse", "HEAD"), tip);
+  assert.deepEqual(invoke("compare").blockingChildren, []);
+});
 
 test("update records the checks for the combined commit and leaves the parent alone", t => {
   const { child, folder, git, invoke, commit, doc } = project(t);

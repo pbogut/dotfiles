@@ -162,7 +162,7 @@ async function main() {
       throw error;
     }
   }
-  if (!["compare", "update", "roll-up", "continue", "abort"].includes(action))
+  if (!["compare", "update", "roll-up", "continue", "abort", "archive", "reopen"].includes(action))
     throw new Error("Unknown child worktree action.");
   return integrate(action, JSON.parse(input ?? "{}"), { checkout, checkoutIdentity });
 }

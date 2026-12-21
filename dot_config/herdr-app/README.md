@@ -490,6 +490,19 @@ Choose one operation at a time:
 - **Roll up to parent** also fast-forwards the recorded parent branch after
   verification. Individual commits stay separate. The child stays open.
 
+Work from the leaves up. `compare` lists `blockingChildren`, including pending
+creations. A closed, suspended, snoozed or rolled-up child still blocks its
+parent's update or roll-up. You can keep editing and comparing the parent.
+
+To finish a child, first integrate its commits into its immediate parent.
+Then run `herdr-app-child-worktree archive` in the clean child checkout.
+This records both tips on Core and leaves the branch, checkout and tabs in
+place. Each roll-up and archive affects one level only.
+
+Run `herdr-app-child-worktree reopen` in the archived checkout to make it
+active again. Reopen its parent first if needed. If a rebase changed the
+recorded history, leave the old checkout archived and start a fresh child.
+
 Commit the intended changes first and keep the child clean. Only use this
 workflow on private branches. The helper checks locally known upstream and
 remote refs. It cannot detect a push that left no local record. Rebase can

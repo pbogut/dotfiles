@@ -14,6 +14,42 @@ export const fields = {
 const byPath = new Set(["snoozes", "keepAwake", "assignments"]);
 export const bareId = (id, on) => on && id.startsWith(`${on}/`) ? id.slice(on.length + 1) : id;
 
+// Run these checks on the owning Core's document, inside each version retry.
+// Space IDs can change or disappear without ending a worktree relationship.
+export function parentOf(record) {
+  return {
+    identity: record.parentIdentity, commonDir: record.commonDir,
+    branch: record.parentBranch, folder: record.parentFolder,
+  };
+}
+
+export function requireParent(value, parent) {
+  const matches = Object.values(value.forks ?? {}).filter(f =>
+    f.folder === parent.folder || (parent.identity && f.identity === parent.identity));
+  if (value.pendingForks?.[parent.folder]) throw new Error("Finish creating the parent worktree first.");
+  if (!matches.length) return;
+  const [record] = matches;
+  if (matches.length !== 1 || record.folder !== parent.folder || record.identity !== parent.identity ||
+      record.branch !== parent.branch || record.commonDir !== parent.commonDir)
+    throw new Error(`The registered parent worktree or branch changed. Check ${parent.folder}.`);
+  if (record.archived) throw new Error(`Reopen ${record.branch} before using it as a parent.`);
+  if (record.operation) throw new Error(`Finish the pending ${record.operation.action} in ${record.branch} first.`);
+  return record;
+}
+
+export function blockingChildren(value, record) {
+  const child = f => (record.identity && f.parentIdentity === record.identity) || f.parentFolder === record.folder;
+  return [
+    ...Object.values(value.forks ?? {}).filter(f => child(f) && !f.archived).map(f => f.branch),
+    ...Object.values(value.pendingForks ?? {}).filter(child).map(f => `${f.branch} (pending)`),
+  ];
+}
+
+export function requireLeaf(value, record) {
+  const children = blockingChildren(value, record);
+  if (children.length) throw new Error(`Finish these child worktrees first: ${children.join(", ")}.`);
+}
+
 // Before it learns the project marker, a viewer can snooze a space by ID.
 // Adopt that deadline when the project starts using its worktree key.
 export function adoptWorktreeKeys(value, live, on) {
