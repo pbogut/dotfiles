@@ -411,9 +411,21 @@ from a replacement at the same path.
 
 ### Update or roll up a child worktree
 
-Run the helper from the child worktree root on its owning machine, using
-the same Core session as Herdr. The machine needs the updated helper and
-`mods/pbogut-tabs/child-worktree.mjs`. These operations currently use the CLI.
+In an OpenCode session in the child worktree, use:
+
+- `/child-worktree-update` to update from the parent and test the combined changes.
+- `/child-worktree-roll-up` to do the same, then fast-forward the parent.
+
+Both use the `child-worktree` skill in the current session. In Plan mode
+they inspect and propose only. In Build mode, OpenCode resolves clear conflicts,
+asks about incompatible requirements and checks behaviour even when Git
+reports no conflicts. It stops if checks fail or aren't available. `/rebase`
+keeps its existing confirmation policy.
+
+Install the skill and commands on the OpenCode machine. The owning machine
+needs the updated `herdr-app-child-worktree` helper and
+`mods/pbogut-tabs/child-worktree.mjs`. To use the helper directly, run it from
+the child worktree root in the same Core session as Herdr:
 
 ```sh
 herdr-app-child-worktree compare
@@ -477,6 +489,17 @@ helper releases the lock, rebases again and repeats checks supplied in this
 invocation. Without checks it waits for verification of the new tip. After
 three attempts, `retry-limit` pauses for another `continue`. Other Git clients
 and editors do not observe this lock.
+
+OpenCode requires `supportsReviewedTip: true` from `compare` before changing
+anything. During conflict recovery, `rebaseOnly: true` restricts `continue`
+to a pending rebase. Review every staged change first because Git includes
+the whole index in the replayed commit.
+
+OpenCode includes `reviewedTip` in `continue` alongside the checks. This is
+the full `operation.childTip` it reviewed. If a sibling advances the parent
+and the helper rebases again, it returns `needs-verification` with a new
+operation ID and tip. OpenCode reviews the new combination before running
+checks again. Direct CLI callers can opt in to the same behaviour.
 
 ### Project tab definitions
 
@@ -1106,6 +1129,7 @@ shellcheck dot_config/herdr-app/mods/pbogut-tabs/teardown.sh
 node --test assets/tests/herdr_app/worktrees.test.mjs
 node --test assets/tests/herdr_app/child_worktrees.test.mjs
 python3 -B assets/tests/herdr_app/child_worktrees.py
+python3 -B assets/tests/herdr_app/child_worktree_opencode.py
 node --test assets/tests/herdr_app/opencode_session.test.mjs
 node --test assets/tests/herdr_app/opencode_rpc.test.mjs
 node --test assets/tests/herdr_app/tab_recovery.test.mjs

@@ -236,6 +236,7 @@ function compare(record, { parentTip, childTip }) {
   if (!oid.test(base)) throw new Error("Expected one shared merge base.");
   const commits = git(folder, "log", "--reverse", "--format=%H %s", "-z", `${base}..${childTip}`);
   const result = {
+    supportsReviewedTip: true,
     branch, parentBranch, parentFolder, parentTip, childTip, base, operation, lastUpdate, lastRollUp,
     commits: commits.split("\0").filter(Boolean),
     diff: git(folder, "diff", "--no-color", "--no-ext-diff", "--no-textconv", base, childTip, "--"),
@@ -508,7 +509,7 @@ async function fastForward(record, checkout) {
   return { head };
 }
 
-async function finish(record, checkout, result, checks) {
+async function finish(record, checkout, result, { checks, reviewedTip }) {
   if (checks && verified(result) && parentHead(record, checkout) === result.parentTip) {
     // A caller asking for fresh checks supersedes the earlier result, even if
     // the new command fails or the helper is interrupted before it returns.
@@ -518,12 +519,18 @@ async function finish(record, checkout, result, checks) {
     await save(record, result);
   }
   for (let attempt = 1; ; attempt++) {
+    // Checks can be repeated automatically, but a review covers one commit.
+    // A sibling may have advanced the parent while those checks ran.
+    if (reviewedTip && result.childTip !== reviewedTip) return result;
     if (checks && ["needs-verification", "verification-failed"].includes(result.state))
       result = await verify(record, checkout, checks);
     if (!verified(result)) return result;
     const outcome = await locked(record.parentFolder, "parent", () => fastForward(record, checkout));
     if (outcome.head) return complete(record, outcome.head);
-    if (!outcome.retry || attempt === 3) {
+    // Each reviewed attempt is a separate invocation. An explicit resume
+    // from retry-limit opens the next group of three attempts.
+    const limit = reviewedTip ? result.attempt % 3 === 0 && result.state !== "retry-limit" : attempt === 3;
+    if (!outcome.retry || limit) {
       const waiting = { ...result, state: outcome.retry ? "retry-limit" : "waiting-for-parent",
         reason: outcome.reason ?? "The parent keeps moving. Continue to try again." };
       await save(record, waiting);
@@ -541,7 +548,7 @@ export async function integrate(action, input, { checkout, checkoutIdentity }) {
   process.env.GIT_TERMINAL_PROMPT = "0";
   delete process.env.GIT_SEQUENCE_EDITOR;
   delete process.env.GIT_EDITOR;
-  const { checks } = input;
+  const { checks, reviewedTip } = input;
   if (checks !== undefined && (!Array.isArray(checks) || !checks.length ||
     checks.some(args => !Array.isArray(args) || !args[0] || args.some(arg => typeof arg !== "string"))))
     throw new Error("Supply one or more checks as argument arrays.");
@@ -555,6 +562,11 @@ export async function integrate(action, input, { checkout, checkoutIdentity }) {
   return locked(record.folder, "child", async () => {
     current(record, (await core("doc.get", { name })).value);
     const op = record.operation;
+    if (input.rebaseOnly && (action !== "continue" || checks || !["stopped", "rebasing"].includes(op?.state)))
+      throw new Error("The rebase state changed. Compare again.");
+    if (reviewedTip !== undefined && (action !== "continue" || !checks ||
+        !oid.test(reviewedTip) || reviewedTip !== op?.childTip))
+      throw new Error("Continue with checks and the exact child commit you reviewed. Compare again.");
     if (verified(op)) {
       const { parentTip } = tips(record, checkout);
       if (ancestor(record.folder, op.childTip, parentTip)) return complete(record, parentTip);
@@ -567,6 +579,6 @@ export async function integrate(action, input, { checkout, checkoutIdentity }) {
       if (op) return { state: "in-progress", operation: op };
       result = await prepare(record, checkout, { id: randomUUID(), action, attempt: 1 });
     }
-    return finish(record, checkout, result, checks);
+    return finish(record, checkout, result, input);
   });
 }

@@ -315,6 +315,121 @@ test("a moving parent bounds retries without reusing checks from a previous tip"
   assert.equal(git(folder, "log", "-1", "--format=%s"), "tax");
 });
 
+test("a roll-up reviewed in OpenCode pauses for review of a new combined commit", t => {
+  const { folder, git, child, commit, invoke } = project(t);
+  const original = commit(child.folder, "tax");
+  const ready = invoke("roll-up");
+  assert.equal(invoke("compare").supportsReviewedTip, true);
+  assert.throws(() => invoke("continue", { operation: ready.id, rebaseOnly: true }), /rebase state changed/);
+  const args = { operation: ready.id, reviewedTip: original };
+  assert.throws(() => invoke("continue", args), /Continue with checks/);
+  assert.throws(() => invoke("continue", { ...args, reviewedTip: child.baseCommit, checks }), /Compare again/);
+  const moving = [["git", "-C", folder, "commit", "--allow-empty", "-m", "sibling"]];
+  const retry = invoke("continue", { ...args, checks: moving });
+  assert.equal(retry.state, "needs-verification");
+  assert.notEqual(retry.childTip, original);
+  assert.equal(retry.parentTip, git(folder, "rev-parse", "HEAD"));
+  assert.equal(git(folder, "rev-parse", "HEAD^"), child.baseCommit);
+  const { operation } = invoke("compare");
+  assert.equal(operation.id, retry.id);
+  assert.throws(() => invoke("continue", { ...args, operation: retry.id, checks }), /Compare again/);
+  const rolled = invoke("continue", { operation: retry.id, reviewedTip: retry.childTip, checks });
+  assert.equal(rolled.state, "rolled-up");
+  assert.equal(rolled.head, retry.childTip);
+});
+
+test("three separate reviewed attempts pause before a fourth rebase", t => {
+  const { folder, child, commit, invoke, git } = project(t);
+  commit(child.folder, "tax");
+  let op = invoke("roll-up");
+  const moving = [["git", "-C", folder, "commit", "--allow-empty", "-m", "sibling"]];
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    assert.equal(op.state, "needs-verification");
+    assert.equal(op.attempt, attempt);
+    op = invoke("continue", { operation: op.id, reviewedTip: op.childTip, checks: moving });
+  }
+  assert.equal(op.state, "retry-limit");
+  assert.equal(op.attempt, 3);
+  const parentTip = git(folder, "rev-parse", "HEAD");
+  const next = invoke("continue", { operation: op.id, reviewedTip: op.childTip, checks });
+  assert.equal(next.state, "needs-verification");
+  assert.equal(next.attempt, 4);
+  assert.equal(next.parentTip, parentTip);
+});
+
+// Exercise the skill's decisions with the real helper and Core. No model or
+// provider is involved: the fixture supplies the resolution or pauses for input.
+function shop(t) {
+  const repo = project(t);
+  const { child, folder, git, commit } = repo;
+  const pricing = "exports.tax = price => price / 10;\n";
+  commit(child.folder, "pricing.cjs", pricing);
+  git(folder, "merge", "--ff-only", child.branch);
+  return { ...repo, pricing };
+}
+
+test("update resumes an interrupted API rename and tests both the renamed API and the receipt", t => {
+  const { folder, child, commit, git, invoke, options, pricing } = shop(t);
+  const receipt = "exports.receipt = price => `Tax: ${exports.tax(price)}`;\n";
+  commit(child.folder, "pricing.cjs", pricing + receipt);
+  const renamed = pricing.replace("exports.tax", "exports.salesTax");
+  const parentTip = commit(folder, "pricing.cjs", renamed);
+  const stopped = invoke("update");
+  assert.equal(stopped.state, "stopped");
+  execFileSync("hc", ["server", "stop"], options);
+  const { operation } = invoke("compare");
+  assert.equal(operation.id, stopped.id);
+  assert.equal(operation.action, "update");
+  assert.match(git(child.folder, "rebase", "--show-current-patch"), /exports.receipt/);
+  assert.match(git(child.folder, "diff", operation.base, operation.parentTip, "--"), /salesTax/);
+  writeFileSync(join(child.folder, "pricing.cjs"), renamed + receipt.replace("exports.tax", "exports.salesTax"));
+  git(child.folder, "add", "--", "pricing.cjs");
+  assert.equal(invoke("continue", { operation: operation.id, rebaseOnly: true }).state, "needs-verification");
+  const combined = invoke("compare");
+  assert.match(combined.rangeDiff, /pricing\.cjs/);
+  assert.match(combined.diff, /exports\.receipt.*exports\.salesTax/);
+  const result = invoke("continue", {
+    operation: combined.operation.id, reviewedTip: combined.operation.childTip,
+    checks: [["node", "-e", `const {salesTax, receipt} = require("./pricing.cjs");
+      if (salesTax(90) !== 9 || receipt(90) !== "Tax: 9") process.exit(1);`]],
+  });
+  assert.equal(result.state, "updated");
+  assert.equal(git(folder, "rev-parse", "HEAD"), parentTip);
+  assert.equal(readFileSync(join(folder, "pricing.cjs"), "utf8"), renamed);
+});
+
+test("an ambiguous discount rule can be demonstrated and left pending after a clean rebase", t => {
+  const { folder, child, commit, git, invoke, options } = shop(t);
+  commit(child.folder, "receipt.cjs", "module.exports = price => require('./pricing.cjs').tax(price);");
+  const parentTip = commit(folder, "checkout.cjs",
+    "module.exports = (price, discount) => require('./pricing.cjs').tax(price - discount);");
+  const ready = invoke("roll-up");
+  assert.equal(ready.state, "needs-verification");
+  const tax = file => Number(execFileSync(process.execPath, ["-e", `console.log(require('./${file}.cjs')(100, 10))`],
+    { ...options, cwd: child.folder }));
+  assert.equal(tax("checkout"), 9);
+  assert.equal(tax("receipt"), 10);
+  assert.equal(invoke("compare").operation.id, ready.id);
+  assert.equal(git(folder, "rev-parse", "HEAD"), parentTip);
+});
+
+test("clean replay with a failing receipt behaviour test leaves the parent unchanged", t => {
+  const { folder, child, commit, git, invoke, options } = shop(t);
+  commit(child.folder, "receipt.cjs", "module.exports = price => `Tax: ${require('./pricing.cjs').tax(price)}`;");
+  const check = ["node", "-e", `if (require("./receipt.cjs")(90) !== "Tax: 9") process.exit(1);`];
+  execFileSync(process.execPath, check.slice(1), { ...options, cwd: child.folder });
+  const parentTip = commit(folder, "pricing.cjs", "exports.tax = price => ({ amount: price / 10 });\n");
+  assert.equal(invoke("roll-up").state, "needs-verification");
+  const { operation } = invoke("compare");
+  const failed = invoke("continue", {
+    operation: operation.id, reviewedTip: operation.childTip, checks: [check],
+  });
+  assert.equal(failed.state, "verification-failed");
+  assert.equal(failed.checks[0].exit, 1);
+  assert.equal(git(folder, "rev-parse", "HEAD"), parentTip);
+  assert.equal(invoke("compare").operation.id, operation.id);
+});
+
 test("lost acknowledgement after the fast-forward reconciles even after more work on both sides", t => {
   const { root, child, parent, folder, git, invoke, commit, doc, options } = project(t);
   const tip = commit(child.folder, "tax");

@@ -289,7 +289,12 @@ exec node "$0.cjs" "$@"
         git("add", "tracked", "wip")
         git("commit", "-m", "Checkpoint")
         checkpoint = git("rev-parse", "HEAD")
-        rolled = integrate("continue", operation=waiting["id"], checks=[["test", "-f", "wip"], ["test", "-f", "tax"]])
+        checks = [["test", "-f", "wip"], ["test", "-f", "tax"]]
+        prepared = integrate("continue", operation=waiting["id"], reviewedTip=waiting["childTip"], checks=checks)
+        assert prepared["state"] == "needs-verification" and git("rev-parse", "HEAD") == checkpoint
+        comparison = integrate("compare")
+        assert comparison["operation"] == prepared and comparison["childTip"] != waiting["childTip"]
+        rolled = integrate("continue", operation=prepared["id"], reviewedTip=comparison["childTip"], checks=checks)
         assert rolled["state"] == "rolled-up" and rolled["parentTip"] == checkpoint, rolled
         assert git("rev-parse", "HEAD") == rolled["head"] and git("rev-parse", "HEAD^") == checkpoint
         assert (parent / "tax").read_text() == "tax" and (sibling / "local").read_text() == "keep this"
