@@ -113,7 +113,7 @@ async function sidebar(spaces, storage = new Map(), shared = new Map()) {
   }, { context });
   const mods = {
     "./picker.js": mock({ default: class {} }),
-    "gpui-kit": mock({ View: class {}, div: element, svg: element }),
+    "gpui-kit": mock({ View: class {}, div: element, svg: element, image: element }),
     "gpui-base": mock({ v_flex: element, h_flex: element,
       CalendarState: { new() {
         let day;
@@ -149,7 +149,7 @@ async function sidebar(spaces, storage = new Map(), shared = new Map()) {
   mods["./hints.js"] = new vm.SourceTextModule(await readFile(new URL("hints.js", source), "utf8"), { context });
   mods["./snooze-calendar.js"] = new vm.SourceTextModule(await readFile(new URL("snooze-calendar.js", source), "utf8"), { context });
   mods["./snooze.js"] = new vm.SourceTextModule(await readFile(new URL("snooze.js", source), "utf8"), { context });
-  for (const name of ["snooze-state.js", "roles.js"])
+  for (const name of ["snooze-state.js", "roles.js", "agent-appearance.js"])
     mods[`./${name}`] = new vm.SourceTextModule(await readFile(new URL(name, source), "utf8"), { context });
   mods["./definition.js"] = new vm.SourceTextModule(await readFile(new URL("definition.js", source), "utf8"), { context });
   mods["./projects.js"] = new vm.SourceTextModule(await readFile(new URL("projects.js", source), "utf8"), { context });
@@ -477,6 +477,58 @@ test("child worktrees follow the recorded parent, fold locally and reveal on sel
   const visible = restarted.view.grouped({}, false);
   assert.equal(visible[restarted.view.activeAt].attrs.id[0], "space-a");
   assert.ok(find(restarted.view.render(restarted.cx), "space-b"));
+});
+
+test("child rows keep progress details on hover and use the Agents spinner and blocked badge", async () => {
+  const space = { id: "tax", folder: "/repo/cart--tax" };
+  const app = await sidebar([space]);
+  const child = { space: space.id, folder: space.folder, identity: "child", name: "tax", branch: "cart--tax",
+    parentBranch: "cart", parentSpace: "p", lastRollUp: { state: "rolled-up", childTip: "tip" } };
+  app.shared.set("pbogut.projects.spaces", { tax: true });
+  app.shared.set("pbogut.projects.forks", { child });
+  app.view.git[JSON.stringify([null, space.folder])] = {
+    branch: child.branch, identity: child.identity, rolledUpTip: "tip", linked: true, repo: "repo",
+  };
+  const theme = { working: "blue", blocked: "red", ansi2: "green", dim: "dim" };
+  const render = () => {
+    const row = app.view.ordered()[0];
+    const element = app.view.row(row, theme);
+    const cells = element.nodes[0].nodes;
+    assert.ok(element.attrs.tooltip[0].includes(row.worktreeProgress));
+    assert.ok(!cells.some(cell => cell.nodes.includes(row.worktreeProgress)));
+    return cells.at(-1);
+  };
+  const tick = render();
+  assert.deepEqual(tick.nodes, ["✓"]);
+  assert.equal(tick.attrs.text_color[0], "green");
+  for (const state of ["rebasing", "verified", "stopped", "waiting-for-parent", "retry-limit",
+    "needs-verification", "verification-failed"]) {
+    child.operation = { state };
+    const icon = render();
+    if (["rebasing", "verified"].includes(state)) {
+      assert.equal(icon.attrs.spin[0], 900);
+      assert.equal(icon.attrs.text_color[0], "blue");
+    } else {
+      assert.deepEqual(icon.nodes, ["!"]);
+      assert.equal(icon.attrs.text_color[0], "red");
+    }
+  }
+  space.status = "working";
+  assert.equal(render().attrs.spin[0], 900);
+  space.status = "blocked";
+  assert.deepEqual(render().nodes, ["!"]);
+  space.status = "idle";
+  delete child.operation;
+  for (const state of ["opening", "starting", "failed"]) {
+    child.assignment = { state };
+    if (state === "failed") assert.deepEqual(render().nodes, ["!"]);
+    else assert.equal(render().attrs.spin[0], 900);
+  }
+  child.archived = { childTip: "tip" };
+  const archived = app.view.ordered()[0];
+  assert.equal(archived.indicator, undefined);
+  const name = app.view.row(archived, theme).nodes[0].nodes.find(cell => cell.nodes.includes("tax"));
+  assert.equal(name.attrs.text_color[0], "dim");
 });
 
 test("nested folds reveal the entire selected path and leave unrelated subtrees folded", async () => {

@@ -48,6 +48,7 @@ import SpacePicker from "./picker.js";
 import { configuredName, machinePaths, projectDefinition, readDefinition } from "./definition.js";
 import { projectLabel } from "./projects.js";
 import { available } from "./availability.js";
+import { status as agentStatus } from "./agent-appearance.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -112,21 +113,35 @@ const checkRollUp = `
   test -z "$changes"
 `;
 
+// Keep the specific reason in the tooltip. The row only shows the action needed.
+const operationProgress = {
+  "waiting-for-parent": ["Waiting for parent", "blocked"],
+  "retry-limit": ["Retry limit", "blocked"],
+  "needs-verification": ["Review and verify", "blocked"],
+  "verification-failed": ["Checks failed", "blocked"],
+  stopped: ["Needs you", "blocked"],
+  rebasing: ["Rebasing", "working"],
+  verified: ["Verified", "working"],
+};
+
 function progress(child, status, checkout) {
-  if (!child) return;
-  if (child.archived) return "Archived";
-  if (status === "blocked") return "Needs you";
-  if ([child.assignment, child.integration].some(job => ["occupied", "failed"].includes(job?.state))) return "Handoff failed";
-  if (status === "working") return "Working";
-  const state = child.operation?.state;
-  if (state) return ({
-    "waiting-for-parent": "Waiting for parent", "retry-limit": "Retry limit",
-    "needs-verification": "Review and verify", "verification-failed": "Checks failed",
-    stopped: "Needs you", rebasing: "Rebasing", verified: "Verified",
-  })[state];
-  if (child.assignment?.state === "opening") return "Setup";
-  if ([child.assignment, child.integration].some(job => job?.state === "starting")) return "Starting";
-  if (checkout?.rolledUpTip && checkout.rolledUpTip === rollUpTip(child)) return "Rolled up";
+  if (!child) return [];
+  if (child.archived) return ["Archived"];
+  if (status === "blocked") return ["Needs you", "blocked"];
+  const jobs = [child.assignment, child.integration];
+  if (jobs.some(job => ["occupied", "failed"].includes(job?.state))) return ["Handoff failed", "blocked"];
+  if (status === "working") return ["Working", "working"];
+  if (child.operation) return operationProgress[child.operation.state] ?? [];
+  if (child.assignment?.state === "opening") return ["Setup", "working"];
+  if (jobs.some(job => job?.state === "starting")) return ["Starting", "working"];
+  if (checkout?.rolledUpTip && checkout.rolledUpTip === rollUpTip(child)) return ["Rolled up", "rolled-up"];
+  return [];
+}
+
+function worktreeIndicator(t, status) {
+  return status === "rolled-up"
+    ? div().flex_none().text_size(12).text_color(t.ansi2).child("✓")
+    : agentStatus(t, { status }, true);
 }
 
 function worktreeTip({ worktree: child, snooze, g: git }, state) {
@@ -867,8 +882,8 @@ export default class Spaces extends View {
       moveSpaces(order, target);
     }
     return out.map((r, i) => {
-      const state = progress(r.worktree, r.w.status, r.checkout);
-      return { ...r, i, worktreeProgress: state, worktreeTip: worktreeTip(r, state) };
+      const [state, indicator] = progress(r.worktree, r.w.status, r.checkout);
+      return { ...r, i, indicator, worktreeProgress: state, worktreeTip: worktreeTip(r, state) };
     }).filter((r) => this.shown.has(r.w.id));
   }
 
@@ -1377,12 +1392,13 @@ export default class Spaces extends View {
   }
 
   // The full Git branch remains available on hover; only its display is shortened.
-  gitTail(g, t, showBranchTooltip, shownBranch) {
+  gitTail(g, t, showBranchTooltip, shownBranch, worktree) {
     const raw = g.branch ?? "(detached)";
     const branch = shortBranch(raw);
     return h_flex()
       .flex_auto()
-      .min_w(SIDE_MIN)
+      .min_w(worktree ? 0 : SIDE_MIN)
+      .overflow_hidden()
       .gap(5)
       .justify_end()
       .items_center()
@@ -1413,8 +1429,6 @@ export default class Spaces extends View {
     const on = this.isSelected(w);
     const branch = project && !worktree ? checkout?.branch : null;
     const name = worktree?.name ?? (branch ? shortBranch(branch) : this.name(w));
-    const state = row.worktreeProgress;
-    const rolledUp = state === "Rolled up";
     const nested = tree || project;
     const icon = this.icon(w, nested, t);
     const folded = this.childrenFolded.has(childrenKey);
@@ -1433,7 +1447,7 @@ export default class Spaces extends View {
       .on_mouse_down("right", () => this.menu(w))
       .child(
         h_flex()
-          .gap(9)
+          .gap(worktree ? 5 : 9)
           .items_center()
           .when(Boolean(nested), (el) =>
             el.pl(indent).child(svg(icon.svg).size(13).flex_none().text_color(t.dim)),
@@ -1442,18 +1456,17 @@ export default class Spaces extends View {
           .child(
             div()
               .flex_initial()
-              .min_w(SIDE_MIN)
+              .min_w(worktree ? 24 : SIDE_MIN)
               .truncate()
               .when(!tip, (el) => el.tooltip(branch ? `${branch}\n${w.folder}` : w.folder || w.name))
-              .text_color(t.foreground)
+              .text_color(worktree?.archived ? t.dim : t.foreground)
               .child(name),
           )
           .when(asleep, (el) => el.child(sleepIcon(t, 14)))
           .when(isSnoozed(snooze), (el) => el.child(snoozeClock(t, 13)))
           .when(snooze === RETURNED, (el) => el.child(returnBell(t, 13)))
-          .child(state ? div().flex_none().text_size(11)
-            .text_color(rolledUp ? t.ansi2 : t.muted).child(rolledUp ? `✓ ${state}` : state)
-            : g ? this.gitTail(g, t, !tip, branch ?? (tree && worktree?.branch)) : div().flex_1())
+          .child(g ? this.gitTail(g, t, !tip, branch ?? (tree && worktree?.branch), worktree) : div().flex_1())
+          .when(row.indicator, el => el.child(worktreeIndicator(t, row.indicator)))
           .when(childrenKey, el => el.child(
             h_flex()
               .id(`toggle-children-${w.id}`)
@@ -1527,9 +1540,10 @@ export default class Spaces extends View {
             .text_color(w.active ? t.foreground : t.muted)
             .child(String(i + 1)),
         )
-        .child(asleep
-          ? div().absolute().right(0).top(0).child(sleepIcon(t, 11))
-          : div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status)))
+        .when(asleep, el => el.child(div().absolute().right(0).top(0).child(sleepIcon(t, 11))))
+        .when(!asleep && row.indicator, el => el.child(worktreeIndicator(t, row.indicator)))
+        .when(!asleep && !row.indicator && !row.worktree?.archived, el =>
+          el.child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))))
         .when(isSnoozed(snooze), (el) => el.child(div().absolute().left(0).top(0).child(snoozeClock(t, 10))))
         .when(snooze === RETURNED, (el) =>
           el.child(div().absolute().left(0).top(0).child(returnBell(t, 10))),

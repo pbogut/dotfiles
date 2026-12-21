@@ -45,7 +45,7 @@ async function fixture(spaces, exec, readTextFile = async () => null, marked = O
   const modules = {
     "./picker.js": mock({ default: class {} }),
     "./snooze-calendar.js": mock({ default: class {} }),
-    "gpui-kit": mock({ View: class {}, div: element, svg: element }),
+    "gpui-kit": mock({ View: class {}, div: element, svg: element, image: element }),
     "gpui-base": mock({ v_flex: element, h_flex: element, Input: {}, InputState: {}, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } }),
     herdr: mock({
       spaces: () => spaces, panes: () => state.panes,
@@ -87,7 +87,7 @@ async function fixture(spaces, exec, readTextFile = async () => null, marked = O
   modules["./open-snooze.js"] = new vm.SourceTextModule(await readFile(new URL("open-snooze.js", source), "utf8"), { context });
   modules["./hints.js"] = new vm.SourceTextModule(await readFile(new URL("hints.js", source), "utf8"), { context });
   modules["./snooze.js"] = new vm.SourceTextModule(await readFile(new URL("snooze.js", source), "utf8"), { context });
-  for (const name of ["snooze-state.js", "roles.js"])
+  for (const name of ["snooze-state.js", "roles.js", "agent-appearance.js"])
     modules[`./${name}`] = new vm.SourceTextModule(await readFile(new URL(name, source), "utf8"), { context });
   const folders = new vm.SourceTextModule(await readFile(new URL("folders.js", source), "utf8"), { context });
   await folders.link(() => {});
@@ -232,7 +232,7 @@ test("the sidebar checks the last roll-up against the child checkout and its par
   const label = async (elapsed = 60_001) => {
     app.state.now += elapsed;
     await app.refresh();
-    return text(app.view.row(app.view.ordered()[0], {})).includes("✓ Rolled up");
+    return text(app.view.row(app.view.ordered()[0], {})).includes("✓");
   };
   publish({});
   assert.equal(await label(), false, "A fresh checkout has no roll-up");

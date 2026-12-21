@@ -462,15 +462,16 @@ Right-click a child or use the command palette. **Compare with parent** opens
 a read-only view in `less`. Press `q` to close it. **Update from parent** and
 **Roll up to parent** open `oc-integrate` in the child in Build mode, even if
 OpenCode defaults to Plan. Confirm the parent branch shown for a roll-up.
-The sidebar reports progress, including **Waiting for parent** when local
-work blocks the final fast-forward.
+The sidebar uses the Agents spinner while work is in progress and the **!**
+badge when work needs attention. Hover over the row for the status and reason,
+such as **Waiting for parent** when local work blocks the final fast-forward.
+Archived worktrees have dimmed names.
 
-After a successful roll-up, the sidebar shows a green **✓ Rolled up** while
-the child is clean, still at the rolled-up commit and its parent branch still
-contains that commit. Later parent commits keep the checkmark. New child
-commits, local edits or untracked files clear it on the next Git refresh.
-The child stays open and still blocks its own parent's integration until
-you archive it.
+A green **✓** means the child is clean and still at the commit Herdr rolled
+up. The parent branch must still contain that commit. Later parent commits
+keep the checkmark. New child commits, local edits or untracked files clear
+it on the next Git refresh. The child stays open and still blocks its parent's
+integration until you archive it.
 
 Continue in the integration tab if it is still open. After closing that tab,
 use **Resume child worktree operation** to open a fresh Build session for the
