@@ -403,10 +403,10 @@ test("a child commit made during verification cannot ride along on an earlier re
   assert.equal(invoke("compare").operation.state, "needs-verification");
 });
 
-test("siblings rebase and test together, then only the losing sibling rebases and tests again", async t => {
-  const { root, folder, git, commit, register, child, options, doc } = project(t);
-  const sibling = register("receipt");
-  const children = [child, sibling];
+for (const nested of [false, true]) test(`siblings rebase and test together, then only the losing sibling retries (nested: ${nested})`, async t => {
+  const { root, parent, git, commit, register, child, options, doc, invoke } = project(t);
+  const folder = nested ? child.folder : parent.folder;
+  const children = nested ? [register("fee", child), register("receipt", child)] : [child, register("receipt")];
   for (const c of children) commit(c.folder, c.name);
   const initial = commit(folder, "discount");
   const barrier = join(root, "barrier");
@@ -416,15 +416,15 @@ branch=$(git branch --show-current)
 name=\${branch##*--}
 marker="$HOME/$1-$name"
 git rev-parse HEAD >> "$marker"
-peer=tax
-if [ "$name" = tax ]; then peer=receipt; fi
+peer=receipt
+if [ "$name" = receipt ]; then peer=${children[0].name}; fi
 for i in $(seq 1 200); do
   if [ -f "$HOME/$1-$peer" ]; then exit 0; fi
   sleep 0.02
 done
 exit 3
 `, { mode: 0o700 });
-  writeFileSync(join(folder, ".git/hooks/pre-rebase"), '#!/bin/sh\nexec "$HOME/barrier" rebase\n', { mode: 0o700 });
+  writeFileSync(join(parent.commonDir, "hooks/pre-rebase"), '#!/bin/sh\nexec "$HOME/barrier" rebase\n', { mode: 0o700 });
   const results = await Promise.all(children.map(async c => {
     const { stdout } = await promisify(execFile)(process.execPath, [script, "roll-up",
       JSON.stringify({ checks: [[barrier, "test"]] })], { ...options, cwd: c.folder });
@@ -437,6 +437,14 @@ exit 3
   assert.equal(second.attempt, 2);
   assert.equal(git(folder, "rev-parse", "HEAD"), second.head);
   assert.equal(git(folder, "rev-parse", "HEAD^^"), initial);
+  if (nested) {
+    assert.equal(git(parent.folder, "rev-parse", "HEAD"), parent.head);
+    assert.deepEqual(invoke("compare").blockingChildren.sort(), children.map(c => c.branch).sort());
+    invoke("archive", {}, children[0]);
+    assert.throws(() => invoke("roll-up"), /tax--receipt/);
+    invoke("archive", {}, children[1]);
+    assert.equal(invoke("roll-up", { checks }).head, second.head);
+  }
   const { forks } = doc().value;
   for (const c of children) {
     const rolled = forks[c.id].lastRollUp;

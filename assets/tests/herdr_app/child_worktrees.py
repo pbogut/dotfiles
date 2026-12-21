@@ -308,11 +308,9 @@ exec node "$0.cjs" "$@"
         wait(lambda: any(row["id"] == space(child)["id"] and not row.get("worktreeProgress") for row in rows(viewer)),
              "The sidebar clears the waiting operation")
 
-        def row(path, client=viewer):
+        def row(path):
             target = space(path)["id"]
-            if client is host:
-                target = target.split("/")[-1]
-            return next((r for r in rows(client) if r["id"] == target), {})
+            return next((r for r in rows(viewer) if r["id"] == target), {})
 
         def lifecycle(path, action):
             ui("do", f"pbogut-tabs.child-{action}@" + space(path)["id"])
@@ -337,6 +335,31 @@ exec node "$0.cjs" "$@"
             assert link["parentFolder"] == str(source) and link["parentBranch"] == source.name
             assert link["baseCommit"] == rolled["head"]
         assert len({space(p)["id"] for p in (parent, child, grandchild, leaf)}) == 4
+        old_space = space(grandchild)["id"]
+        close(grandchild)
+        wait(lambda: row(leaf).get("depth") == 0 and space(leaf)["id"] in hints(viewer),
+             "The leaf is reachable without its immediate parent")
+        assert integrate("compare")["blockingChildren"] == [grandchild.name]
+        ui("do", "pbogut-tabs.go-to-parent@" + space(leaf)["id"])
+        wait(lambda: tabs(grandchild) == ["shell"] and row(leaf).get("depth") == 3,
+             "Reopening an intermediate project repairs both links")
+        assert space(grandchild)["id"] != old_space and space(grandchild)["active"]
+        if not machine:
+            ui("do", "pbogut-keys.snooze-current")
+            wait(lambda: "pbogut-spaces" in ui("status")["overlays"], "Snooze intermediate project")
+            keys("f", "c")
+            wait(lambda: tabs(grandchild) == ["Suspended"] and row(leaf).get("depth") == 0
+                 and space(leaf)["id"] in hints(viewer), "Suspending a parent leaves the leaf accessible")
+            assert integrate("compare")["blockingChildren"] == [grandchild.name]
+            ui("do", "pbogut-tabs.go-to-parent@" + space(leaf)["id"])
+            wait(lambda: space(grandchild)["active"], "Select the suspended intermediate project")
+            assert tabs(grandchild) == ["Suspended"]
+            ui("do", "pbogut-tabs.unsnooze")
+            wait(lambda: row(leaf).get("depth") == 3, "Restore the nested group")
+            ui("do", "pbogut-tabs.wake")
+            wait(lambda: tabs(grandchild) == ["shell"], "Restore the intermediate shell")
+        ui("do", "space.select", "--id", space(leaf)["id"])
+        wait(lambda: space(leaf)["active"], "Return to the leaf")
         ui("do", "pbogut-tabs.go-to-parent")
         wait(lambda: space(grandchild)["active"], "Go to parent moves exactly one level")
         for path in (grandchild, child, parent):
@@ -363,6 +386,12 @@ exec node "$0.cjs" "$@"
             lifecycle(path, "reopen")
             assert integrate("compare", target)["blockingChildren"] == [path.name]
             lifecycle(path, "archive")
+        close(grandchild)
+        ui("do", "pbogut-tabs.go-to-parent@" + space(leaf)["id"])
+        wait(lambda: tabs(grandchild) == ["shell"] and row(leaf).get("depth") == 3
+             and row(grandchild).get("worktreeProgress") == "Archived",
+             "Opening the archived project keeps its status and both links")
+        assert not integrate("compare")["blockingChildren"]
         ui("do", "space.select", "--id", space(child)["id"])
         wait(lambda: space(child)["active"], "Return to the first child")
         assert not ui("status")["errors"]
