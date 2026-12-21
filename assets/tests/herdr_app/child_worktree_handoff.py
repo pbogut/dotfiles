@@ -209,6 +209,8 @@ def main(root):
             request = json.loads(reply.stdout)
             assert json.loads(duplicate.stdout)["id"] == request["id"]
             assert json.loads(delegate(task).stdout)["id"] == request["id"]
+            assignments = Path(host["XDG_STATE_HOME"]) / "herdr-app/assignments"
+            assert [path.name for path in assignments.iterdir()] == [request["id"]]
             assert delegate({**task, "task": "Different work"}).returncode
             wait((home / "failure").exists, "Setup failed on the remote checkout")
             assert "setup" in tabs(child) and not prompts() and ui("status")["space"] == focus

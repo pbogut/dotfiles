@@ -121,10 +121,14 @@ export async function handleFork(command, documents, background = false) {
     throw new Error(`Another worktree already uses this folder: ${existing.folder}. Choose a different name.`);
   if (existing?.id !== request.reopen) throw new Error(changed);
   if (!existing) {
-    existing = await git("prepare", JSON.stringify({ parent, name }));
-    // Reserve the destination on the owning Core before Git can change it.
-    // A competing client may have won since the preview or during a version retry.
-    await documents.sync(on, value => reserveChild(value, parent, existing, parentSpace));
+    // A rebase can start and finish between two Core reads. Validate the
+    // preview against Git inside each version attempt, before reserving it.
+    await documents.sync(on, async value => {
+      requireParent(value, parent, parentSpace);
+      if (forkRecords(value).some(f => f.folder === parent.prefix + name)) throw new Error(changed);
+      existing = await git("prepare", JSON.stringify({ parent, name }));
+      reserveChild(value, parent, existing, parentSpace);
+    });
   }
   const fork = await git("create", JSON.stringify({ parent, name, existing }));
   if (fork.assignment && !fork.assignment.task) fork.assignment.state = "created";

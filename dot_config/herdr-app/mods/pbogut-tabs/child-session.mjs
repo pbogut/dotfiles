@@ -12,7 +12,7 @@ const name = "pbogut-projects";
 const state = () => join(process.env.XDG_STATE_HOME || join(process.env.HOME, ".local/state"), "herdr-app/assignments");
 const hash = text => createHash("sha256").update(text).digest("hex");
 
-async function change(update) {
+async function change(update, onConflict) {
   for (let attempt = 0; attempt < 5; attempt++) {
     const { value, version } = await core("doc.get", { name });
     const result = await update(value ?? {});
@@ -22,6 +22,7 @@ async function change(update) {
       return result;
     } catch (error) {
       if (error.kind !== "conflict") throw error;
+      onConflict?.(result);
     }
   }
   throw new Error("Project settings kept changing. Try again.");
@@ -61,7 +62,7 @@ export async function delegate(input, parent, prepare, verifyReceipt) {
   // with the private task until the new session has inherited them.
   const policy = { agent: session.agent, permissions: session.permissions };
   const text = JSON.stringify({ task, purpose, context, policy });
-  let result, record;
+  let result;
   await change(value => {
     if (!value.projects?.[parentSpace] || value.suspended?.[parentSpace])
       throw new Error("Open and wake the parent project before delegating.");
@@ -78,19 +79,19 @@ export async function delegate(input, parent, prepare, verifyReceipt) {
     }
     if (head !== parent.head || parentBranch !== parent.branch)
       throw new Error("The parent changed. Preview the destination again.");
-    if (!record) {
-      record = prepare({ parent, name: suffix });
-      if (task) {
-        mkdirSync(state(), { mode: 0o700, recursive: true });
-        writeFileSync(join(state(), record.id), text, { mode: 0o600, flag: "wx" });
-      }
-    }
+    const record = prepare({ parent, name: suffix });
     result = { ...record, parentSpace, parentProject, purpose,
       assignment: { source, terminal, digest, fileHash: hash(text), task: !!task, state: "queued" } };
     reserveChild(value, parent, result, parentSpace);
+    if (task) {
+      mkdirSync(state(), { mode: 0o700, recursive: true });
+      writeFileSync(join(state(), record.id), text, { mode: 0o600, flag: "wx" });
+    }
     return result;
+  }, rejected => {
+    // Only a confirmed version conflict proves Core did not take this file.
+    if (task) rmSync(join(state(), rejected.id), { force: true });
   });
-  if (record && result.id !== record.id && task) rmSync(join(state(), record.id), { force: true });
   const { id, folder, branch, baseCommit, assignment } = result;
   return { id, folder, branch, baseCommit, state: assignment.state, session: assignment.session };
 }

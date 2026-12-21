@@ -45,9 +45,11 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
       }
       async sync(on, change) {
         const key = "pbogut.projects.forks";
-        const value = { forks: translate("forks", persisted.get(key), on, null), pendingForks: creation.pendingForks,
+        const forks = persisted.get(key), pending = creation.pendingForks;
+        const value = { forks: translate("forks", forks, on, null), pendingForks: pending,
           projects: translate("projects", persisted.get("pbogut.projects.spaces"), on, null) };
-        change?.(value);
+        if (change) await change(value);
+        if (creation.pendingForks !== pending || persisted.get(key) !== forks) return this.sync(on, change);
         creation.pendingForks = structuredClone(value.pendingForks);
         persisted.set(key, { ...persisted.get(key), ...translate("forks", value.forks, null, on) });
         return value;
@@ -707,7 +709,7 @@ test("a failed space launch keeps the verified child worktree and retries with t
   assert.equal(preview.space, linked.space);
   app.creation.fork = action => {
     assert.equal(action, "prepare");
-    app.persisted.get("pbogut.projects.forks").uuid.operation = { action: "update" };
+    app.persisted.set("pbogut.projects.forks", { uuid: { ...linked, operation: { action: "update" } } });
     return { id: "another", folder: child.folder + "--next", branch: child.branch + "--next" };
   };
   await app.command(`create-child-worktree@${encodeURIComponent(JSON.stringify({ ...preview, name: "next" }))}`);

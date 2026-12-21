@@ -118,7 +118,7 @@ export class MachineDocument {
         value.busy = { ...value.busy };
         delete value.busy[id];
       }
-      change?.(value);
+      if (change) await change(value);
       let version = current.version;
       if (!equal(value, core)) {
         const reply = await request({ on: this.on, version, value });

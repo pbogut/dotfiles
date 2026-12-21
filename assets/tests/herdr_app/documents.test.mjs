@@ -27,6 +27,7 @@ async function client(core, on = null) {
     },
     exec: async (cmd, [script, ...args]) => {
       if (cmd === "/home/.scripts/herdr-app-child-worktree") {
+        if (script === "prepare") return machine.prepare(JSON.parse(args[0]));
         assert.equal(script, "inspect");
         return { code: 0, stdout: JSON.stringify(machine.checkout) };
       }
@@ -62,7 +63,9 @@ async function client(core, on = null) {
   const documents = new main.namespace.default(activity);
   documents.documents.set(on, doc);
   const attach = () => links.namespace.attachWorktree(space, { home: "/home" }, documents);
-  return { connect, doc, attach, shared, activity, space, machine, Main: main.namespace.default };
+  const create = request => links.namespace.handleFork(
+    `create-child-worktree@${encodeURIComponent(JSON.stringify(request))}`, documents);
+  return { connect, doc, attach, create, shared, activity, space, machine, Main: main.namespace.default };
 }
 
 test("worktree links survive both orders of project and layout updates", async () => {
@@ -164,6 +167,30 @@ test("a stale write merges changes and preserves the machine's other settings", 
   assert.equal(viewer.shared.get(fields.assignments)['[null,"/git"]'], "personal");
   assert.equal(viewer.shared.get(fields.keepAwake)['["box","/work"]'], true);
   assert.equal(core.version, 2);
+});
+
+test("a completed parent rebase between reservation attempts invalidates the original preview", async () => {
+  const parent = { identity: "child", folder: "/project", prefix: "/cart--tax--", commonDir: "/.bare",
+    branch: "cart--tax", head: "before" };
+  const fork = { ...parent, id: "uuid", space: "s1", parentSpace: "root" };
+  const core = { version: 1, value: { projects: { s1: true }, forks: { uuid: fork } } };
+  const host = await client(core), viewer = await client(core, "box");
+  await Promise.all([host.doc.sync(), viewer.doc.sync()]);
+  let attempts = 0;
+  host.machine.prepare = async request => {
+    assert.deepEqual(request.parent, parent);
+    if (++attempts === 2) return { code: 1, stderr: "The parent changed." };
+    await viewer.doc.sync(true, value => {
+      value.forks.uuid = { ...value.forks.uuid, lastUpdate: { childTip: "after" } };
+    });
+    const proposal = { id: "new", folder: parent.prefix + "rate", branch: "cart--tax--rate",
+      commonDir: parent.commonDir, parentIdentity: parent.identity, baseCommit: parent.head };
+    return { code: 0, stdout: JSON.stringify(proposal) };
+  };
+  await assert.rejects(host.create({ space: "s1", machine: null, parent, name: "rate" }), /parent changed/);
+  assert.equal(attempts, 2);
+  assert.equal(core.value.forks.uuid.lastUpdate.childTip, "after");
+  assert.equal(core.value.pendingForks, undefined);
 });
 
 test("events during a write only trigger another read for a newer Core version", async () => {
