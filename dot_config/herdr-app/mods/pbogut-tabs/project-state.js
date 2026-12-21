@@ -23,7 +23,8 @@ export function parentOf(record) {
   };
 }
 
-export function requireParent(value, parent) {
+export function requireParent(value, parent, space) {
+  if (space && !value.projects?.[space]) throw new Error("Open the parent project before creating a child.");
   const same = f => f.folder === parent.folder || (parent.identity && f.identity === parent.identity) ||
     (parent.commonDir && f.commonDir === parent.commonDir && f.branch === parent.branch);
   const matches = Object.values(value.forks ?? {}).filter(same);
@@ -35,13 +36,15 @@ export function requireParent(value, parent) {
     throw new Error(`The registered parent worktree or branch changed. Check ${parent.folder}.`);
   if (record.archived) throw new Error(`Reopen ${record.branch} before using it as a parent.`);
   if (record.operation) throw new Error(`Finish the pending ${record.operation.action} in ${record.branch} first.`);
+  if (space && record.space !== space)
+    throw new Error("Wait for this child worktree to reconnect to its project space.");
   return record;
 }
 
 export const forkRecords = value => [...Object.values(value.forks ?? {}), ...Object.values(value.pendingForks ?? {})];
 
-export function reserveChild(value, parent, record) {
-  requireParent(value, parent);
+export function reserveChild(value, parent, record, space) {
+  requireParent(value, parent, space);
   if (forkRecords(value).some(f => f.folder === record.folder ||
       (f.commonDir === record.commonDir && f.branch === record.branch)))
     throw new Error("The child worktree list changed. That folder or branch is already reserved.");

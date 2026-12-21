@@ -8,7 +8,9 @@ fi
 
 if [[ ${1:-} == --compare-child ]]; then
 	"$HOME/.scripts/herdr-app-child-worktree" compare |
-		jq -r '"\(.branch) → \(.parentBranch)\nBase: \(.base)\n\nCommits", .commits[],
+		jq -r '"\(.branch) → \(.parentBranch)\nBase: \(.base)",
+			(if .archived then "Archived" else empty end),
+			(.blockingChildren[]? | "Blocked by: \(.)"), "\nCommits", .commits[],
 			"\nLocal changes", (.tracked[] | "\(.status) \(.path | @json)"),
 			"\nUntracked files", (.untracked[] | @json), "\nCommitted changes", .diff' |
 		LESSSECURE=1 less -+F -+R

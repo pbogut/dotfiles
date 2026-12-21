@@ -45,6 +45,18 @@
       "words": "cancel update roll up to parent"
     },
     {
+      "command": "pbogut-tabs.child-archive",
+      "group": "Space",
+      "title": "Archive child worktree",
+      "words": "finish integrated child"
+    },
+    {
+      "command": "pbogut-tabs.child-reopen",
+      "group": "Space",
+      "title": "Reopen child worktree",
+      "words": "reactivate archived child"
+    },
+    {
       "command": "pbogut-tabs.reload-project",
       "group": "Space",
       "title": "Reload project config",

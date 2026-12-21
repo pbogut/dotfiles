@@ -174,15 +174,18 @@ export default class SpaceMenu {
         : []),
       ...(project && fork && !asleep ? [
         ["Compare with parent", `pbogut-tabs.child-compare@${id}`, {}, "git-branch"],
-        ...(fork.operation ? [
+        ...(fork.archived ? [
+          ["Reopen child worktree", `pbogut-tabs.child-reopen@${id}`, {}, "git-branch"],
+        ] : fork.operation ? [
           ["Resume child worktree operation", `pbogut-tabs.child-resume@${id}`, {}, "git-branch"],
           ["Abort child worktree operation", `pbogut-tabs.child-abort@${id}`, {}, "x"],
         ] : [
           ["Update from parent", `pbogut-tabs.child-update@${id}`, {}, "git-branch"],
           [`Roll up to parent · ${fork.parentBranch}`, `pbogut-tabs.child-roll-up@${id}`, {}, "git-branch"],
+          ["Archive child worktree", `pbogut-tabs.child-archive@${id}`, {}, "git-branch"],
         ]),
       ] : []),
-      ...(project && !fork && this.projectGit
+      ...(project && !fork?.archived && !fork?.operation && this.projectGit
         ? [["New child worktree", `pbogut-tabs.new-child-worktree@${id}`, {}, "git-branch"]]
         : []),
       ...(this.git

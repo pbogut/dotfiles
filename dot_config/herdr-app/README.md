@@ -366,7 +366,13 @@ own project space and runs the normal setup and configured tabs on the
 parent's machine. That machine needs Git, Node, `getconf`, `flock` and
 `~/.scripts/herdr-app-child-worktree`. Herdr checks filesystem limits before
 reserving the name. Shorten it if the folder or Git ref would be too long.
-Create additional children from the parent worktree.
+
+You can run **New child worktree** in any active child. For example, creating
+`round` in `feature/cart--tax-rate` gives you `feature/cart--tax-rate--round`.
+All three checkouts are siblings on disk. Each has its own project space.
+Herdr records the immediate parent on Core. If a folder or branch is already
+reserved by another parent, choose a different name. Project scripts handle
+Docker setup for each checkout.
 
 If creation, opening the space or setup fails, choose **New child worktree** on the
 parent and enter the same name. **Retry** resumes an interrupted creation
@@ -499,13 +505,17 @@ creations. A closed, suspended, snoozed or rolled-up child still blocks its
 parent's update or roll-up. You can keep editing and comparing the parent.
 
 To finish a child, first integrate its commits into its immediate parent.
-Then run `herdr-app-child-worktree archive` in the clean child checkout.
+Then choose **Archive child worktree** in its sidebar menu or the palette,
+or run `herdr-app-child-worktree archive` in the clean child checkout.
 This records both tips on Core and leaves the branch, checkout and tabs in
-place. Each roll-up and archive affects one level only.
+place. Each roll-up and archive affects one level only. For example, roll
+`round` into `tax-rate`, archive `round`, then roll `tax-rate` into `cart`.
 
-Run `herdr-app-child-worktree reopen` in the archived checkout to make it
-active again. Reopen its parent first if needed. If a rebase changed the
-recorded history, leave the old checkout archived and start a fresh child.
+Opening the project again keeps its archive status. Choose **Reopen child
+worktree** or run `herdr-app-child-worktree reopen` in the archived checkout
+to make it active again. Reopen its parent first if needed. If a rebase
+changed the recorded history, leave the old checkout archived and start
+a fresh child.
 
 Commit the intended changes first and keep the child clean. Only use this
 workflow on private branches. The helper checks locally known upstream and

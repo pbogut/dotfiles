@@ -1,9 +1,8 @@
 import { appHome, exec, home, openOverlay, run, shared, spaces, terminals } from "herdr";
 import { folderKey, isProject, machinePaths } from "./project.js";
-import { bareId, fields, translate } from "./project-state.js";
+import { bareId, fields, forkRecords, parentOf, requireLeaf, requireParent, reserveChild, translate } from "./project-state.js";
 
 const changed = "The child worktree list changed. Reopen New child worktree to check the destination.";
-const records = value => [...Object.values(value.forks ?? {}), ...Object.values(value.pendingForks ?? {})];
 const openProject = project => run(`pbogut-tabs.project@${encodeURIComponent(JSON.stringify(project))}`);
 
 async function helper(paths, on, cwd, ...args) {
@@ -12,13 +11,6 @@ async function helper(paths, on, cwd, ...args) {
   });
   if (result.code !== 0) throw new Error(result.stderr.trim() || "Child worktree helper failed.");
   return JSON.parse(result.stdout);
-}
-
-function parentOf(record) {
-  return {
-    identity: record.parentIdentity, commonDir: record.commonDir,
-    branch: record.parentBranch, folder: record.parentFolder,
-  };
 }
 
 function sameCheckout(record, checkout) {
@@ -80,6 +72,7 @@ export async function acceptAssignment(on, record, documents) {
     const pending = value.pendingForks?.[record.folder];
     claimed = pending?.id === record.id && pending.assignment?.state === "queued";
     if (!claimed) return;
+    requireParent(value, parentOf(pending));
     value.pendingForks = { ...value.pendingForks, [record.folder]: {
       ...pending, assignment: { ...pending.assignment, state: "opening" },
     } };
@@ -104,13 +97,14 @@ export async function handleFork(command, documents, background = false) {
   const paths = await machinePaths(on, exec, { home: home(), appHome: appHome() });
   const git = (...args) => helper(paths, on, space.folder, ...args);
   const parent = request ? request.parent : await git("inspect");
-  const known = records(await documents.sync(on));
+  const value = await documents.sync(on);
+  const known = forkRecords(value);
   if ((request && request.machine !== on) ||
       !spaces().some(s => s.id === space.id && s.folder === space.folder && (s.machine ?? null) === on &&
         isProject(s, shared(fields.projects))))
     throw new Error("The project closed or moved.");
-  if (known.some(f => f.folder === parent.folder || f.identity === parent.identity))
-    throw new Error("Create additional child worktrees from the parent worktree.");
+  const parentSpace = bareId(space.id, on);
+  requireParent(value, parent, parentSpace);
   if (!request) {
     const children = known.filter(f => f.parentIdentity === parent.identity && f.parentBranch === parent.branch)
       .map(({ id, name, identity, baseCommit }) => ({ id, name, pending: identity ? null : baseCommit }));
@@ -123,31 +117,31 @@ export async function handleFork(command, documents, background = false) {
 
   const name = request.name;
   let existing = known.find(f => f.folder === parent.prefix + name);
+  if (existing && (existing.parentIdentity !== parent.identity || existing.parentBranch !== parent.branch))
+    throw new Error(`Another worktree already uses this folder: ${existing.folder}. Choose a different name.`);
   if (existing?.id !== request.reopen) throw new Error(changed);
   if (!existing) {
     existing = await git("prepare", JSON.stringify({ parent, name }));
     // Reserve the destination on the owning Core before Git can change it.
     // A competing client may have won since the preview or during a version retry.
-    await documents.sync(on, value => {
-      if (records(value).some(f => f.folder === existing.folder)) throw new Error(changed);
-      value.pendingForks = { ...value.pendingForks, [existing.folder]: existing };
-    });
+    await documents.sync(on, value => reserveChild(value, parent, existing, parentSpace));
   }
   const fork = await git("create", JSON.stringify({ parent, name, existing }));
   if (fork.assignment && !fork.assignment.task) fork.assignment.state = "created";
   if (!existing.identity) {
     await documents.sync(on, value => {
+      requireParent(value, parent);
       if (value.pendingForks?.[fork.folder]?.id !== fork.id || !fork.identity) throw new Error(changed);
       value.pendingForks = { ...value.pendingForks };
       delete value.pendingForks[fork.folder];
       value.forks = {
         ...value.forks,
-        [fork.id]: { ...fork, parentProject: folderKey(space.folder), parentSpace: bareId(space.id, on) },
+        [fork.id]: { ...fork, parentProject: folderKey(space.folder), parentSpace },
       };
     });
   }
   const project = { machine: on, folder: fork.folder, label: fork.branch };
-  if (fork.assignment?.task && fork.assignment.state !== "sent") project.assignment = fork.id;
+  if (!fork.archived && fork.assignment?.task && fork.assignment.state !== "sent") project.assignment = fork.id;
   if (background) project.background = true;
   openProject(project);
 }
@@ -182,6 +176,28 @@ export async function childAction(command, space, documents, available) {
     return;
   }
   const op = record.operation;
+  requireLeaf(value, record);
+  if (action === "child-archive" || action === "child-reopen") {
+    const archive = action === "child-archive";
+    if (op) throw new Error("Finish or abort the pending operation first.");
+    if (archive === !!record.archived || (child && child !== record.id))
+      throw new Error("Check the child worktree and its archive status.");
+    if (!child) {
+      openOverlay({
+        mod: "confirm", kind: "dialog", width: 480, height: 190,
+        props: {
+          title: `${archive ? "Archive" : "Reopen"} ${record.name}?`,
+          detail: archive
+            ? `Allow ${record.parentBranch} to integrate once all children are archived. Keep this checkout and its tabs.`
+            : `Make ${record.branch} active again. This blocks integration of ${record.parentBranch}.`,
+          command: { name: `pbogut-tabs.${action}@${space.id}@@${record.id}` },
+        },
+      });
+      return;
+    }
+    return helper(paths, on, record.folder, archive ? "archive" : "reopen", JSON.stringify({ child }));
+  }
+  if (record.archived) throw new Error(`Reopen ${record.branch} before integrating it.`);
   if (action === "child-abort") {
     if (!op) throw new Error("No pending operation to abort.");
     if (!operation) {

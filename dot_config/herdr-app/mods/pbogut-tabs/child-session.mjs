@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "no
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { core } from "./recovery.mjs";
+import { requireLeaf } from "./project-state.js";
 
 const name = "pbogut-projects";
 const state = () => join(process.env.XDG_STATE_HOME || join(process.env.HOME, ".local/state"), "herdr-app/assignments");
@@ -116,6 +117,7 @@ function target(value, term, folder) {
 }
 
 function validRequest(record, request, comparison) {
+  if (record.archived || comparison.archived) throw new Error(`Reopen ${record.branch} first.`);
   if (record.id !== request.child || record.branch !== comparison.branch ||
       record.parentBranch !== comparison.parentBranch || record.parentBranch !== request.parent ||
       record.operation?.id !== request.operation || comparison.operation?.id !== request.operation ||
@@ -144,6 +146,7 @@ export async function launch(request, comparison) {
   if (!assignment && !["update", "roll-up"].includes(request.action)) throw new Error("Unknown child worktree action.");
   const job = await change(async value => {
     const record = target(value, term, process.cwd());
+    if (!assignment) requireLeaf(value, record);
     validRequest(record, request, comparison);
     const previous = record[key];
     if (assignment && (!previous?.task || previous.state === "sent"))
@@ -219,8 +222,10 @@ export async function deliver(sessionID, compare) {
     return term;
   };
   const term = await verify();
-  const record = target((await core("doc.get", { name })).value, term, process.cwd());
+  const { value } = await core("doc.get", { name });
+  const record = target(value, term, process.cwd());
   const key = record.assignment?.session === sessionID ? "assignment" : "integration";
+  if (key === "integration") requireLeaf(value, record);
   const job = record[key];
   if (job?.session !== sessionID || job.owner !== terminal || job.tab !== term.labels["herdr.tab"])
     throw new Error("The requested child session changed.");

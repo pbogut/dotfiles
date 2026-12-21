@@ -76,7 +76,7 @@ exec node "$0.cjs" "$@"
         index = next((i for i, row in enumerate(visible) if row["id"] == parent_id), None)
         if index is None:
             return False
-        group = visible[index + 1:index + 3]
+        group = [r for r in visible[index + 1:] if r.get("depth") == 1][:2]
         return ([row["tree"] for row in group] == ["├─", "└─"] and
                 {row["id"]: row.get("childName") for row in group} == children and
                 all("cart" in row.get("worktreeSearchText", "") for row in group))
@@ -129,8 +129,8 @@ exec node "$0.cjs" "$@"
         wait(lambda: tabs(parent) == ["shell"], "Parent project opens")
         original = space(parent)["id"]
 
-        def create_child(name):
-            ui("do", "pbogut-tabs.new-child-worktree@" + original)
+        def create_child(name, source=original):
+            ui("do", "pbogut-tabs.new-child-worktree@" + source)
             wait(lambda: "pbogut-projects" in ui("status")["overlays"], "New child worktree opens the prompt")
             enter(name)
 
@@ -272,10 +272,10 @@ exec node "$0.cjs" "$@"
             wait(lambda: nested(viewer, reopened, children), "Switching back restores the original group")
         # Exercise the helper in the actual linked checkouts with both projects
         # open. Core publishes progress under bare IDs even on the remote host.
-        def integrate(action, **args):
+        def integrate(action, cwd=child, **args):
             output = subprocess.check_output(
                 ["node", str(ROOT / "dot_scripts/executable_herdr-app-child-worktree"), action, json.dumps(args)],
-                env=env, cwd=child, timeout=15, text=True)
+                env=env, cwd=cwd, timeout=15, text=True)
             return json.loads(output)
 
         git("config", "user.name", "Test")
@@ -307,6 +307,64 @@ exec node "$0.cjs" "$@"
              "The viewing client receives the roll-up from the owning Core")
         wait(lambda: any(row["id"] == space(child)["id"] and not row.get("worktreeProgress") for row in rows(viewer)),
              "The sidebar clears the waiting operation")
+
+        def row(path, client=viewer):
+            target = space(path)["id"]
+            if client is host:
+                target = target.split("/")[-1]
+            return next((r for r in rows(client) if r["id"] == target), {})
+
+        def lifecycle(path, action):
+            ui("do", f"pbogut-tabs.child-{action}@" + space(path)["id"])
+            wait(lambda: "confirm" in ui("status")["overlays"], f"Confirm {action} in {path.name}")
+            keys("Return")
+            wait(lambda: (row(path).get("worktreeProgress") == "Archived") == (action == "archive"),
+                 f"Sidebar reflects {action} in {path.name}")
+
+        # A child can itself be a parent, with uncommitted changes left in place.
+        grandchild = repo / f"{child.name}--round"
+        leaf = repo / f"{grandchild.name}--cents"
+        for depth, source, target in [(2, child, grandchild), (3, grandchild, leaf)]:
+            (source / "draft").write_text("private")
+            create_child(target.name.split("--")[-1], space(source)["id"])
+            wait(lambda: tabs(target) == ["shell"] and row(target).get("depth") == depth,
+                 f"Independent project at depth {depth}")
+            assert space(target)["machine"] == machine and space(target)["active"]
+            assert not (target / "draft").exists() and (source / "draft").read_text() == "private"
+            (source / "draft").unlink()
+            link, = [f for f in records(env) if f["folder"] == str(target)]
+            assert link["parentSpace"] == space(source)["id"].split("/")[-1]
+            assert link["parentFolder"] == str(source) and link["parentBranch"] == source.name
+            assert link["baseCommit"] == rolled["head"]
+        assert len({space(p)["id"] for p in (parent, child, grandchild, leaf)}) == 4
+        ui("do", "pbogut-tabs.go-to-parent")
+        wait(lambda: space(grandchild)["active"], "Go to parent moves exactly one level")
+        for path in (grandchild, child, parent):
+            ui("do", "space.select", "--id", space(path)["id"])
+            wait(lambda: space(path)["active"], "Focus the parent to fold")
+            ui("do", "pbogut-spaces.toggle-children")
+            wait(lambda: space(leaf)["id"] not in hints(viewer), "Hide the leaf")
+        ui("do", "space.select", "--id", space(leaf)["id"])
+        wait(lambda: {space(p)["id"] for p in (parent, child, grandchild, leaf)} <= hints(viewer),
+             "Selecting the leaf expands every ancestor")
+        assert integrate("compare")["blockingChildren"] == [grandchild.name]
+        (leaf / "cents").write_text("checked")
+        call(env, "git", "-C", str(leaf), "add", "cents")
+        call(env, "git", "-C", str(leaf), "commit", "-m", "Cents")
+        for path, target in [(leaf, grandchild), (grandchild, child), (child, parent)]:
+            result = integrate("roll-up", path, checks=[["test", "-f", "cents"]])
+            assert result["state"] == "rolled-up" and (target / "cents").read_text() == "checked"
+            if target == parent:
+                break
+            assert not (parent / "cents").exists()
+            assert integrate("compare", target)["blockingChildren"] == [path.name]
+            lifecycle(path, "archive")
+            assert (path / "cents").exists() and tabs(path) == ["shell"]
+            lifecycle(path, "reopen")
+            assert integrate("compare", target)["blockingChildren"] == [path.name]
+            lifecycle(path, "archive")
+        ui("do", "space.select", "--id", space(child)["id"])
+        wait(lambda: space(child)["active"], "Return to the first child")
         assert not ui("status")["errors"]
         return reopened, children
 
@@ -325,18 +383,23 @@ exec node "$0.cjs" "$@"
             ui("do", "space.new", "--folder", viewer["HOME"], "--machine", "")
             exercise(viewer, None)
             parent, children = exercise(host, "desk")
-            assert len(records(viewer)) == 2
+            assert len(records(viewer)) == 4
             host["DISPLAY"] = viewer["DISPLAY"]
             peer = subprocess.Popen(["herdr-app"], env=host, stdout=log, stderr=log)
             call(host, "xdotool", "search", "--sync", "--pid", str(peer.pid))
             app(host, "do", "layout.switch", "--name", "pbogut")
             bare = {key.removeprefix("desk/"): name for key, name in children.items()}
             wait(lambda: nested(host, parent.removeprefix("desk/"), bare), "Host resolves the same tree with bare IDs")
+            leaf, = [f for f in records(host) if f["name"] == "cents"]
+            wait(lambda: any(r["id"] == leaf["space"] and r.get("depth") == 3 and
+                             r.get("worktreeProgress") == "Archived" for r in rows(host)),
+                 "A second client sees the archived third level")
             app(host, "do", "pbogut-tabs.go-to-parent@" + next(iter(bare)))
             wait(lambda: app(host, "status")["space"] == parent.removeprefix("desk/"), "Host focuses the parent")
             app(host, "do", "pbogut-spaces.toggle-children")
             wait(lambda: bare.keys().isdisjoint(hints(host)), "Host folds its own group")
             assert children.keys() <= hints(viewer)
+            assert leaf["space"] not in hints(host) and "desk/" + leaf["space"] in hints(viewer)
             assert ui("status")["space"] in children
             assert not app(host, "status")["errors"]
             peer.terminate()
@@ -360,7 +423,7 @@ exec node "$0.cjs" "$@"
             wait(lambda: bare.keys() <= hints(host), "Restarted client can still reveal both children")
             assert nested(host, parent.removeprefix("desk/"), bare)
             assert not app(host, "status")["errors"]
-            print("PASS: local and remote creation, recovery, navigation, reopen, roll-up and two-client child worktrees.")
+            print("PASS: three child levels locally and remotely, bottom-up roll-up, archive/reopen, navigation and two-client folds.")
     except Exception:
         print((root / "app.log").read_text()[-3000:])
         if process and process.poll() is None:

@@ -90,6 +90,7 @@ function foldedGroups(key) {
 
 function progress(child, status) {
   if (!child) return;
+  if (child.archived) return "Archived";
   if (status === "blocked") return "Needs you";
   if ([child.assignment, child.integration].some(job => ["occupied", "failed"].includes(job?.state))) return "Handoff failed";
   if (status === "working") return "Working";
@@ -693,7 +694,7 @@ export default class Spaces extends View {
       mod: "pbogut-spaces",
       kind: "popup",
       width: child ? 360 : 240,
-      height: child ? 510 : 370,
+      height: child ? 560 : 370,
       props: { spaceMenu: { id: w.id, folderKey: this.folderKey(w), snoozeKey: snoozeKey(w) } },
     });
   }

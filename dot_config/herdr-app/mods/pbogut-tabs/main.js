@@ -104,7 +104,7 @@ export default class NamedTabs extends View {
           if (id && id !== recent[0]) run("tab.select", { id });
           continue;
         }
-        if (/^child-(compare|update|roll-up|resume|abort)(@|$)/.test(command)) {
+        if (/^child-(compare|update|roll-up|resume|abort|archive|reopen)(@|$)/.test(command)) {
           const target = command.split("@")[1];
           const child = spaces().find(s => target === undefined ? s.active : s.id === target);
           cx.spawn(async () => {
@@ -454,7 +454,7 @@ export default class NamedTabs extends View {
     }
     const assigned = request.project.assignment || Object.entries(shared("pbogut.projects.forks") ?? {})
       .find(([key, f]) => key === (space.machine ? `${space.machine}/${f.id}` : f.id) &&
-        f.folder === folderKey(space.folder) && f.assignment?.task && f.assignment.state !== "sent")?.[1].id;
+        !f.archived && f.folder === folderKey(space.folder) && f.assignment?.task && f.assignment.state !== "sent")?.[1].id;
     if (!request.failed && assigned) {
       cx.spawn(async cx => {
         try {
@@ -465,7 +465,7 @@ export default class NamedTabs extends View {
           }
           const value = await this.documents.sync(space.machine ?? null);
           const record = value.forks?.[assigned];
-          if (!record?.assignment?.task || record.folder !== folderKey(space.folder) || record.assignment.state === "sent" ||
+          if (record?.archived || !record?.assignment?.task || record.folder !== folderKey(space.folder) || record.assignment.state === "sent" ||
               suspended()[space.id] || this.closer.busy(space.id) || !spaces().some(s => s.id === space.id)) return;
           childSession(space, request.paths, record, "assignment", false);
         } catch (error) {

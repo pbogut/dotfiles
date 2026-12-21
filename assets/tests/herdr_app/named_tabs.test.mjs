@@ -198,10 +198,10 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
       while (operations.length) {
         for (const [name, args, created] of operations.splice(0)) {
           if (name === "space.new") {
-            spaces.forEach((space) => { space.active = false; });
+            if (args.focus !== false) spaces.forEach((space) => { space.active = false; });
             const id = created;
-            spaces.push({ id, folder: args.folder, name: args.name, machine: args.machine || null, active: true,
-              tabs: [{ id: `${id}-initial`, name: "1", named: false, panes: 1 }] });
+            spaces.push({ id, folder: args.folder, name: args.name, machine: args.machine || null, active: args.focus !== false,
+              tabs: [{ id: `${id}-initial`, name: "1", named: false, panes: 1, active: true }] });
           } else if (name === "space.select") {
             spaces.forEach((space) => { space.active = space.id === args.id; });
           } else if (name === "space.close") {
@@ -223,7 +223,15 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
             const index = space.tabs.findIndex((tab) => tab.id === args.id);
             if (name === "tab.move") space.tabs.splice(args.index - 1, 0, ...space.tabs.splice(index, 1));
             if (name === "tab.rename") space.tabs[index].name = args.name;
-            if (name === "tab.close") space.tabs.splice(index, 1);
+            if (name === "tab.close") {
+              const [closed] = space.tabs.splice(index, 1);
+              // Herdr selects a surviving tab locally, even in a background project.
+              if (closed.active && space.tabs.length) {
+                const next = space.tabs[Math.min(index, space.tabs.length - 1)];
+                next.active = true;
+                space.selected = next.id;
+              }
+            }
             if (name === "tab.select") {
               spaces.forEach((candidate) => { candidate.active = candidate === space; });
               space.tabs.forEach(tab => { tab.active = tab.id === args.id; });
@@ -612,6 +620,40 @@ test("child worktree actions bind the selected project, parent and interrupted o
   assert.match(app.calls.at(-1)[1].title, /aborted/);
 });
 
+test("pending children block the parent actions and archived checkouts require an explicit reopen", async () => {
+  const app = await fixture();
+  const fork = { id: "uuid", space: "two", parentSpace: "one", folder: "/project two",
+    parentBranch: "cart", branch: "cart--tax", name: "tax", identity: "child" };
+  const save = () => app.persisted.set("pbogut.projects.forks", { uuid: fork });
+  save();
+  app.creation.pendingForks = { "/cart--tax--new": { parentIdentity: "child", branch: "cart--tax--new" } };
+  for (const command of ["child-update", "child-roll-up", "child-archive"]) {
+    await app.command(`${command}@two`);
+    assert.match(app.calls.at(-1)[1].body, /cart--tax--new \(pending\)/);
+    assert.equal(app.overlays.length, 0);
+  }
+  await app.command("child-compare@two");
+  assert.equal(app.calls.at(-1)[1].argv.at(-1), "--compare-child");
+  app.creation.pendingForks = {};
+  const seen = [];
+  app.creation.fork = (action, input, cwd) => {
+    seen.push(action);
+    assert.deepEqual(JSON.parse(input), { child: fork.id });
+    assert.equal(cwd, fork.folder);
+    return { state: action === "archive" ? "archived" : "reopened" };
+  };
+  await app.command("child-archive@two");
+  assert.match(app.overlays.at(-1).props.title, /Archive tax/);
+  await app.confirm();
+  fork.archived = { childTip: "tip", parentTip: "tip" };
+  save();
+  await app.command("child-update@two");
+  assert.match(app.calls.at(-1)[1].body, /Reopen cart--tax/);
+  await app.command("child-reopen@two");
+  await app.confirm();
+  assert.deepEqual(seen, ["archive", "reopen"]);
+});
+
 test("a failed space launch keeps the verified child worktree and retries with the returned space ID", async () => {
   const app = await fixture();
   const parent = { folder: "/project one", prefix: "/feature--", identity: "parent", branch: "feature" };
@@ -658,10 +700,19 @@ test("a failed space launch keeps the verified child worktree and retries with t
   const linked = app.persisted.get("pbogut.projects.forks").uuid;
   assert.equal(linked.space, app.spaces.find(s => s.id.startsWith("space-")).id);
   assert.equal(app.persisted.get("pbogut.projects.spaces")[linked.space], true);
-  app.creation.fork = () => child;
+  app.creation.fork = () => ({ ...child, prefix: child.folder + "--" });
   await app.command(`new-child-worktree@${linked.space}`);
-  assert.equal(app.overlays.length, 0);
-  assert.match(app.calls.at(-1)[1].body, /from the parent worktree/);
+  const preview = app.overlays.pop().props.fork;
+  assert.equal(preview.parent.branch, child.branch);
+  assert.equal(preview.space, linked.space);
+  app.creation.fork = action => {
+    assert.equal(action, "prepare");
+    app.persisted.get("pbogut.projects.forks").uuid.operation = { action: "update" };
+    return { id: "another", folder: child.folder + "--next", branch: child.branch + "--next" };
+  };
+  await app.command(`create-child-worktree@${encodeURIComponent(JSON.stringify({ ...preview, name: "next" }))}`);
+  assert.match(app.calls.at(-1)[1].body, /pending update/);
+  assert.equal(Object.keys(app.creation.pendingForks).length, 0);
 });
 
 test("Go to parent focuses the recorded project and verifies its checkout before reopening", async () => {
