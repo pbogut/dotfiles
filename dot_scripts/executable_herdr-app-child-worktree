@@ -183,7 +183,7 @@ async function main() {
   if (action === "prepare" || action === "create") return creation(action, JSON.parse(input), modules);
   if (action === "delegate") {
     const { delegate } = await import(new URL("child-session.mjs", modules));
-    return delegate(JSON.parse(readFileSync(0, "utf8")), inspect(), request => prepare(destination(request)));
+    return delegate(JSON.parse(readFileSync(0, "utf8")), inspect(), request => prepare(destination(request)), verifyReceipt);
   }
   const { integrate } = await import(new URL("child-worktree.mjs", modules));
   if (action === "launch" || action === "deliver") {

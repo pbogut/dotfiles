@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "no
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { core } from "./recovery.mjs";
-import { requireLeaf } from "./project-state.js";
+import { forkRecords, requireLeaf, requireParent, reserveChild } from "./project-state.js";
 
 const name = "pbogut-projects";
 const state = () => join(process.env.XDG_STATE_HOME || join(process.env.HOME, ".local/state"), "herdr-app/assignments");
@@ -40,7 +40,7 @@ export function sourceProject(session, folder, layout, terminals) {
   return { parentSpace: space.id, parentProject: space.folder.replace(/\/+$/, ""), terminal: address };
 }
 
-export async function delegate(input, parent, prepare) {
+export async function delegate(input, parent, prepare, verifyReceipt) {
   const { name: suffix, purpose, task = "", context = "", head, parentBranch } = input;
   const source = process.env.OPENCODE_SESSION_ID;
   if (![task, purpose, context].every(s => typeof s === "string") || (!task.trim() && (task || context)) ||
@@ -65,13 +65,13 @@ export async function delegate(input, parent, prepare) {
   await change(value => {
     if (!value.projects?.[parentSpace] || value.suspended?.[parentSpace])
       throw new Error("Open and wake the parent project before delegating.");
-    const records = [...Object.values(value.forks ?? {}), ...Object.values(value.pendingForks ?? {})];
-    if (records.some(f => f.folder === parent.folder || f.identity === parent.identity))
-      throw new Error("Create child worktrees from the parent worktree.");
-    const existing = records.find(f => f.folder === parent.prefix + suffix);
+    const registered = requireParent(value, parent, parentSpace);
+    if (registered) verifyReceipt(registered);
+    const existing = forkRecords(value).find(f => f.folder === parent.prefix + suffix);
     if (existing) {
       if (existing.assignment?.source !== source || existing.assignment.digest !== digest ||
-          existing.parentIdentity !== parent.identity || existing.parentBranch !== parent.branch)
+          existing.parentIdentity !== parent.identity || existing.parentBranch !== parent.branch ||
+          existing.parentFolder !== parent.folder || existing.commonDir !== parent.commonDir)
         throw new Error("That name is already in use. Inspect the existing child worktree.");
       result = existing;
       return;
@@ -87,7 +87,7 @@ export async function delegate(input, parent, prepare) {
     }
     result = { ...record, parentSpace, parentProject, purpose,
       assignment: { source, terminal, digest, fileHash: hash(text), task: !!task, state: "queued" } };
-    value.pendingForks = { ...value.pendingForks, [record.folder]: result };
+    reserveChild(value, parent, result, parentSpace);
     return result;
   });
   if (record && result.id !== record.id && task) rmSync(join(state(), record.id), { force: true });
@@ -204,7 +204,8 @@ function prompt(record, job) {
   const action = job.action === "roll-up" ? "Roll up to parent" : "Update from parent. Leave the parent unchanged";
   const expected = job.operation ? `Resume only operation ${job.operation}` : "Stop if an operation is pending";
   return `Load the child-worktree skill. Stop if unavailable. ${action}. Use ${job.action} in this session. ` +
-    `${expected}. Respect Plan mode and permissions. Compare first. Stop if the recorded branches differ from ` +
+    `${expected}. Respect Plan mode and permissions. Compare first. Stop and list blockingChildren if any. ` +
+    `Only integrate one level. Leave all worktrees open. Stop if the recorded branches differ from ` +
     `these data: ${JSON.stringify({ child: record.branch, parent: record.parentBranch })}.`;
 }
 

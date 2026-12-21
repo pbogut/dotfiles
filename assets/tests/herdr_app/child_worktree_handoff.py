@@ -135,8 +135,8 @@ def main(root):
     def prompts():
         return [e for e in events() if "prompt" in e]
 
-    def delegate(task, session="ses_parent"):
-        return subprocess.run([str(home / ".scripts/herdr-app-child-worktree"), "delegate"], cwd=parent,
+    def delegate(task, session="ses_parent", cwd=parent):
+        return subprocess.run([str(home / ".scripts/herdr-app-child-worktree"), "delegate"], cwd=cwd,
                               env={**host, "OPENCODE_SESSION_ID": session}, input=json.dumps(task),
                               timeout=10, capture_output=True, text=True)
 
@@ -290,9 +290,50 @@ def main(root):
             assert prompts()[-1]["prompt"]["sessionID"] != first["visible"]
             inbox = json.loads(call(host, "opencode", "api", "get", f"/api/session/{first['visible']}/inbox"))["data"]
             assert [item["payload"]["text"] for item in inbox] == ["Unrelated conversation"]
+            # Delegate twice more from the actual child sessions, after waking
+            # the first one. No ancestor session should receive another prompt.
+            origin = visible["visible"]
+            source = child
+            for name in ("round", "cents"):
+                nested = {**task, "name": name, "parentBranch": source.name, "task": f"Implement {name}"}
+                reply = delegate(nested, origin, source)
+                assert reply.returncode == 0, reply.stderr
+                saved = json.loads(reply.stdout)
+                target = home / f"{source.name}--{name}"
+                assert saved["folder"] == str(target) and saved["baseCommit"] == task["head"]
+                wait(lambda: document().get("forks", {}).get(saved["id"], {}).get("assignment", {}).get("state")
+                     == "sent", f"Nested {name} assignment delivered")
+                record = document()["forks"][saved["id"]]
+                assert record["parentSpace"] == space(source)["id"].split("/")[-1]
+                assert record["parentBranch"] == source.name and record["parentFolder"] == str(source)
+                assert record["assignment"]["source"] == origin
+                assert space(target)["machine"] == "desk" and space(other)["active"]
+                assert {"shell", "oc-task"} <= set(tabs(target))
+                assert json.loads(delegate(nested, origin, source).stdout)["id"] == saved["id"]
+                assert delegate({**task, "name": target.name.removeprefix("cart--")}).returncode
+                origin = record["assignment"]["session"]
+                assert prompts()[-1]["cwd"] == str(target) and prompts()[-1]["prompt"]["sessionID"] == origin
+                assert nested["task"] in prompts()[-1]["prompt"]["text"]
+                source = target
+            helper = str(home / ".scripts/herdr-app-child-worktree")
+            def invoke(action, **request):
+                return json.loads(subprocess.check_output([helper, action, json.dumps(request)], cwd=source,
+                                                          env=host, text=True, timeout=10))
+
+            invoke("archive")
+            blocked = {**task, "parentBranch": source.name, "name": "blocked"}
+            assert "Reopen" in delegate(blocked, origin, source).stderr
+            invoke("reopen")
+            call(host, "git", "-C", str(source), "-c", "user.name=Test", "-c", "user.email=t@example.invalid",
+                 "commit", "--allow-empty", "-m", "Unpushed work")
+            op = invoke("update")
+            assert op["state"] == "needs-verification"
+            assert "pending update" in delegate({**blocked, "head": op["childTip"]}, origin, source).stderr
+            assert not document().get("pendingForks") and len(prompts()) == 5
+            assert not (home / f"{source.name}--blocked").exists()
             assert not any("unexpectedInput" in e for e in events())
             assert not ui("status")["errors"]
-            print("PASS: remote assignment, setup retry, session recovery, integration and V2 permission prompts.")
+            print("PASS: three remote delegation levels, collisions, archive and update guards, recovery and V2 permissions.")
     except Exception:
         print((root / "log").read_text()[-1500:])
         print(ui("status"), events(), tabs(child))

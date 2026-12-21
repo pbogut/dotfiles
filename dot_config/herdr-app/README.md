@@ -394,6 +394,11 @@ child on Core. One connected Herdr App window opens it in the background,
 leaving your selection alone. You can also ask to create a child worktree
 without assigning work.
 
+An `oc-task` session can delegate another child the same way. The new
+session gets its own project and `oc-task` tab. Its parent is the checkout
+where you made the request. A pending update or roll-up blocks new children
+in that checkout until it finishes or you abort it.
+
 The helper matches `OPENCODE_SESSION_ID` to one live foreground OpenCode
 process, its terminal, tab and marked project. Keep the parent conversation
 open in just one Herdr App terminal. The OpenCode service and the terminal
@@ -478,8 +483,9 @@ keeps its existing confirmation policy.
 
 Install the skill, commands and `herdr-subject` extension on the OpenCode
 machine. Each owning machine needs the updated `herdr-app-child-worktree`
-and `herdr-app-opencode` scripts, `mods/pbogut-tabs/child-worktree.mjs` and
-`child-session.mjs`. Herdr's actions use OpenCode V2, `jq` and `less`.
+and `herdr-app-opencode` scripts and the matching `mods/pbogut-tabs` files,
+including `child-worktree.mjs`, `child-session.mjs`, `project-state.js`
+and `recovery.mjs`. Herdr's actions use OpenCode V2, `jq` and `less`.
 To use the helper directly, run it from the child worktree root in the same
 Core session as Herdr:
 
