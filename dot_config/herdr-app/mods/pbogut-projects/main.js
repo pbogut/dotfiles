@@ -48,8 +48,19 @@ export default class Projects extends View {
       if (event.secondary) this.newWorktree(row, cx);
       else this.open(row);
     });
-    this.branchInput = InputState.new({ placeholder: "New branch name…" });
+    this.fork = props()?.fork;
+    this.branchInput = InputState.new({ placeholder: this.fork ? "Child worktree name…" : "New branch name…" });
     this.branchInput.on("submit", (_event, cx) => this.createWorktree(cx));
+    if (this.fork) {
+      this.machine = this.fork.machine ?? null;
+      this.worktree = this.fork.parent;
+      this.branchInput.on("change", (_event, cx) => {
+        this.worktreeError = null;
+        cx.notify();
+      });
+      this.branchInput.focus();
+      return;
+    }
     // Override the native input's Tab action while the project list is shown.
     cx.bind_keys([
       { keystroke: "tab", action: "project-machine-next", context: "ProjectPicker > Input" },
@@ -145,6 +156,18 @@ export default class Projects extends View {
 
   createWorktree(cx) {
     if (this.creating || this.opened || !this.available()) return;
+    if (this.fork) {
+      const name = this.forkName();
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name)) {
+        this.worktreeError = "Start with a letter or digit. Use letters, digits, hyphens or underscores.";
+        cx.notify();
+        return;
+      }
+      const request = { ...this.fork, name, reopen: this.savedFork(name)?.id };
+      this.close();
+      run(`pbogut-tabs.create-child-worktree@${encodeURIComponent(JSON.stringify(request))}`);
+      return;
+    }
     const name = this.branchInput.value();
     this.creating = true;
     this.worktreeError = null;
@@ -168,8 +191,30 @@ export default class Projects extends View {
     });
   }
 
+  forkName() {
+    return this.branchInput.value().trim().replace(/\s+/g, "-");
+  }
+
+  savedFork(name) {
+    return props().children.find(fork => fork.name === name);
+  }
+
   renderWorktree() {
     const t = theme();
+    const parent = this.fork?.parent;
+    const suffix = parent && (this.forkName() || "<name>");
+    const reopen = parent && this.savedFork(suffix);
+    let action = this.creating ? "Creating…" : "Create";
+    let hint = "The script adds today's date. Spaces in the name become hyphens.";
+    if (reopen?.pending) {
+      action = "Retry";
+      hint = `Retry creation from ${reopen.pending.slice(0, 10)}. Herdr will verify any existing checkout.`;
+    } else if (reopen) {
+      action = "Open";
+      hint = "Open the child worktree at its current commit. Retry setup if it failed.";
+    } else if (parent) {
+      hint = "Start from the last local commit. Uncommitted edits stay in the parent.";
+    }
     const button = (id, text, action) =>
       div()
         .id(id)
@@ -184,7 +229,7 @@ export default class Projects extends View {
         .on_click(action)
         .child(text);
     return v_flex()
-      .id("dated-worktree")
+      .id(parent ? "new-child-worktree" : "dated-worktree")
       .track_focus(this.handle)
       .w_full()
       .p(18)
@@ -201,13 +246,14 @@ export default class Projects extends View {
         div()
           .font_semibold()
           .text_size(15)
-          .child(`New dated worktree · ${this.machine ?? "This computer"}`),
+          .child(`${parent ? "New child worktree" : "New dated worktree"} · ${this.machine ?? "This computer"}`),
       )
       .child(
         div()
           .text_color(t.muted)
           .truncate()
-          .child(this.worktree.folder || this.worktree.label),
+          .child(parent ? `Parent: ${parent.branch} · ${parent.head.slice(0, 10)}` :
+            this.worktree.folder || this.worktree.label),
       )
       .child(
         Input.new(this.branchInput)
@@ -219,11 +265,14 @@ export default class Projects extends View {
           .border_color(t.accent)
           .bg(t.background),
       )
+      .when(!!parent, el => el
+        .child(div().child(`Branch: ${parent.branch}--${suffix}`))
+        .child(div().text_color(t.muted).child(`Folder: ${parent.prefix}${suffix}`)))
       .child(
         div()
           .text_size(11)
           .text_color(t.dim)
-          .child("The script adds today's date. Spaces in the name become hyphens."),
+          .child(hint),
       )
       .when(Boolean(this.worktreeError), (el) =>
         el.child(div().text_color(t.blocked).child(this.worktreeError)),
@@ -234,9 +283,7 @@ export default class Projects extends View {
           .gap(8)
           .child(button("worktree-cancel", "Cancel", () => this.close()))
           .child(
-            button("worktree-create", this.creating ? "Creating…" : "Create", (_event, cx) =>
-              this.createWorktree(cx),
-            ),
+            button("worktree-create", action, (_event, cx) => this.createWorktree(cx)),
           ),
       );
   }

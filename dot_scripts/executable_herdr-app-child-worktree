@@ -1,0 +1,145 @@
+#!/usr/bin/env node
+// Run in the configured project folder on the machine that owns the checkout.
+const { execFileSync } = require("node:child_process");
+const { randomUUID } = require("node:crypto");
+const { closeSync, constants, lstatSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } = require("node:fs");
+const { dirname, join } = require("node:path");
+
+function git(cwd, ...args) {
+  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+    .replace(/\n$/, "");
+}
+
+function worktrees(cwd) {
+  return git(cwd, "worktree", "list", "--porcelain", "-z")
+    .split("\0\0").map(row => row.split("\0"));
+}
+
+function checkout(cwd, registered = worktrees(cwd)) {
+  const rev = flag => git(cwd, "rev-parse", "--path-format=absolute", flag);
+  const folder = rev("--show-toplevel");
+  if (realpathSync(cwd) !== realpathSync(folder))
+    throw new Error("Open the worktree root as a project before creating a child worktree.");
+  const commonDir = rev("--git-common-dir");
+  const branch = git(cwd, "branch", "--show-current");
+  if (!branch) throw new Error("Check out a named branch before creating a child worktree.");
+  const head = git(cwd, "rev-parse", "--verify", "HEAD^{commit}");
+  if (!registered.some(([path, commit, ref]) =>
+    path === `worktree ${folder}` && commit === `HEAD ${head}` && ref === `branch refs/heads/${branch}`
+  )) throw new Error("The checkout is missing or changed. Reopen New child worktree.");
+  // Detect even a replacement worktree with the same path and branch.
+  const stat = statSync(rev("--git-dir"), { bigint: true });
+  const identity = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+  return { folder, commonDir, branch, head, identity };
+}
+
+function inspect(registered) {
+  const parent = checkout(process.cwd(), registered);
+  return {
+    ...parent,
+    prefix: join(dirname(parent.folder), parent.branch.replaceAll("/", "-")) + "--",
+  };
+}
+
+function destination({ parent, name }) {
+  const registered = worktrees(process.cwd());
+  const current = inspect(registered);
+  if (Object.keys(current).some(key => parent[key] !== current[key]))
+    throw new Error("The parent changed. Reopen New child worktree to check the destination.");
+  if (typeof name !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name))
+    throw new Error("Start with a letter or digit. Use letters, digits, hyphens or underscores.");
+  const branch = `${current.branch}--${name}`;
+  const folder = current.prefix + name;
+  const record = {
+    name, folder, branch, commonDir: current.commonDir,
+    parentFolder: current.folder, parentBranch: current.branch, parentIdentity: current.identity,
+  };
+  return { record, registered, head: current.head };
+}
+
+function available({ folder, branch, parentFolder }, registered) {
+  // Git can leave -b's new branch behind if the path is missing but registered.
+  if (registered.some(([path]) => path === `worktree ${folder}`) ||
+      lstatSync(folder, { throwIfNoEntry: false }))
+    throw new Error(`The destination already exists: ${folder}`);
+  if (git(parentFolder, "branch", "--list", "--format=%(refname)", branch))
+    throw new Error(`The branch already exists: ${branch}`);
+}
+
+// The caller saves this exact request on Core before allowing Git to create anything.
+function prepare(input) {
+  const { record, registered, head } = destination(input);
+  available(record, registered);
+  return { ...record, id: randomUUID(), baseCommit: head };
+}
+
+function verify(record, identity, registered) {
+  const child = checkout(record.folder, registered);
+  if (child.folder !== record.folder || child.commonDir !== record.commonDir ||
+      child.branch !== record.branch || (identity ? child.identity !== identity : child.head !== record.baseCommit))
+    throw new Error(`Cannot verify the child worktree at ${record.folder}. Check the checkout before continuing.`);
+  return child;
+}
+
+function create(input) {
+  const { existing } = input;
+  const { record, registered, head } = destination(input);
+  if (!existing || Object.keys(record).some(key => existing[key] !== record[key]))
+    throw new Error("That name belongs to a different child worktree.");
+  if (existing.identity) {
+    verify(existing, existing.identity, registered);
+    return existing;
+  }
+  const { id, folder, branch, commonDir, parentFolder, baseCommit } = existing;
+  if (!/^[0-9a-f-]{36}$/.test(id) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(baseCommit))
+    throw new Error("Invalid child worktree request.");
+
+  // Only retries for this request contend. The receipt survives a lost reply.
+  const receipt = openSync(join(commonDir, `herdr-fork-${id}`),
+    constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  try {
+    const stdio = ["ignore", "pipe", "pipe", receipt];
+    try {
+      execFileSync("flock", ["-n", "3"], { stdio });
+    } catch (error) {
+      if (error.status === 1) throw new Error("Another client is creating this child worktree. Retry in a moment.");
+      throw error;
+    }
+    const identity = readFileSync(receipt, "utf8");
+    const reason = `herdr-app-fork:${id}`;
+    const ownsLock = rows => rows.some(row => row[0] === `worktree ${folder}` && row.includes(`locked ${reason}`));
+    let rows = worktrees(parentFolder);
+    const interrupted = !identity && ownsLock(rows);
+    if (!identity && !interrupted) {
+      available(record, rows);
+      // The Retry dialog shows the saved commit, even if the parent has advanced.
+      if (baseCommit !== head) git(parentFolder, "merge-base", "--is-ancestor", baseCommit, head);
+      // Git records the request ID itself, even if the helper dies before writing the receipt.
+      execFileSync("git", ["worktree", "add", "--lock", "--reason", reason,
+        "--no-track", "-b", branch, folder, baseCommit], { cwd: parentFolder, encoding: "utf8", stdio });
+      rows = worktrees(parentFolder);
+    }
+    const child = verify(existing, identity, rows);
+    if (!identity) {
+      if (!ownsLock(rows)) throw new Error("The Git lock changed. Check the child worktree.");
+      if (interrupted && git(folder, "--no-optional-locks", "status", "--porcelain", "-uno"))
+        throw new Error(`Interrupted checkout at ${folder}. Check its files before retrying.`);
+      writeFileSync(receipt, child.identity);
+    }
+    if (ownsLock(rows)) git(parentFolder, "worktree", "unlock", folder);
+    return { ...existing, identity: child.identity };
+  } finally {
+    closeSync(receipt);
+  }
+}
+
+try {
+  const [action, input] = process.argv.slice(2);
+  if (action === "inspect") console.log(JSON.stringify(inspect()));
+  else if (action === "prepare") console.log(JSON.stringify(prepare(JSON.parse(input))));
+  else if (action === "create") console.log(JSON.stringify(create(JSON.parse(input))));
+  else throw new Error("Expected inspect, prepare or create.");
+} catch (error) {
+  console.error(error.stderr?.toString().trim() || error.message);
+  process.exitCode = 1;
+}

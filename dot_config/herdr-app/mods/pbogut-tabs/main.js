@@ -27,6 +27,7 @@ import ProjectClose from "./close.js";
 import ProjectTasks from "./tasks.js";
 import ProjectActivity from "./activity.js";
 import ProjectDocuments from "./documents.js";
+import { attachFork, handleFork } from "./forks.js";
 import { idleEditors } from "./idle.js";
 import Suspension from "./suspend.js";
 import { KEEP_AWAKE, confirmSnooze, snoozeKey, suspended, tabPlan, unsnooze, wake } from "./snooze-state.js";
@@ -96,6 +97,17 @@ export default class NamedTabs extends View {
             id = recent.find((id) => openCodeTabs.has(id));
           }
           if (id && id !== recent[0]) run("tab.select", { id });
+          continue;
+        }
+        if (command === "new-child-worktree" || command.startsWith("new-child-worktree@") ||
+            command.startsWith("create-child-worktree@")) {
+          cx.spawn(async () => {
+            try {
+              await handleFork(command, this.documents);
+            } catch (error) {
+              notify({ title: "Could not create child worktree", body: String(error.message ?? error), level: "error" });
+            }
+          });
           continue;
         }
         if (command === "tasks" || command.startsWith("task@")) {
@@ -336,6 +348,7 @@ export default class NamedTabs extends View {
       this.drain(cx);
       return;
     }
+    if (request.project.fork) attachFork(request.project, space);
     if (this.closer.busy(space.id)) {
       this.drain(cx);
       return;

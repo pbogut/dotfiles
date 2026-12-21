@@ -126,7 +126,7 @@ async function sidebar(spaces, storage = new Map(), shared = new Map()) {
       scroll_to_item: index => state.scrolled.push(index),
     }) } }),
     herdr: mock({
-      spaces: () => spaces, panes: () => [], machines: () => [{ name: null, layout: "ready" }, ...state.remote],
+      spaces: () => spaces, panes: () => state.panes ?? [], machines: () => [{ name: null, layout: "ready" }, ...state.remote],
       window: () => ({ active: state.windowActive }), layout: () => ({}), theme: () => ({}),
       run(command, args) {
         state.commands.push({ command, args });
@@ -471,7 +471,7 @@ test("Use matching rules resets all local worktrees while retaining remote assig
   const popup = app.popup();
   await app.flush();
   assert.deepEqual(Array.from(popup.popup.items(), item => item[0]), [
-    "Use matching rules", "Rename", "New worktree", "Open worktree", "Remove worktree", "Snooze", "Suspend", "Keep awake", "Close",
+    "Use matching rules", "Rename", "New child worktree", "New worktree", "Open worktree", "Remove worktree", "Snooze", "Suspend", "Keep awake", "Close",
   ]);
   popup.render(app.cx).attrs.on_key_down[0]({ key: "enter" }, app.cx);
   assert.deepEqual(spaces.map(s => app.view.folderFor(s)), ["work", "work", "personal"]);
@@ -479,9 +479,27 @@ test("Use matching rules resets all local worktrees while retaining remote assig
   popup.popup.choose(0);
   assert.equal(app.state.commands.at(-1).command, "space.rename");
   assert.equal(app.state.commands.at(-1).args.id, "linked");
+  popup.popup.choose(1);
+  assert.equal(app.state.commands.at(-1).command, "pbogut-tabs.new-child-worktree@linked");
+  app.shared.set("pbogut.projects.forks", { child: { space: "linked" } });
+  assert.ok(popup.popup.items().every(row => row[0] !== "New child worktree"));
   popup.popup.choose(2);
   assert.equal(app.state.overlays.at(-1).mod, "worktree");
   assert.equal(app.state.overlays.at(-1).props.action, "open");
+});
+
+test("New child worktree stays available when the terminal leaves the remote project folder", async () => {
+  const project = { id: "desk/main", machine: "desk", folder: "/repo/main", tabs: [{ id: "desk/tab" }] };
+  const app = await sidebar([project]);
+  app.shared.set("pbogut.projects.spaces", { [project.id]: true });
+  app.state.panes = [{ tab: "desk/tab", cwd: "/tmp" }];
+  app.state.exec = async (_cmd, _args, { cwd, on }) =>
+    ({ code: cwd === project.folder && on === "desk" ? 0 : 1, stdout: "" });
+  app.view.menu(project);
+  const menu = app.popup().popup;
+  await app.flush();
+  assert.ok(menu.items().some(row => row[1] === "pbogut-tabs.new-child-worktree@desk/main"));
+  assert.ok(menu.items().every(row => row[1] !== "worktree"));
 });
 
 test("an in-flight drop is discarded if its space closes before repository resolution", async () => {

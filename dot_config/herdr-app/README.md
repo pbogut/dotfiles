@@ -278,8 +278,8 @@ Project matching uses its configured folder, so changing a terminal's working
 directory does not cause duplicate spaces. Matching includes the machine, so
 identical paths on different hosts stay separate. Existing custom space names are shown.
 
-Only spaces created through this picker are projects, including its dated
-worktree action. The controller records their exact space IDs in the
+The project picker, its dated worktree action and **New child worktree** open marked
+projects. The controller records their exact space IDs in the
 `pbogut-projects` document on the machine that runs the terminals.
 Existing unmarked spaces stay ordinary; there is no automatic conversion.
 The picker ignores ordinary spaces, even in a discovered project's directory.
@@ -295,7 +295,7 @@ still work there without reading either the project or fallback definition.
 
 Each Herdr Core keeps its own `pbogut-projects` document. With the updated
 `pbogut` layout on both devices, you can suspend a project on one and wake it
-on the other. The same document holds project markers, automatic naming state,
+on the other. The same document holds project markers, child worktrees, automatic naming state,
 activity timestamps, Keep awake, snoozes and manual folder assignments.
 Window focus, tab selection, folder filters and folded folders stay local.
 
@@ -350,6 +350,31 @@ This action uses `.bare` repositories on the displayed machine, including its
 whitespace are rejected because the existing `git-wt` helper splits its
 worktree listing on whitespace. The picker verifies that the script created
 a new registered worktree, since its final path output can mask Git failures.
+
+### Create a child worktree
+
+Open the worktree root as a project. Right-click it and choose **New child worktree**,
+or run it from the command palette. Enter a short name and check the proposed
+branch and folder. For example, `tax rate` on `feature/cart` creates branch
+`feature/cart--tax-rate` in the sibling directory `feature-cart--tax-rate`.
+Start the name with a letter or digit. Spaces become hyphens. Hyphens and
+underscores are also allowed.
+
+The child worktree starts at the displayed local commit, including unpushed work.
+Staged, unstaged and untracked files stay in the parent worktree. The child gets its
+own project space and runs the normal setup and configured tabs on the
+parent's machine. That machine needs Git, Node, `flock` and `~/.scripts/herdr-app-child-worktree`.
+Create additional children from the parent worktree.
+
+If creation, opening the space or setup fails, choose **New child worktree** on the
+parent and enter the same name. **Retry** resumes an interrupted creation
+from the original commit. **Open** verifies the saved child worktree and retries setup
+without resetting its branch. Herdr refuses unrelated folders and branches.
+
+Before creating a branch, Herdr saves a pending request on the owning Core.
+Git locks the new worktree with that request ID until the helper records the
+checkout identity in `herdr-fork-<id>` in Git's common directory. If the
+connection drops, Herdr checks this evidence before opening the worktree.
 
 ### Project tab definitions
 
@@ -976,6 +1001,8 @@ shellcheck dot_config/herdr-app/mods/pbogut-tabs/suspend.sh
 python3 -B assets/tests/herdr_app/teardown_test.py
 shellcheck dot_config/herdr-app/mods/pbogut-tabs/teardown.sh
 node --test assets/tests/herdr_app/worktrees.test.mjs
+node --test assets/tests/herdr_app/child_worktrees.test.mjs
+python3 -B assets/tests/herdr_app/child_worktrees.py
 node --test assets/tests/herdr_app/opencode_session.test.mjs
 node --test assets/tests/herdr_app/opencode_rpc.test.mjs
 node --test assets/tests/herdr_app/tab_recovery.test.mjs

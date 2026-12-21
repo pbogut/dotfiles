@@ -38,6 +38,13 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
   const modules = {
     "./documents.js": mock({ default: class {
       ready(on) { return !failures.has(`sync:${on ?? "local"}`); }
+      async sync(on, change) {
+        const value = { forks: persisted.get("pbogut.projects.forks"), pendingForks: creation.pendingForks };
+        change?.(value);
+        creation.pendingForks = structuredClone(value.pendingForks);
+        if (value.forks) persisted.set("pbogut.projects.forks", JSON.parse(JSON.stringify(value.forks)));
+        return value;
+      }
       busy() { return false; }
       update() {}
       watch() {}
@@ -72,6 +79,8 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
         .map(tab => ({ tab: tab.id, terminal: tab.terminal }))).concat(extraPanes),
       exec: async (name, args, options) => {
         executions.push([name, [...args], { ...options }]);
+        if (name === "/home/test/.scripts/herdr-app-child-worktree")
+          return { code: 0, stdout: JSON.stringify(creation.fork(...args)) };
         if (name === "env") {
           if (args[4] === "--check-clean") {
             if (failures.has("editor")) throw new Error("Editor timed out");
@@ -127,6 +136,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
     "./hints.js": new vm.SourceTextModule(await readFile(new URL("hints.js", root), "utf8"), { context }),
     "./close.js": new vm.SourceTextModule(await readFile(new URL("close.js", root), "utf8"), { context }),
     "./tasks.js": new vm.SourceTextModule(await readFile(new URL("tasks.js", root), "utf8"), { context }),
+    "./forks.js": new vm.SourceTextModule(await readFile(new URL("forks.js", root), "utf8"), { context }),
     "./activity.js": new vm.SourceTextModule(await readFile(new URL("activity.js", root), "utf8"), { context }),
     "./project-state.js": new vm.SourceTextModule(await readFile(new URL("project-state.js", root), "utf8"), { context }),
     "./idle.js": new vm.SourceTextModule(await readFile(new URL("idle.js", root), "utf8"), { context }),
@@ -523,6 +533,75 @@ test("project task picker ignores ordinary spaces and reports empty or invalid d
 });
 
 const projectCommand = (project) => `project@${encodeURIComponent(JSON.stringify(project))}`;
+
+test("a competing reservation between preview and save prevents starting Git", async () => {
+  const app = await fixture();
+  const parent = { folder: "/project one", prefix: "/feature--", identity: "parent", branch: "feature" };
+  const proposal = { id: "local", folder: "/feature--tax", name: "tax" };
+  const winner = { ...proposal, id: "other" };
+  const actions = [];
+  app.creation.fork = action => {
+    actions.push(action);
+    app.creation.pendingForks = { [winner.folder]: winner };
+    return proposal;
+  };
+  const request = { space: "one", machine: null, parent, name: "tax" };
+  await app.command(`create-child-worktree@${encodeURIComponent(JSON.stringify(request))}`);
+  assert.deepEqual(actions, ["prepare"]);
+  assert.match(app.calls.at(-1)[1].body, /child worktree list changed/);
+  assert.deepEqual(app.creation.pendingForks[winner.folder], winner);
+});
+
+test("a failed space launch keeps the verified child worktree and retries with the returned space ID", async () => {
+  const app = await fixture();
+  const parent = { folder: "/project one", prefix: "/feature--", identity: "parent", branch: "feature" };
+  const child = { id: "uuid", name: "tax", folder: "/feature--tax", identity: "child", branch: "feature--tax",
+    parentIdentity: parent.identity, parentBranch: parent.branch };
+  const requests = [];
+  app.creation.fork = (action, input) => {
+    if (action === "inspect") return parent;
+    if (action === "prepare") return { ...child, identity: undefined, baseCommit: "abcdef" };
+    const request = JSON.parse(input);
+    requests.push(request);
+    if (!request.existing.identity)
+      assert.deepEqual(app.creation.pendingForks[child.folder], request.existing, "Core reserved before Git");
+    return { ...request.existing, identity: child.identity };
+  };
+  const open = async () => {
+    await app.command("new-child-worktree@one");
+    const { fork, children } = app.overlays.pop().props;
+    const request = { ...fork, name: "tax", reopen: children[0]?.id };
+    await app.command(`create-child-worktree@${encodeURIComponent(JSON.stringify(request))}`);
+    const [launch, details] = app.calls.at(-1);
+    assert.match(launch, /^pbogut-tabs\.project@/, details.body);
+    await app.command(launch.slice("pbogut-tabs.".length));
+    app.flush();
+  };
+  app.failures.add("space.new");
+  await open();
+  const saved = app.persisted.get("pbogut.projects.forks").uuid;
+  assert.equal(saved.space, undefined);
+  assert.equal(saved.parentSpace, "one");
+  assert.ok(app.calls.some(([name, o]) => name === "notify" && o.body.includes("space.new unavailable")));
+  const stale = { space: "one", machine: null, parent, name: "tax" };
+  await app.command(`create-child-worktree@${encodeURIComponent(JSON.stringify(stale))}`);
+  assert.match(app.calls.at(-1)[1].body, /child worktree list changed/);
+  assert.equal(requests.length, 1, "A stale Create cannot open a newly registered child worktree");
+  app.failures.clear();
+  app.creation.beforeReturn = () => app.spaces.unshift({ id: "ordinary", folder: child.folder, tabs: [] });
+  await open();
+  assert.equal(requests[0].existing.id, child.id);
+  assert.equal(requests[0].existing.identity, undefined);
+  assert.equal(Object.keys(app.creation.pendingForks).length, 0);
+  assert.deepEqual(requests[1].existing, saved);
+  const linked = app.persisted.get("pbogut.projects.forks").uuid;
+  assert.equal(linked.space, app.spaces.find(s => s.id.startsWith("space-")).id);
+  assert.equal(app.persisted.get("pbogut.projects.spaces")[linked.space], true);
+  app.creation.fork = () => child;
+  await app.command(`new-child-worktree@${linked.space}`);
+  assert.equal(app.overlays.length, 0);
+  assert.match(app.calls.at(-1)[1].body, /from the parent worktree/);
+});
 
 test("ordinary spaces ignore project definitions and keep manual tool shortcuts and normal close", async () => {
   for (const machine of [null, "vps"]) {

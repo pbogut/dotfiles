@@ -2,6 +2,7 @@
 // uses the IDs and paths the owning core sees, even inside a saved tab plan.
 export const fields = {
   projects: "pbogut.projects.spaces",
+  forks: "pbogut.projects.forks",
   names: "pbogut.projects.names",
   activity: "pbogut.projects.activity",
   suspended: "pbogut.spaces.suspended",
@@ -52,7 +53,10 @@ export function translate(field, entries, from, to) {
       continue;
     }
     if (!key.startsWith(prefix) || key.slice(prefix.length).includes("/")) continue;
-    if (field === "suspended") {
+    if (field === "forks") {
+      result[id(key)] = { ...value, parentSpace: id(value.parentSpace) };
+      if (value.space) result[id(key)].space = id(value.space);
+    } else if (field === "suspended") {
       result[id(key)] = {
         ...value, machine: to, key: path(value.key), tab: id(value.tab),
         tabs: value.tabs.map(tab => ({ ...tab, id: id(tab.id), panes: tab.panes.map(id) })),

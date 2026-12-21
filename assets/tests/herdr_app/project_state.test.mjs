@@ -7,6 +7,10 @@ test("the same core uses bare IDs from either end of a remote connection", () =>
   const tab = { id: "tab1", name: "shell", panes: ["p1", "p2"], folder: "/work" };
   const state = {
     projects: { s1: true }, names: { s1: null },
+    forks: {
+      uuid: { id: "uuid", parentSpace: "s1", space: "s2", folder: "/work--ui" },
+      launching: { id: "launching", parentSpace: "s1", folder: "/work--api" },
+    },
     activity: { s1: { machine: null, lastUsed: 71, reason: "tab" } },
     suspended: { s1: { key, tab: "placeholder", tabs: [tab], machine: null } },
     assignments: { [key]: "other", '[null,"/work/.git"]': "work" },
@@ -18,6 +22,11 @@ test("the same core uses bare IDs from either end of a remote connection", () =>
     const combined = { ...entries, ...viewer, ...elsewhere };
     assert.deepEqual(translate(field, combined, "desktop", null), entries);
     assert.deepEqual(translate(field, combined, null, null), entries);
+    if (field === "forks") {
+      assert.equal(viewer["desktop/uuid"].parentSpace, "desktop/s1");
+      assert.equal(viewer["desktop/uuid"].space, "desktop/s2");
+      assert.equal(viewer["desktop/uuid"].id, "uuid");
+    }
     if (field === "suspended") {
       const saved = viewer["desktop/s1"];
       assert.equal(saved.key, '["desktop","space","desktop/s1"]');

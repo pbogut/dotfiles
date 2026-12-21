@@ -3,6 +3,12 @@
   "title": "Named tabs",
   "palette": [
     {
+      "command": "pbogut-tabs.new-child-worktree",
+      "group": "Space",
+      "title": "New child worktree",
+      "words": "parent project branch"
+    },
+    {
       "command": "pbogut-tabs.reload-project",
       "group": "Space",
       "title": "Reload project config",

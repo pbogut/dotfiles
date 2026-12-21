@@ -128,6 +128,17 @@ export default class SpaceMenu {
     const space = spaces().find((s) => s.id === this.target.id);
     const tabs = new Set((space?.tabs ?? []).map((tab) => tab.id));
     const folder = panes().find((pane) => tabs.has(pane.tab) && pane.cwd)?.cwd || space?.folder;
+    // Native worktree actions follow the terminal. Child worktrees use the project folder.
+    if (space?.folder && folder !== space.folder && shared("pbogut.projects.spaces")?.[space.id])
+      cx.spawn(async (cx) => {
+        try {
+          const top = await exec("git", ["rev-parse", "--show-toplevel"], {
+            cwd: space.folder, on: space.machine,
+          });
+          this.projectGit = top.code === 0;
+        } catch {}
+        cx.notify();
+      });
     if (folder)
       cx.spawn(async (cx) => {
         try {
@@ -135,6 +146,7 @@ export default class SpaceMenu {
             cwd: folder,
             on: space.machine,
           });
+          if (folder === space.folder) this.projectGit = top.code === 0;
           const common = await exec(
             "git",
             ["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -151,11 +163,15 @@ export default class SpaceMenu {
     const { id, folderKey, snoozeKey } = this.target;
     const assigned = folderKey && (shared(ASSIGNMENTS) ?? {})[folderKey] !== undefined;
     const project = shared("pbogut.projects.spaces")?.[id] === true;
+    const fork = Object.values(shared("pbogut.projects.forks") ?? {}).some(item => item.space === id);
     const asleep = !!suspended()[id];
     const snoozed = isSnoozed(snoozes()[snoozeKey]);
     return [
       ...(assigned ? [["Use matching rules", "folder.reset", {}, "folder"]] : []),
       ["Rename", "space.rename", { id }, "square-pen"],
+      ...(project && !fork && this.projectGit
+        ? [["New child worktree", `pbogut-tabs.new-child-worktree@${id}`, {}, "git-branch"]]
+        : []),
       ...(this.git
         ? [
             ["New worktree", "worktree", { space: id, action: "new" }, "git-branch"],

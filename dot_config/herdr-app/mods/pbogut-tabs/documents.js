@@ -184,6 +184,13 @@ export default class ProjectDocuments {
     return !!doc?.snapshot && !doc.retry;
   }
 
+  async sync(on, change) {
+    const doc = this.documents.get(on);
+    if (!doc) throw new Error("Project settings are unavailable.");
+    await doc.sync(true, change);
+    return doc.snapshot.value;
+  }
+
   busy(space) {
     const on = space.machine ?? null;
     const id = bareId(space.id, on);

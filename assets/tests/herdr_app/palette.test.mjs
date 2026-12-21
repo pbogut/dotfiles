@@ -101,6 +101,7 @@ test("project commands are discovered from the source manifest, searchable, and 
   assert.equal(app.entries().find(e => e.name === "pbogut-keys.snooze-current").title, "Snooze space");
   const projects = app.entries().filter(e => e.name.startsWith("pbogut-tabs."));
   assert.deepEqual(projects.map(e => [e.name, e.title, e.group]), [
+    ["pbogut-tabs.new-child-worktree", "New child worktree", "Space"],
     ["pbogut-tabs.reload-project", "Reload project config", "Space"],
     ["pbogut-tabs.tasks", "Run project task", "Space"],
     ["pbogut-tabs.suspend", "Suspend space", "Space"],
@@ -109,6 +110,7 @@ test("project commands are discovered from the source manifest, searchable, and 
     ["pbogut-tabs.close-project", "Close project", "Space"],
   ]);
   for (const [query, name] of [
+    ["new child worktree", "pbogut-tabs.new-child-worktree"],
     ["snooze space", "pbogut-keys.snooze-current"],
     ["snooze workspace", "pbogut-keys.snooze-current"],
     ["suspend space", "pbogut-tabs.suspend"],
