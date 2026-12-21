@@ -1,4 +1,4 @@
-"""Exercise New child worktree in a disposable App with a local and a remote Core."""
+"""Exercise child worktrees in a disposable App with a local and a remote Core."""
 
 import json
 from pathlib import Path
@@ -261,12 +261,42 @@ exec node "$0.cjs" "$@"
         unchanged()
         if not machine:
             # Change branches only after the byte-for-byte parent checks above.
-            enter("git switch -c payouts")
+            shell = space(parent)["tabs"][0]["terminals"][0]["terminal"]
+            wait(lambda: json.loads(call(env, "hc", "get", shell, "--json")).get("foreground"),
+                 "The restored shell is ready for commands")
+            call(env, "hc", "send", shell, "git switch -c payouts")
             wait(lambda: git("branch", "--show-current") == "payouts", "Parent switches branches")
             wait(lambda: {row["id"] for row in rows(viewer) if not row["tree"]} >= children.keys(),
                  "Changing the parent branch separates the original children")
-            enter("git switch " + branch)
+            call(env, "hc", "send", shell, "git switch " + branch)
             wait(lambda: nested(viewer, reopened, children), "Switching back restores the original group")
+        # Exercise the helper in the actual linked checkouts with both projects
+        # open. Core publishes progress under bare IDs even on the remote host.
+        def integrate(action, **args):
+            output = subprocess.check_output(
+                ["node", str(ROOT / "dot_scripts/executable_herdr-app-child-worktree"), action, json.dumps(args)],
+                env=env, cwd=child, timeout=15, text=True)
+            return json.loads(output)
+
+        git("config", "user.name", "Test")
+        git("config", "user.email", "test@example.invalid")
+        (child / "tax").write_text("tax")
+        call(env, "git", "-C", str(child), "add", "tax")
+        call(env, "git", "-C", str(child), "commit", "-m", "Tax")
+        waiting = integrate("roll-up", checks=[["test", "-f", "tax"]])
+        assert waiting["state"] == "waiting-for-parent", waiting
+        unchanged()
+        git("add", "tracked", "wip")
+        git("commit", "-m", "Checkpoint")
+        checkpoint = git("rev-parse", "HEAD")
+        rolled = integrate("continue", operation=waiting["id"], checks=[["test", "-f", "wip"], ["test", "-f", "tax"]])
+        assert rolled["state"] == "rolled-up" and rolled["parentTip"] == checkpoint, rolled
+        assert git("rev-parse", "HEAD") == rolled["head"] and git("rev-parse", "HEAD^") == checkpoint
+        assert (parent / "tax").read_text() == "tax" and (sibling / "local").read_text() == "keep this"
+        assert document(env)["forks"][record["id"]]["lastRollUp"] == rolled
+        key = (machine + "/" if machine else "") + record["id"]
+        wait(lambda: shared(viewer, "pbogut.projects.forks").get(key, {}).get("lastRollUp") == rolled,
+             "The viewing client receives the roll-up from the owning Core")
         assert not ui("status")["errors"]
         return reopened, children
 
@@ -320,7 +350,7 @@ exec node "$0.cjs" "$@"
             wait(lambda: bare.keys() <= hints(host), "Restarted client can still reveal both children")
             assert nested(host, parent.removeprefix("desk/"), bare)
             assert not app(host, "status")["errors"]
-            print("PASS: local and remote creation, recovery, navigation, reopen and two-client child worktrees.")
+            print("PASS: local and remote creation, recovery, navigation, reopen, roll-up and two-client child worktrees.")
     except Exception:
         print((root / "app.log").read_text()[-3000:])
         if process and process.poll() is None:

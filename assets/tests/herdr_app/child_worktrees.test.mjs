@@ -1,25 +1,34 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 const script = fileURLToPath(new URL("../../../dot_scripts/executable_herdr-app-child-worktree", import.meta.url));
+const app = fileURLToPath(new URL("../../../dot_config/herdr-app/", import.meta.url));
 
-function fixture(t) {
+function fixture(t, integration = false, refFormat = "files") {
   const root = mkdtempSync(join(tmpdir(), "child worktree-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
   const options = {
     encoding: "utf8", stdio: "pipe",
     env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: "1" },
   };
+  if (integration) Object.assign(options.env, {
+    XDG_RUNTIME_DIR: root, HC_SESSION: "roll-up", HERDR_APP_HOME: app, HERDR_TELEMETRY: "0",
+  });
+  t.after(() => {
+    if (integration) execFileSync("hc", ["server", "stop"], options);
+    rmSync(root, { recursive: true, force: true });
+  });
   const folder = join(root, "parent's checkout");
   const git = (cwd, ...args) => execFileSync("git", args, { ...options, cwd }).trimEnd();
   const run = (action, input, cwd = folder) => JSON.parse(execFileSync(process.execPath,
     [script, action, JSON.stringify(input ?? {})], { ...options, cwd }));
-  git(root, "init", "-b", "feature/cart", folder);
+  git(root, "init", `--ref-format=${refFormat}`, "-b", "feature/cart", folder);
   git(folder, "config", "user.name", "Test");
   git(folder, "config", "user.email", "test@example.invalid");
   writeFileSync(join(folder, "tracked"), "committed");
@@ -28,8 +37,557 @@ function fixture(t) {
   const parent = run("inspect");
   const prepare = name => run("prepare", { parent, name });
   const create = (name, existing = prepare(name)) => run("create", { parent, name, existing });
-  return { root, folder, git, run, parent, prepare, create };
+  return { root, folder, git, run, parent, prepare, create, options };
 }
+
+function project(t, refFormat) {
+  const repo = fixture(t, true, refFormat);
+  const { create, run, git, options } = repo;
+  const doc = (request = {}) => JSON.parse(execFileSync(process.execPath,
+    [join(app, "mods/pbogut-tabs/documents.mjs"), JSON.stringify(request)], options));
+  const register = name => {
+    const child = { ...create(name), parentSpace: "parent", space: name };
+    const { version, value } = doc();
+    assert.ok(doc({ version, value: { ...value, forks: { ...value?.forks, [child.id]: child } } }).version);
+    return child;
+  };
+  const commit = (cwd, file, text = file) => {
+    writeFileSync(join(cwd, file), text);
+    git(cwd, "add", "--", file);
+    git(cwd, "commit", "-m", file);
+    return git(cwd, "rev-parse", "HEAD");
+  };
+  const child = register("tax");
+  const invoke = (action, input, target = child) => run(action, input, target.folder);
+  return { ...repo, doc, register, child, commit, invoke };
+}
+
+test("compare uses the recorded parent and separates committed changes from local edits", t => {
+  const { folder, child, parent, commit, invoke, run } = project(t);
+  const childTip = commit(child.folder, "tax");
+  const parentTip = commit(folder, "receipt");
+  writeFileSync(join(child.folder, "tracked"), "work in progress");
+  writeFileSync(join(child.folder, "new\nfile"), "local");
+  const result = invoke("compare");
+  assert.equal(result.parentTip, parentTip);
+  assert.equal(result.childTip, childTip);
+  assert.equal(result.base, parent.head);
+  assert.deepEqual(result.commits, [`${childTip} tax`]);
+  assert.match(result.diff, /new file mode/);
+  assert.doesNotMatch(result.diff, /receipt|work in progress/);
+  assert.deepEqual(result.tracked, [{ path: "tracked", status: " M" }]);
+  assert.deepEqual(result.untracked, ["new\nfile"]);
+  assert.throws(() => run("compare"), /registered child/);
+});
+
+test("update requires clean private work with the original parent and child histories", t => {
+  const { child, parent, folder, git, invoke, commit, doc } = project(t);
+  assert.equal(invoke("update").state, "already-in-parent");
+  const tip = commit(child.folder, "tax");
+  writeFileSync(join(child.folder, "local"), "untouched");
+  assert.throws(() => invoke("update"), /Uncommitted work.*local/);
+  rmSync(join(child.folder, "local"));
+  git(folder, "switch", "-c", "experiment");
+  assert.throws(() => invoke("update"), /parent worktree or branch changed/);
+  git(folder, "switch", parent.branch);
+  git(folder, "update-ref", "refs/remotes/origin/other", tip);
+  assert.throws(() => invoke("update"), /shared/);
+  git(folder, "update-ref", "-d", "refs/remotes/origin/other");
+  git(child.folder, "branch", "--set-upstream-to", parent.branch);
+  assert.throws(() => invoke("update"), /shared/);
+  git(child.folder, "branch", "--unset-upstream");
+  assert.equal(doc().value.forks[child.id].operation, undefined);
+  const prepared = invoke("update");
+  assert.equal(prepared.state, "needs-verification");
+  assert.equal(prepared.childTip, tip);
+  assert.equal(prepared.parentTip, parent.head);
+  assert.equal(invoke("update").operation.id, prepared.id);
+  assert.equal(git(folder, "rev-parse", "HEAD"), parent.head);
+});
+
+test("rebase protects the old series and leaves a dirty parent and unrelated branches untouched", t => {
+  const { child, parent, folder, git, invoke, commit, doc } = project(t);
+  const original = commit(child.folder, "tax");
+  git(child.folder, "branch", "keep", original);
+  git(folder, "config", "rebase.updateRefs", "true");
+  git(folder, "config", "rebase.autoStash", "true");
+  git(folder, "remote", "add", "origin", folder);
+  const newer = commit(folder, "receipt");
+  writeFileSync(join(folder, "tracked"), "staged");
+  git(folder, "add", "tracked");
+  writeFileSync(join(folder, "tracked"), "unstaged");
+  writeFileSync(join(folder, "mine"), "new");
+  const index = readFileSync(join(folder, ".git/index"));
+  const prepared = invoke("update");
+  assert.equal(prepared.state, "needs-verification");
+  assert.equal(prepared.parentTip, newer);
+  assert.equal(git(folder, "rev-parse", prepared.recoveryRef), original);
+  assert.equal(git(folder, "rev-parse", "keep"), original);
+  assert.equal(git(child.folder, "rev-parse", "HEAD^"), newer);
+  assert.equal(doc().value.forks[child.id].baseCommit, parent.head);
+  assert.match(invoke("compare").rangeDiff, /tax/);
+  assert.equal(git(folder, "rev-parse", "HEAD"), newer);
+  assert.deepEqual(readFileSync(join(folder, ".git/index")), index);
+  assert.equal(readFileSync(join(folder, "tracked"), "utf8"), "unstaged");
+  assert.equal(readFileSync(join(folder, "mine"), "utf8"), "new");
+  assert.equal(git(folder, "stash", "list"), "");
+});
+
+for (const action of ["continue", "abort"]) test(`a conflict can ${action} only its own rebase`, t => {
+  const { child, folder, git, invoke, commit, doc } = project(t);
+  const original = commit(child.folder, "tracked", "tax");
+  const newer = commit(folder, "tracked", "receipt");
+  const stopped = invoke("update");
+  assert.equal(stopped.state, "stopped");
+  assert.equal(invoke("compare").operation.id, stopped.id);
+  assert.throws(() => invoke("abort", { operation: "another" }), /operation ID/);
+  const args = { operation: stopped.id };
+  assert.throws(() => invoke("continue", args), /Resolve conflicts/);
+  const marker = join(git(child.folder, "rev-parse", "--absolute-git-dir"), "rebase-merge/herdr-operation");
+  writeFileSync(marker, "foreign");
+  assert.throws(() => invoke(action, args), /does not belong/);
+  writeFileSync(marker, stopped.id);
+  if (action === "continue") {
+    writeFileSync(join(child.folder, "tracked"), "receipt plus tax");
+    git(child.folder, "add", "tracked");
+    assert.equal(invoke(action, args).state, "needs-verification");
+    assert.equal(git(child.folder, "rev-parse", "HEAD^"), newer);
+  } else {
+    assert.equal(invoke(action, args).state, "aborted");
+    assert.equal(git(child.folder, "rev-parse", "HEAD"), original);
+    assert.equal(doc().value.forks[child.id].operation, undefined);
+  }
+  assert.equal(git(folder, "rev-parse", "HEAD"), newer);
+  assert.equal(git(folder, "rev-parse", stopped.recoveryRef), original);
+});
+
+test("an already applied patch stops instead of silently dropping a child commit", t => {
+  const { child, folder, git, invoke, commit } = project(t);
+  commit(child.folder, "same");
+  git(folder, "commit", "--allow-empty", "-m", "advance");
+  commit(folder, "same");
+  const stopped = invoke("update");
+  assert.equal(stopped.state, "stopped");
+  assert.throws(() => invoke("continue", { operation: stopped.id }), /Empty pick/);
+  assert.equal(invoke("abort", { operation: stopped.id }).state, "aborted");
+});
+
+const checks = [["git", "diff", "--exit-code", "HEAD"]];
+
+test("update records the checks for the combined commit and leaves the parent alone", t => {
+  const { child, folder, git, invoke, commit, doc } = project(t);
+  commit(child.folder, "tax");
+  const parentTip = commit(folder, "receipt");
+  assert.throws(() => invoke("update", { checks: [] }), /argument arrays/);
+  const failed = invoke("update", { checks: [["test", "-f", "missing"]] });
+  assert.equal(failed.state, "verification-failed");
+  assert.equal(failed.checks[0].passed, false);
+  assert.equal(git(folder, "rev-parse", "HEAD"), parentTip);
+  const updated = invoke("continue", { operation: failed.id, checks: [["test", "-f", "receipt"], ["test", "-f", "tax"]] });
+  assert.equal(updated.state, "updated");
+  assert.equal(updated.parentTip, parentTip);
+  assert.equal(updated.childTip, git(child.folder, "rev-parse", "HEAD"));
+  assert.equal(updated.checks.length, 2);
+  assert.equal(git(folder, "rev-parse", "HEAD"), parentTip);
+  const record = doc().value.forks[child.id];
+  assert.equal(record.operation, undefined);
+  assert.deepEqual(record.lastUpdate, updated);
+  commit(folder, "discount");
+  assert.equal(invoke("update", { checks }).state, "updated");
+});
+
+test("roll up to parent requires passing checks, preserves commits and accepts later work", t => {
+  const { child, parent, folder, git, invoke, commit, doc } = project(t);
+  const first = commit(child.folder, "tax");
+  const second = commit(child.folder, "receipt");
+  const ready = invoke("roll-up");
+  assert.equal(ready.state, "needs-verification");
+  const args = { operation: ready.id };
+  assert.equal(invoke("continue", args).state, "needs-verification");
+  assert.equal(invoke("continue", { ...args, checks: [["false"]] }).state, "verification-failed");
+  assert.equal(git(folder, "rev-parse", "HEAD"), parent.head);
+  const rolled = invoke("continue", { ...args, checks });
+  assert.equal(rolled.state, "rolled-up");
+  assert.equal(rolled.head, second);
+  assert.equal(git(folder, "rev-parse", "HEAD^"), first);
+  assert.equal(git(folder, "rev-parse", "HEAD"), second);
+  assert.equal(invoke("roll-up", { checks }).state, "already-in-parent");
+  const newer = commit(folder, "receipt-v2");
+  commit(child.folder, "discount");
+  const next = invoke("roll-up", { checks });
+  assert.equal(next.state, "rolled-up");
+  assert.equal(git(folder, "rev-parse", "HEAD^"), newer);
+  assert.equal(git(folder, "log", "--format=%s", `${parent.head}..HEAD`), "discount\nreceipt-v2\nreceipt\ntax");
+  const record = doc().value.forks[child.id];
+  assert.deepEqual(record.lastRollUp, next);
+  assert.equal(record.operation, undefined);
+  assert.equal(record.baseCommit, parent.head);
+});
+
+test("roll-up waits for local work, detects a switched parent and repeats verification after a checkpoint", t => {
+  const { folder, parent, child, git, commit, invoke } = project(t);
+  commit(child.folder, "tax");
+  git(folder, "config", "merge.autoStash", "true");
+  writeFileSync(join(folder, "tracked"), "work in progress");
+  const waiting = invoke("roll-up", { checks });
+  assert.equal(waiting.state, "waiting-for-parent");
+  assert.match(waiting.reason, /tracked/);
+  assert.equal(readFileSync(join(folder, "tracked"), "utf8"), "work in progress");
+  assert.equal(git(folder, "stash", "list"), "");
+  const args = { operation: waiting.id };
+  git(folder, "switch", "-c", "experiment");
+  assert.throws(() => invoke("continue", args), /parent worktree or branch changed/);
+  git(folder, "switch", parent.branch);
+  const newer = commit(folder, "tracked", "parent work");
+  const ready = invoke("continue", args);
+  assert.equal(ready.state, "needs-verification");
+  assert.equal(ready.parentTip, newer);
+  assert.equal(git(folder, "rev-parse", "HEAD"), newer);
+  assert.equal(invoke("continue", { operation: ready.id, checks }).state, "rolled-up");
+});
+
+test("a child commit made during verification cannot ride along on an earlier result", t => {
+  const { folder, parent, child, git, commit, invoke } = project(t);
+  commit(child.folder, "tax");
+  assert.throws(() => invoke("roll-up", { checks: [["git", "commit", "--allow-empty", "-m", "late"]] }),
+    /child commit changed/);
+  assert.equal(git(folder, "rev-parse", "HEAD"), parent.head);
+  assert.equal(invoke("compare").operation.state, "needs-verification");
+});
+
+test("siblings rebase and test together, then only the losing sibling rebases and tests again", async t => {
+  const { root, folder, git, commit, register, child, options, doc } = project(t);
+  const sibling = register("receipt");
+  const children = [child, sibling];
+  for (const c of children) commit(c.folder, c.name);
+  const initial = commit(folder, "discount");
+  const barrier = join(root, "barrier");
+  writeFileSync(barrier, `#!/bin/sh
+set -eu
+branch=$(git branch --show-current)
+name=\${branch##*--}
+marker="$HOME/$1-$name"
+git rev-parse HEAD >> "$marker"
+peer=tax
+if [ "$name" = tax ]; then peer=receipt; fi
+for i in $(seq 1 200); do
+  if [ -f "$HOME/$1-$peer" ]; then exit 0; fi
+  sleep 0.02
+done
+exit 3
+`, { mode: 0o700 });
+  writeFileSync(join(folder, ".git/hooks/pre-rebase"), '#!/bin/sh\nexec "$HOME/barrier" rebase\n', { mode: 0o700 });
+  const results = await Promise.all(children.map(async c => {
+    const { stdout } = await promisify(execFile)(process.execPath, [script, "roll-up",
+      JSON.stringify({ checks: [[barrier, "test"]] })], { ...options, cwd: c.folder });
+    return JSON.parse(stdout);
+  }));
+  assert.deepEqual(results.map(r => r.state), ["rolled-up", "rolled-up"]);
+  const [first, second] = results.sort((a, b) => a.attempt - b.attempt);
+  assert.equal(first.parentTip, initial);
+  assert.equal(second.parentTip, first.head);
+  assert.equal(second.attempt, 2);
+  assert.equal(git(folder, "rev-parse", "HEAD"), second.head);
+  assert.equal(git(folder, "rev-parse", "HEAD^^"), initial);
+  const { forks } = doc().value;
+  for (const c of children) {
+    const rolled = forks[c.id].lastRollUp;
+    assert.equal(forks[c.id].operation, undefined);
+    for (const stage of ["rebase", "test"]) {
+      const tips = readFileSync(join(root, `${stage}-${c.name}`), "utf8").trim().split("\n");
+      assert.equal(tips.length, rolled.attempt);
+      assert.equal(tips.at(-1), stage === "test" ? rolled.head : rolled.originalTip);
+    }
+  }
+});
+
+test("a moving parent bounds retries without reusing checks from a previous tip", t => {
+  const { folder, git, child, commit, invoke } = project(t);
+  commit(child.folder, "tax");
+  const moving = [["git", "-C", folder, "commit", "--allow-empty", "-m", "advance"]];
+  const paused = invoke("roll-up", { checks: moving });
+  assert.equal(paused.state, "retry-limit");
+  assert.equal(paused.attempt, 3);
+  assert.equal(git(folder, "log", "-1", "--format=%s"), "advance");
+  const result = invoke("continue", { operation: paused.id, checks });
+  assert.equal(result.state, "rolled-up");
+  assert.equal(result.attempt, 4);
+  assert.equal(git(folder, "log", "-1", "--format=%s"), "tax");
+});
+
+test("lost acknowledgement after the fast-forward reconciles even after more work on both sides", t => {
+  const { root, child, parent, folder, git, invoke, commit, doc, options } = project(t);
+  const tip = commit(child.folder, "tax");
+  const path = options.env.PATH;
+  writeFileSync(join(root, "git"), `#!/bin/sh
+export PATH="$ORIGINAL_PATH"
+if [ "$1" = merge ]; then
+  git "$@" || exit 1
+  echo "lost reply" >&2
+  exit 1
+fi
+exec git "$@"
+`, { mode: 0o700 });
+  options.env.ORIGINAL_PATH = path;
+  options.env.PATH = `${root}:${path}`;
+  assert.throws(() => invoke("roll-up", { checks }), /lost reply/);
+  options.env.PATH = path;
+  assert.equal(doc().value.forks[child.id].operation.state, "verified");
+  assert.equal(git(folder, "rev-parse", "HEAD"), tip);
+  const newer = commit(folder, "other");
+  commit(child.folder, "later");
+  const recovered = invoke("roll-up");
+  assert.equal(recovered.state, "rolled-up");
+  assert.equal(recovered.childTip, tip);
+  assert.equal(recovered.parentTip, parent.head);
+  assert.equal(recovered.head, newer);
+  assert.equal(doc().value.forks[child.id].operation, undefined);
+  assert.equal(git(folder, "rev-parse", "HEAD"), newer);
+  assert.equal(invoke("compare").commits.length, 1);
+});
+
+test("ignored data survives collisions in both the child and the parent worktree", t => {
+  const { child, folder, git, commit, invoke } = project(t);
+  commit(child.folder, "tax");
+  const parentTip = commit(folder, "receipt");
+  writeFileSync(join(folder, ".git/info/exclude"), "tax\nreceipt\n");
+  writeFileSync(join(child.folder, "receipt"), "private");
+  assert.throws(() => invoke("roll-up", { checks }), /overwritten at receipt/);
+  assert.equal(readFileSync(join(child.folder, "receipt"), "utf8"), "private");
+  rmSync(join(child.folder, "receipt"));
+  mkdirSync(join(folder, "tax"));
+  writeFileSync(join(folder, "tax/local"), "preserve");
+  assert.throws(() => invoke("roll-up", { checks }), /overwritten at tax/);
+  assert.equal(readFileSync(join(folder, "tax/local"), "utf8"), "preserve");
+  assert.equal(git(folder, "rev-parse", "HEAD"), parentTip);
+});
+
+test("roll-up waits for a parent task and the parent's Neovim buffer check", async t => {
+  const { root, folder, parent, child, git, options, commit, invoke } = project(t);
+  const hc = (...args) => execFileSync("hc", args, { ...options, cwd: folder });
+  const tip = commit(child.folder, "tax");
+  const task = JSON.parse(hc("run", "--bg", "--json", "--label", "herdr.space=parent",
+    "--label", "pbogut.task.state=running", "--", "sleep", "60"));
+  const waiting = invoke("roll-up", { checks });
+  assert.equal(waiting.state, "waiting-for-parent");
+  assert.match(waiting.reason, /active task/);
+  hc("kill", task.address);
+  const vim = join(script, "../executable_herdr-app-vim");
+  const draft = join(root, "draft");
+  const editor = JSON.parse(hc("run", "--bg", "--json", "--label", "herdr.space=parent", "--",
+    "env", "HERDR_APP_SPACE_ID=parent", "bash", vim, "--start", "-u", "NONE", "-i", "NONE",
+    "+call setline(1, 'draft')", draft));
+  let socket;
+  await t.waitFor(() => {
+    const fg = JSON.parse(hc("get", editor.address, "--json")).foreground;
+    assert.equal(fg?.name, "nvim");
+    socket = fg.argv[fg.argv.indexOf("--listen") + 1];
+    assert.equal(execFileSync("nvim", ["--server", socket, "--remote-expr", "&modified"], options).trim(), "1");
+    return true;
+  }, { timeout: 5000 });
+  writeFileSync(join(root, "herdr-app-vim"), '#!/bin/sh\nexec bash "$VIM_SOURCE" "$@"\n', { mode: 0o700 });
+  options.env.VIM_SOURCE = vim;
+  options.env.PATH = `${root}:${options.env.PATH}`;
+  const args = { operation: waiting.id };
+  const pending = invoke("continue", args);
+  assert.match(pending.reason, /Neovim/);
+  assert.equal(git(folder, "rev-parse", "HEAD"), parent.head);
+  execFileSync("nvim", ["--server", socket, "--remote-expr", "execute('write')"], options);
+  assert.equal(readFileSync(draft, "utf8").trim(), "draft");
+  assert.equal(invoke("continue", args).head, tip);
+  hc("kill", editor.address);
+});
+
+test("fresh checks requested while waiting invalidate a previous success", t => {
+  const { child, parent, folder, git, commit, invoke } = project(t);
+  commit(child.folder, "tax");
+  writeFileSync(join(folder, "local"), "unfinished");
+  const waiting = invoke("roll-up", { checks });
+  rmSync(join(folder, "local"));
+  const args = { operation: waiting.id };
+  assert.equal(invoke("continue", { ...args, checks: [["false"]] }).state, "verification-failed");
+  assert.equal(invoke("continue", args).state, "verification-failed");
+  assert.equal(git(folder, "rev-parse", "HEAD"), parent.head);
+  assert.equal(invoke("continue", { ...args, checks }).state, "rolled-up");
+});
+
+test("restart before or after rebase recognizes actual Git progress without replaying picks", t => {
+  const { child, folder, git, commit, invoke, doc } = project(t);
+  const original = commit(child.folder, "tax");
+  const newer = commit(folder, "receipt");
+  const guard = join(folder, ".git/hooks/pre-rebase");
+  writeFileSync(guard, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  assert.throws(() => invoke("roll-up"), /pre-rebase/);
+  const before = doc();
+  const op = before.value.forks[child.id].operation;
+  assert.equal(op.state, "rebasing");
+  assert.equal(git(child.folder, "rev-parse", "HEAD"), original);
+  rmSync(guard);
+  const ready = invoke("continue", { operation: op.id });
+  assert.equal(ready.state, "needs-verification");
+  // Restore the snapshot from just before Git ran as if the response was lost.
+  assert.ok(doc({ version: doc().version, value: before.value }).version);
+  const rolled = invoke("continue", { operation: op.id, checks });
+  assert.equal(rolled.head, ready.childTip);
+  assert.equal(git(folder, "rev-parse", "HEAD^"), newer);
+  assert.equal(git(folder, "rev-parse", rolled.recoveryRef), original);
+});
+
+test("a rewind, an unrelated Git operation or a replacement checkout prevents the fast-forward", t => {
+  const { child, folder, git, commit, invoke, parent } = project(t);
+  commit(child.folder, "tax");
+  const advanced = commit(folder, "receipt");
+  const ready = invoke("roll-up");
+  const args = { operation: ready.id, checks };
+  git(folder, "reset", "--hard", parent.head);
+  assert.throws(() => invoke("continue", args), /rewound/);
+  git(folder, "reset", "--hard", advanced);
+  const cherry = join(folder, ".git/CHERRY_PICK_HEAD");
+  writeFileSync(cherry, ready.childTip);
+  assert.throws(() => invoke("continue", args), /CHERRY_PICK_HEAD/);
+  assert.equal(readFileSync(cherry, "utf8"), ready.childTip);
+  rmSync(cherry);
+  git(folder, "worktree", "remove", child.folder);
+  git(folder, "worktree", "add", child.folder, child.branch);
+  assert.throws(() => invoke("continue", args), /child worktree changed/);
+  assert.equal(git(folder, "rev-parse", "HEAD"), advanced);
+});
+
+test("a second client cannot claim the child, and unexpected merge commits block preparation", t => {
+  const { child, folder, git, commit, invoke, doc, options } = project(t);
+  commit(child.folder, "tax");
+  const held = openSync(join(git(child.folder, "rev-parse", "--absolute-git-dir"), "herdr-child.lock"), "w");
+  try {
+    execFileSync("flock", ["-n", "3"], { ...options, stdio: ["ignore", "pipe", "pipe", held] });
+    assert.throws(() => invoke("roll-up", { checks }), /Another client/);
+  } finally {
+    closeSync(held);
+  }
+  git(child.folder, "switch", "-c", "experiment");
+  commit(child.folder, "experiment");
+  git(child.folder, "switch", child.branch);
+  git(child.folder, "merge", "--no-ff", "-m", "Merge experiment", "experiment");
+  assert.throws(() => invoke("roll-up", { checks }), /merge commits/);
+  assert.equal(doc().value.forks[child.id].operation, undefined);
+  assert.equal(git(folder, "rev-parse", "HEAD"), child.baseCommit);
+});
+
+test("verification checks the checkout between commands and shares no command arguments", t => {
+  const { child, parent, folder, git, commit, invoke, doc } = project(t);
+  commit(child.folder, "tax");
+  assert.throws(() => invoke("roll-up", { checks: [
+    ["git", "switch", "--detach", parent.head], ["test", "!", "-e", "tax"], ["git", "switch", child.branch],
+  ] }), /named branch/);
+  assert.equal(git(folder, "rev-parse", "HEAD"), parent.head);
+  git(child.folder, "switch", child.branch);
+  const args = { operation: invoke("compare").operation.id };
+  const marker = "dummy-private-argument";
+  assert.equal(invoke("continue", { ...args, checks: [["false", marker]] }).state, "verification-failed");
+  assert.equal(invoke("continue", { ...args, checks: [[`npm test -- --token=${marker}`]] }).state, "verification-failed");
+  assert.ok(!JSON.stringify(doc()).includes(marker));
+  assert.equal(invoke("continue", { ...args, checks: [["true", marker]] }).state, "rolled-up");
+  assert.ok(!JSON.stringify(doc()).includes(marker));
+});
+
+for (const kind of ["same", "other", "reftable"]) test(`a nested cherry-pick blocks abort and continue: ${kind}`, t => {
+  const { child, folder, git, commit, invoke } = project(t, kind === "reftable" ? kind : "files");
+  const original = commit(child.folder, "tracked", "tax");
+  commit(folder, "tracked", "receipt");
+  const stopped = invoke("update");
+  const hotfix = kind === "same" ? original : commit(folder, "tracked", "hotfix");
+  commit(child.folder, "tracked", "combined");
+  assert.throws(() => git(child.folder, "cherry-pick", hotfix), /could not apply/);
+  writeFileSync(join(child.folder, "tracked"), "new resolution");
+  git(child.folder, "add", "tracked");
+  for (const action of ["continue", "abort"])
+    assert.throws(() => invoke(action, { operation: stopped.id }), /CHERRY_PICK_HEAD|outside the helper/);
+  assert.equal(git(child.folder, "rev-parse", "CHERRY_PICK_HEAD"), hotfix);
+  assert.equal(git(child.folder, "show", ":tracked"), "new resolution");
+});
+
+test("a background process from a hook or check cannot keep either worktree locked", t => {
+  const { child, folder, git, options, commit, invoke } = project(t);
+  commit(child.folder, "tax");
+  const background = "sleep 4 </dev/null >/dev/null 2>&1 &";
+  writeFileSync(join(folder, ".git/hooks/post-merge"), `#!/bin/sh\n${background}\n`, { mode: 0o700 });
+  assert.equal(invoke("roll-up", { checks: [["sh", "-c", background]] }).state, "rolled-up");
+  for (const [cwd, role] of [[folder, "parent"], [child.folder, "child"]]) {
+    const lock = join(git(cwd, "rev-parse", "--absolute-git-dir"), `herdr-${role}.lock`);
+    execFileSync("flock", ["-n", lock, "true"], options);
+  }
+});
+
+test("if the helper dies during a hook, only the running Git command keeps the locks", async t => {
+  const { root, child, folder, git, options, commit, invoke } = project(t);
+  const tip = commit(child.folder, "tax");
+  writeFileSync(join(folder, ".git/hooks/post-merge"), `#!/bin/sh
+sleep 8 </dev/null >/dev/null 2>&1 &
+echo running > "$HOME/hook"
+for i in $(seq 1 200); do
+  if [ -f "$HOME/release" ]; then exit 0; fi
+  sleep 0.02
+done
+exit 1
+`, { mode: 0o700 });
+  const helper = spawn(process.execPath, [script, "roll-up", JSON.stringify({ checks })],
+    { env: options.env, cwd: child.folder, stdio: "ignore" });
+  await t.waitFor(() => assert.equal(readFileSync(join(root, "hook"), "utf8").trim(), "running"), { timeout: 3500 });
+  const exit = once(helper, "exit");
+  helper.kill("SIGKILL");
+  await exit;
+  const locks = [join(folder, ".git/herdr-parent.lock"),
+    join(git(child.folder, "rev-parse", "--absolute-git-dir"), "herdr-child.lock")];
+  for (const lock of locks) assert.throws(() => execFileSync("flock", ["-n", lock, "true"], options));
+  writeFileSync(join(root, "release"), "");
+  for (const lock of locks) execFileSync("flock", ["-w", "2", lock, "true"], options);
+  assert.equal(invoke("roll-up").head, tip);
+});
+
+test("a directory rename cannot redirect a new file onto ignored data during rebase", t => {
+  const { child, folder, git, commit, invoke } = project(t);
+  for (const dir of ["src", "dest"]) mkdirSync(join(child.folder, dir));
+  commit(child.folder, "src/a");
+  commit(child.folder, "dest/b");
+  git(folder, "merge", "--ff-only", child.branch);
+  git(folder, "mv", "src/a", "dest/a");
+  git(folder, "commit", "-m", "Move directory");
+  commit(child.folder, "src/notes", "child");
+  writeFileSync(join(folder, ".git/info/exclude"), "dest/notes\n");
+  writeFileSync(join(child.folder, "dest/notes"), "ignored");
+  assert.throws(() => invoke("roll-up", { checks }), /overwritten at dest\/notes/);
+  assert.equal(readFileSync(join(child.folder, "dest/notes"), "utf8"), "ignored");
+  assert.equal(readFileSync(join(child.folder, "src/notes"), "utf8"), "child");
+  rmSync(join(child.folder, "dest/notes"));
+  assert.equal(invoke("roll-up", { checks }).state, "stopped");
+  assert.equal(readFileSync(join(child.folder, "dest/notes"), "utf8"), "child");
+});
+
+test("ignored data survives a generated file/directory conflict backup", t => {
+  const { child, folder, commit, invoke } = project(t);
+  commit(folder, "entry");
+  mkdirSync(join(child.folder, "entry"));
+  commit(child.folder, "entry/new");
+  writeFileSync(join(folder, ".git/info/exclude"), "entry~HEAD\n");
+  writeFileSync(join(child.folder, "entry~HEAD"), "local data");
+  assert.throws(() => invoke("update"), /overwritten at entry/);
+  assert.equal(readFileSync(join(child.folder, "entry~HEAD"), "utf8"), "local data");
+});
+
+for (const before of [true, false]) test(`an external skip cannot pass rebase recovery (commit before: ${before})`, t => {
+  const { child, folder, git, commit, invoke } = project(t);
+  commit(child.folder, "tracked", "tax");
+  const parentTip = commit(folder, "tracked", "receipt");
+  const stopped = invoke("roll-up");
+  if (before) {
+    git(child.folder, "restore", "--source=HEAD", "--staged", "--worktree", "tracked");
+    commit(child.folder, "unrelated");
+  }
+  git(child.folder, "rebase", "--skip");
+  if (!before) commit(child.folder, "unrelated");
+  assert.throws(() => invoke("continue", { operation: stopped.id, checks }), /series changed/);
+  assert.equal(git(folder, "rev-parse", "HEAD"), parentTip);
+  assert.equal(git(folder, "rev-parse", stopped.recoveryRef), stopped.originalTip);
+});
 
 test("a missing nested checkout cannot fall back to its enclosing repository", t => {
   const { root, folder, git, run, parent } = fixture(t);

@@ -1,0 +1,572 @@
+// Runs on the owning machine, from the child root. Core IDs are already local.
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { closeSync, constants, existsSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { basename, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { core } from "./recovery.mjs";
+
+const name = "pbogut-projects";
+const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const locks = [];
+
+// Keep the locks in a waiting process if the helper dies during a Git update.
+// Neither the command nor background programs started by its hooks inherit them.
+function run(cwd, argv, output) {
+  const [command, ...args] = locks.length
+    ? ["sh", "-c", '(exec "$@") 3>&- 4>&-; exit $?', "herdr", ...argv] : argv;
+  return execFileSync(command, args, {
+    cwd, encoding: "utf8", stdio: ["ignore", output, output, ...locks], maxBuffer: 32 * 1024 * 1024,
+  });
+}
+
+function git(cwd, ...args) {
+  return run(cwd, ["git", ...args], "pipe").replace(/\n$/, "");
+}
+
+function gitDir(folder) {
+  return git(folder, "rev-parse", "--absolute-git-dir");
+}
+
+async function locked(folder, role, run) {
+  const fd = openSync(join(gitDir(folder), `herdr-${role}.lock`),
+    constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  try {
+    try {
+      execFileSync("flock", [...(role === "parent" ? ["-w", "10"] : ["-n"]), "3"],
+        { stdio: ["ignore", "pipe", "pipe", fd] });
+    } catch (error) {
+      if (error.status === 1) throw new Error(`Another client is using this ${role} worktree.`);
+      throw error;
+    }
+    locks.push(fd);
+    try {
+      return await run();
+    } finally {
+      locks.pop();
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function changes(folder) {
+  const entries = git(folder, "--no-optional-locks", "status", "--porcelain=v1", "-z",
+    "--no-renames", "--untracked-files=all", "--ignore-submodules=none");
+  const tracked = [], untracked = [];
+  for (const entry of entries.split("\0").filter(Boolean)) {
+    if (entry.startsWith("?? ")) untracked.push(entry.slice(3));
+    else tracked.push({ status: entry.slice(0, 2), path: entry.slice(3) });
+  }
+  return { tracked, untracked };
+}
+
+async function relationship() {
+  const folder = realpathSync(process.cwd());
+  const { value } = await core("doc.get", { name });
+  const records = Object.entries(value?.forks ?? {}).filter(([, r]) => r.folder === folder);
+  if (records.length !== 1) throw new Error("Run this at the root of a registered child worktree.");
+  const [id, record] = records[0];
+  if (id !== record.id || !uuid.test(id) || !oid.test(record.baseCommit) ||
+      record.branch !== `${record.parentBranch}--${record.name}` || record.parentFolder === folder ||
+      record.commonDir !== git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir") ||
+      readFileSync(join(record.commonDir, `herdr-fork-${id}`), "utf8") !== record.identity)
+    throw new Error("Invalid child worktree relationship or checkout receipt.");
+  const op = record.operation;
+  if (op && (!uuid.test(op.id) || !["update", "roll-up"].includes(op.action) ||
+      !Number.isSafeInteger(op.attempt) || op.attempt < 1 ||
+      ![op.base, op.parentTip, op.originalTip, op.childTip ?? op.originalTip].every(tip => oid.test(tip)) ||
+      (op.recoveryRef && op.recoveryRef !== `refs/herdr/child-worktrees/${id}/${op.id}/${op.attempt}`)))
+    throw new Error("Invalid child worktree operation. Review the saved record.");
+  return record;
+}
+
+// Never overwrite concurrent changes to the space IDs or another child's
+// progress. A changed operation or checkout invalidates the caller's claim.
+function current(record, value) {
+  const live = value?.forks?.[record.id];
+  if (!live || ["id", "folder", "branch", "identity", "commonDir", "baseCommit", "parentFolder",
+    "parentBranch", "parentIdentity", "operation", "lastUpdate", "lastRollUp"].some(key =>
+    !isDeepStrictEqual(live[key], record[key])))
+    throw new Error("The recorded child worktree changed. Compare again before continuing.");
+  return live;
+}
+
+async function save(record, operation, extra) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const { value, version } = await core("doc.get", { name });
+    const next = { ...current(record, value), ...extra, operation };
+    if (!operation) delete next.operation;
+    value.forks[record.id] = next;
+    try {
+      await core("doc.set", { name, version, value });
+      delete record.operation;
+      Object.assign(record, next);
+      return;
+    } catch (error) {
+      if (error.kind !== "conflict") throw error;
+    }
+  }
+  throw new Error("Project settings kept changing. Compare again before continuing.");
+}
+
+function pseudoRef(folder, ref) {
+  try {
+    return git(folder, "rev-parse", "--verify", "--quiet", ref);
+  } catch (error) {
+    if (error.status !== 1) throw error;
+  }
+}
+
+function idle(folder, ownRebase = false) {
+  const dir = gitDir(folder);
+  for (const file of ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD",
+    "REVERT_HEAD", "sequencer", "BISECT_START", "index.lock"]) {
+    if (ownRebase && file === "rebase-merge") continue;
+    const ref = ["CHERRY_PICK_HEAD", "REVERT_HEAD"].includes(file) && pseudoRef(folder, file);
+    if (!ref && !existsSync(join(dir, file))) continue;
+    // An empty pick leaves both pseudorefs pointing at the sequencer's pick.
+    if (ownRebase && file === "CHERRY_PICK_HEAD") {
+      const stopped = join(dir, "rebase-merge/stopped-sha");
+      if (ref && ref === pseudoRef(folder, "REBASE_HEAD") && existsSync(stopped) &&
+          readFileSync(stopped, "utf8").trim() === ref) continue;
+    }
+    throw new Error(`Git operation in ${folder}: ${file}.`);
+  }
+}
+
+function ancestor(folder, base, tip) {
+  if (!oid.test(base) || !oid.test(tip)) throw new Error("Invalid recorded commit.");
+  try {
+    git(folder, "merge-base", "--is-ancestor", base, tip);
+    return true;
+  } catch (error) {
+    if (error.status === 1) return false;
+    throw error;
+  }
+}
+
+function clean(folder) {
+  const { tracked, untracked } = changes(folder);
+  const files = [...tracked.map(t => t.path), ...untracked];
+  if (files.length) throw Object.assign(new Error(`Uncommitted work in ${folder}: ${JSON.stringify(files)}`),
+    { files });
+  if (/^[a-zS] /m.test(git(folder, "ls-files", "-v")))
+    throw new Error(`Cannot verify hidden index changes in ${folder}.`);
+}
+
+// Git can invent paths during a pick: an inferred directory move or a
+// file/directory conflict can write files absent from both input trees.
+function previewPicks(folder, onto, base, tip, check) {
+  for (const pick of git(folder, "rev-list", "--reverse", `${base}..${tip}`).split("\n").filter(Boolean)) {
+    let output;
+    try {
+      output = git(folder, "-c", "merge.directoryRenames=conflict", "merge-tree", "--write-tree",
+        "--name-only", "--no-messages", "-z", `--merge-base=${base}`, onto, pick);
+    } catch (error) {
+      if (error.status !== 1) throw error;
+      output = error.stdout;
+    }
+    const [tree, ...conflicts] = output.split("\0");
+    if (!oid.test(tree)) throw new Error("Cannot preview the rebase safely.");
+    for (const path of conflicts.filter(Boolean)) check(path, true);
+    onto = tree;
+    base = pick;
+  }
+}
+
+// Include ignored files and untracked directories during checkout, replay
+// and abort. Git names conflict backups using the current side's label.
+function protectFiles(folder, target, series) {
+  const other = new Set(git(folder, "ls-files", "--others", "--directory", "--no-empty-directory", "-z")
+    .split("\0").filter(Boolean).map(path => path.replace(/\/$/, "")));
+  if (!other.size) return;
+  const directories = new Set(), backups = new Set();
+  for (const path of other) {
+    for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) directories.add(path.slice(0, i));
+    for (let i = path.indexOf("~"); i >= 0; i = path.indexOf("~", i + 1)) backups.add(path.slice(0, i));
+  }
+  const check = (path, conflict = false) => {
+    let prefix = path;
+    while (prefix && !other.has(prefix)) prefix = prefix.substring(0, prefix.lastIndexOf("/"));
+    if (prefix || directories.has(path) || (conflict && backups.has(path.substring(0, path.lastIndexOf("~")))))
+      throw new Error(`Local files would be overwritten at ${path}.`);
+  };
+  for (const path of git(folder, "ls-tree", "-r", "--name-only", "-z", target).split("\0").filter(Boolean)) check(path);
+  if (series) {
+    const { base, originalTip } = series;
+    const paths = git(folder, "log", "--format=", "--name-only", "--no-renames", "-z", `${base}..${originalTip}`);
+    for (const path of paths.split("\0").filter(Boolean)) check(path);
+    previewPicks(folder, target, base, originalTip, check);
+  }
+}
+
+function privateBranch({ folder, branch }, base, tip) {
+  const range = `${base}..${tip}`;
+  if (git(folder, "rev-list", "--merges", "-1", range))
+    throw new Error("The child worktree contains merge commits. Review its history first.");
+  const first = git(folder, "rev-list", "--reverse", range).split("\n")[0];
+  const tracked = git(folder, "for-each-ref", "--format=%(upstream)%(push:remotename)", `refs/heads/${branch}`);
+  const remotes = git(folder, "for-each-ref", "--format=%(refname)", "refs/remotes");
+  if (tracked || remotes.split("\n").some(ref => ref.endsWith(`/${branch}`)) ||
+      (first && git(folder, "for-each-ref", `--contains=${first}`, "--format=%(refname)", "refs/remotes")))
+    throw new Error("The child branch may be shared. Review it before rewriting history.");
+}
+
+function parentHead(record, checkout) {
+  const parent = checkout(record.parentFolder);
+  if (parent.folder !== record.parentFolder || parent.commonDir !== record.commonDir ||
+      parent.identity !== record.parentIdentity || parent.branch !== record.parentBranch)
+    throw new Error("The parent worktree or branch changed.");
+  return parent.head;
+}
+
+function tips(record, checkout) {
+  const child = checkout(record.folder);
+  if (child.folder !== record.folder || child.commonDir !== record.commonDir ||
+      child.identity !== record.identity || child.branch !== record.branch)
+    throw new Error("The child worktree or branch changed.");
+  return { childTip: child.head, parentTip: parentHead(record, checkout) };
+}
+
+function compare(record, { parentTip, childTip }) {
+  const { folder, branch, parentBranch, parentFolder, operation, lastUpdate, lastRollUp } = record;
+  const base = git(folder, "merge-base", "--all", parentTip, childTip);
+  if (!oid.test(base)) throw new Error("Expected one shared merge base.");
+  const commits = git(folder, "log", "--reverse", "--format=%H %s", "-z", `${base}..${childTip}`);
+  const result = {
+    branch, parentBranch, parentFolder, parentTip, childTip, base, operation, lastUpdate, lastRollUp,
+    commits: commits.split("\0").filter(Boolean),
+    diff: git(folder, "diff", "--no-color", "--no-ext-diff", "--no-textconv", base, childTip, "--"),
+    ...changes(folder),
+  };
+  if (operation?.recoveryRef && operation.childTip)
+    result.rangeDiff = git(folder, "range-diff", "--no-color", `${operation.base}..${operation.originalTip}`,
+      `${operation.parentTip}..${operation.childTip}`);
+  return result;
+}
+
+// Plain head-name, onto and orig-head can also describe a rebase someone
+// started by hand. Stamp our own sequencer before it runs its first pick.
+function ownedRebase(record) {
+  const { operation: op, folder, branch } = record;
+  const dir = join(gitDir(folder), "rebase-merge");
+  if (!existsSync(dir)) return false;
+  const matches = (file, expected) => existsSync(join(dir, file)) &&
+    readFileSync(join(dir, file), "utf8").trimEnd() === expected;
+  if (!op?.recoveryRef || !matches("herdr-operation", op.id) ||
+      !matches("head-name", `refs/heads/${branch}`) || !matches("onto", op.parentTip) ||
+      !matches("orig-head", op.originalTip) || git(folder, "rev-parse", `refs/heads/${branch}`) !== op.originalTip ||
+      git(folder, "branch", "--show-current"))
+    throw new Error("The active rebase does not belong to this operation. Leaving it alone.");
+  return true;
+}
+
+async function afterRebase(record, checkout) {
+  const { folder, operation: op } = record;
+  idle(folder);
+  const { childTip } = tips(record, checkout);
+  const receipt = join(gitDir(folder), `herdr-picks-${op.id}`);
+  const picks = existsSync(receipt) && readFileSync(receipt, "utf8").trimEnd();
+  if (!picks || !ancestor(folder, op.parentTip, childTip) ||
+      picks !== git(folder, "rev-list", "--reverse", `${op.parentTip}..${childTip}`) ||
+      picks.split("\n").length !== Number(git(folder, "rev-list", "--count", `${op.base}..${op.originalTip}`)) ||
+      git(folder, "rev-list", "-1", "--merges", `${op.parentTip}..${childTip}`))
+    throw new Error(`The rebased series changed unexpectedly. Review ${op.recoveryRef} before continuing.`);
+  const next = { ...op, state: "needs-verification", childTip };
+  await save(record, next);
+  return next;
+}
+
+async function rebase(record, checkout, resume = false) {
+  const { folder, operation: op } = record;
+  const marker = `sh -c 'set -C; echo "${op.id}" > "\${1%/*}/herdr-operation"' sh`;
+  // An external skip followed by an unrelated commit can preserve the count.
+  // Record the actual tip after every pick, even across conflicts or a crash.
+  const receipt = `if test "$(git config --get herdr.operation)" = "${op.id}"; then ` +
+    `git rev-parse HEAD >> "$(git rev-parse --git-path herdr-picks-${op.id})"; fi`;
+  try {
+    const args = resume ? ["--continue"] : [
+      "--interactive", "--exec", receipt, "--no-autostash", "--no-update-refs", "--no-autosquash", "--no-rebase-merges",
+      "--no-fork-point", "--reapply-cherry-picks", "--empty=stop", "--onto", op.parentTip, op.base,
+    ];
+    git(folder, "-c", "merge.directoryRenames=conflict", "-c", "core.editor=true", "-c", `sequence.editor=${marker}`,
+      "-c", `herdr.operation=${op.id}`, "-c", "rebase.autoStash=false", "-c", "rebase.updateRefs=false",
+      "-c", "rerere.enabled=false", "rebase", ...args);
+  } catch (error) {
+    if (!ownedRebase(record)) throw error;
+    const next = { ...op, state: "stopped" };
+    await save(record, next);
+    return { ...next, detail: error.stderr?.trim(), ...changes(folder) };
+  }
+  return afterRebase(record, checkout);
+}
+
+async function resume(record, checkout, action) {
+  const { folder, operation: op } = record;
+  const active = ownedRebase(record);
+  idle(folder, active);
+  if (active) {
+    const receipt = join(gitDir(folder), `herdr-picks-${op.id}`);
+    const expected = existsSync(receipt) ? readFileSync(receipt, "utf8").trimEnd().split("\n").at(-1) : op.parentTip;
+    if (git(folder, "rev-parse", "HEAD") !== expected)
+      throw new Error("The stopped rebase moved outside the helper. Review it before continuing or aborting.");
+  }
+  if (op.recoveryRef && git(folder, "rev-parse", "--verify", op.recoveryRef) !== op.originalTip)
+    throw new Error("The recovery ref changed. Review the child history.");
+  if (action === "abort") {
+    if (active) {
+      protectFiles(folder, op.originalTip);
+      git(folder, "rebase", "--abort");
+    }
+    await save(record, null);
+    return { state: "aborted", recoveryRef: op.recoveryRef };
+  }
+  if (active) {
+    const parent = parentHead(record, checkout);
+    if (!ancestor(folder, op.parentTip, parent)) throw new Error("The parent history was rewound.");
+    privateBranch(record, op.base, op.originalTip);
+    if (git(folder, "ls-files", "-u") || git(folder, "diff", "--name-only"))
+      throw new Error("Resolve conflicts and stage the intended changes before continuing.");
+    if (!git(folder, "diff", "--cached", "--name-only"))
+      throw new Error("Empty pick. Review the original commit before continuing or abort the rebase.");
+    const resolved = readFileSync(join(gitDir(folder), "rebase-merge/stopped-sha"), "utf8").trim();
+    if (!oid.test(resolved)) throw new Error("Cannot identify the stopped pick.");
+    protectFiles(folder, git(folder, "write-tree"), { base: resolved, originalTip: op.originalTip });
+    return rebase(record, checkout, true);
+  }
+  if (op.state === "rebasing" || op.state === "stopped") {
+    if (tips(record, checkout).childTip !== op.originalTip) return afterRebase(record, checkout);
+    if (op.state === "stopped") throw new Error("The rebase is no longer active. Abort this operation and compare again.");
+    return startRebase(record, checkout);
+  }
+  return op;
+}
+
+// Also covers interruption between recording the operation and starting Git.
+function startRebase(record, checkout) {
+  const { folder, operation: op } = record;
+  const now = tips(record, checkout);
+  if (now.childTip !== op.originalTip || !ancestor(folder, op.parentTip, now.parentTip))
+    throw new Error("The worktrees changed before the rebase. Compare again.");
+  idle(folder);
+  clean(folder);
+  privateBranch(record, op.base, op.originalTip);
+  protectFiles(folder, op.parentTip, op);
+  return rebase(record, checkout);
+}
+
+async function prepare(record, checkout, op) {
+  const { folder, baseCommit, lastRollUp, lastUpdate, operation: previous } = record;
+  idle(folder);
+  const { childTip, parentTip } = tips(record, checkout);
+  clean(folder);
+  if (previous && (previous.childTip !== childTip || !ancestor(folder, previous.parentTip, parentTip)))
+    throw new Error("The child changed or the parent history was rewound. Compare again.");
+  if (!ancestor(folder, lastRollUp?.childTip ?? baseCommit, parentTip) ||
+      !ancestor(folder, lastUpdate?.parentTip ?? baseCommit, parentTip) ||
+      !ancestor(folder, lastUpdate?.parentTip ?? baseCommit, childTip) ||
+      !ancestor(folder, lastRollUp?.childTip ?? baseCommit, childTip))
+    throw new Error("History no longer matches the recorded base or a previous update.");
+  if (ancestor(folder, childTip, parentTip)) {
+    if (previous) return complete(record, parentTip);
+    return { state: "already-in-parent", childTip, parentTip };
+  }
+  const base = git(folder, "merge-base", "--all", childTip, parentTip);
+  if (!oid.test(base)) throw new Error("Expected one shared merge base.");
+  const next = { ...op, base, parentTip, originalTip: childTip };
+  if (base === parentTip) {
+    privateBranch(record, base, childTip);
+    const ready = { ...next, state: "needs-verification", childTip };
+    await save(record, ready);
+    return ready;
+  }
+  next.recoveryRef = `refs/herdr/child-worktrees/${record.id}/${op.id}/${op.attempt}`;
+  privateBranch(record, base, childTip);
+  protectFiles(folder, parentTip, next);
+  git(folder, "update-ref", next.recoveryRef, childTip, "");
+  await save(record, { ...next, state: "rebasing" });
+  return startRebase(record, checkout);
+}
+
+function unchangedChild(record, checkout) {
+  idle(record.folder);
+  const { parentTip, childTip } = tips(record, checkout);
+  if (childTip !== record.operation.childTip)
+    throw new Error("The child commit changed. Abort this operation and verify the new work.");
+  clean(record.folder);
+  if (!ancestor(record.folder, record.operation.parentTip, parentTip))
+    throw new Error("The parent history was rewound.");
+  return parentTip;
+}
+
+// Arguments and command errors can contain credentials. Share only program
+// names and outcomes. Only run checks supplied in this invocation.
+async function verify(record, checkout, checks) {
+  const op = record.operation;
+  const results = [];
+  for (const [command, ...args] of checks) {
+    unchangedChild(record, checkout);
+    const program = /^[a-zA-Z0-9_./+-]+$/.test(command) ? basename(command) : "check";
+    try {
+      run(record.folder, [command, ...args], 2);
+      results.push({ program, passed: true });
+    } catch (error) {
+      results.push({ program, passed: false, exit: error.status ?? null });
+      const failed = { ...op, state: "verification-failed", checks: results };
+      await save(record, failed);
+      return failed;
+    }
+  }
+  unchangedChild(record, checkout);
+  const verified = { ...op, checks: results, state: "verified" };
+  if (op.action === "update") {
+    const lastUpdate = { ...verified, state: "updated" };
+    await save(record, null, { lastUpdate });
+    return lastUpdate;
+  }
+  await save(record, verified);
+  return verified;
+}
+
+function verified(op) {
+  return op?.action === "roll-up" && ["verified", "waiting-for-parent", "retry-limit"].includes(op.state) &&
+    op.checks?.length && op.checks.every(check => check.passed === true);
+}
+
+async function complete(record, head) {
+  const lastRollUp = { ...record.operation, state: "rolled-up", head };
+  delete lastRollUp.reason;
+  await save(record, null, { lastRollUp });
+  return lastRollUp;
+}
+
+// A reopened space can appear in the layout before its new ID reaches the
+// project document. Check both, plus terminals working in the checkout.
+async function parentBusy({ parentSpace, parentFolder, parentProject }) {
+  const [{ value }, { terminals }] = await Promise.all([
+    core("doc.get", { name: "herdr-app" }), core("terminal.list", {}),
+  ]);
+  const spaces = new Set([parentSpace]);
+  const editors = new Set();
+  for (const space of value?.spaces ?? []) {
+    const path = space.folder?.replace(/\/+$/, "");
+    if (path === parentFolder || (path && path === parentProject)) spaces.add(space.id);
+    if (spaces.has(space.id))
+      for (const tab of space.tabs ?? []) if (tab.name === "nvim") editors.add(tab.id);
+  }
+  const inside = path => path === parentFolder || path?.startsWith(`${parentFolder}/`);
+  for (const { address, foreground, labels, cwd, status, records } of terminals) {
+    const space = labels["herdr.space"];
+    if (!spaces.has(space) && !inside(cwd) && !inside(foreground?.cwd)) continue;
+    if (labels["pbogut.setup.state"] === "running" || labels["pbogut.teardown.state"] === "running" ||
+        ((labels["pbogut.task"] || labels["pbogut.task.state"]) &&
+          !["success", "failed"].includes(labels["pbogut.task.state"])) ||
+        [status, ...Object.values(records ?? {})].some(s => s && !["idle", "done"].includes(s.state)))
+      return `The parent worktree has an active task or agent in ${address}.`;
+    if (foreground?.name === "nvim" || editors.has(labels["herdr.tab"])) {
+      try {
+        const env = { ...process.env };
+        delete env.HERDR_APP_SPACE_ID;
+        execFileSync("herdr-app-vim", ["--check-clean", space, address], { env, timeout: 5000, stdio: "ignore" });
+      } catch {
+        return `Check for unsaved Neovim buffers in ${address}.`;
+      }
+    } else if (!["sh", "bash", "zsh", "fish", "dash", "nu", "lazygit"].includes(foreground?.name) &&
+        !["idle", "done"].includes(status?.state)) {
+      return `Cannot verify that ${address} is idle in the parent worktree.`;
+    }
+  }
+}
+
+// The verified pair is durable before Git runs. If the reply is lost after
+// the merge, the next caller can reconcile it even after a sibling advances.
+async function fastForward(record, checkout) {
+  const { folder, parentFolder, operation: op } = record;
+  const live = current(record, (await core("doc.get", { name })).value);
+  const { parentTip } = tips(record, checkout);
+  if (!ancestor(folder, op.parentTip, op.childTip)) throw new Error("The result is not a fast-forward.");
+  if (ancestor(folder, op.childTip, parentTip)) return { head: parentTip };
+  if (unchangedChild(record, checkout) !== op.parentTip) return { retry: true };
+  idle(parentFolder);
+  try {
+    clean(parentFolder);
+  } catch (error) {
+    if (error.files) return { reason: error.message };
+    throw error;
+  }
+  const reason = await parentBusy(live);
+  if (reason) return { reason };
+  if (unchangedChild(record, checkout) !== op.parentTip) return { retry: true };
+  idle(parentFolder);
+  clean(parentFolder);
+  protectFiles(parentFolder, op.childTip);
+  git(parentFolder, "merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", op.childTip);
+  const head = parentHead(record, checkout);
+  if (head !== op.childTip) throw new Error("Parent moved during the fast-forward. Compare before retrying.");
+  return { head };
+}
+
+async function finish(record, checkout, result, checks) {
+  if (checks && verified(result) && parentHead(record, checkout) === result.parentTip) {
+    // A caller asking for fresh checks supersedes the earlier result, even if
+    // the new command fails or the helper is interrupted before it returns.
+    result = { ...result, state: "needs-verification" };
+    delete result.checks;
+    delete result.reason;
+    await save(record, result);
+  }
+  for (let attempt = 1; ; attempt++) {
+    if (checks && ["needs-verification", "verification-failed"].includes(result.state))
+      result = await verify(record, checkout, checks);
+    if (!verified(result)) return result;
+    const outcome = await locked(record.parentFolder, "parent", () => fastForward(record, checkout));
+    if (outcome.head) return complete(record, outcome.head);
+    if (!outcome.retry || attempt === 3) {
+      const waiting = { ...result, state: outcome.retry ? "retry-limit" : "waiting-for-parent",
+        reason: outcome.reason ?? "The parent keeps moving. Continue to try again." };
+      await save(record, waiting);
+      return waiting;
+    }
+    result = await prepare(record, checkout, { id: randomUUID(), action: "roll-up", attempt: result.attempt + 1 });
+  }
+}
+
+export async function integrate(action, input, { checkout, checkoutIdentity }) {
+  if (Object.keys(process.env).some(k => ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"].includes(k)))
+    throw new Error("Clear Git checkout overrides before working with child worktrees.");
+  process.env.GIT_NO_REPLACE_OBJECTS = "1";
+  process.env.GIT_TERMINAL_PROMPT = "0";
+  delete process.env.GIT_SEQUENCE_EDITOR;
+  delete process.env.GIT_EDITOR;
+  const { checks } = input;
+  if (checks !== undefined && (!Array.isArray(checks) || !checks.length ||
+    checks.some(args => !Array.isArray(args) || !args[0] || args.some(arg => typeof arg !== "string"))))
+    throw new Error("Supply one or more checks as argument arrays.");
+  const record = await relationship();
+  if (checkoutIdentity(record.folder) !== record.identity) throw new Error("The child worktree changed.");
+  if (action === "compare") {
+    if (ownedRebase(record))
+      return compare(record, { parentTip: parentHead(record, checkout), childTip: record.operation.originalTip });
+    return compare(record, tips(record, checkout));
+  }
+  return locked(record.folder, "child", async () => {
+    current(record, (await core("doc.get", { name })).value);
+    const op = record.operation;
+    if (verified(op)) {
+      const { parentTip } = tips(record, checkout);
+      if (ancestor(record.folder, op.childTip, parentTip)) return complete(record, parentTip);
+    }
+    let result;
+    if (action === "continue" || action === "abort") {
+      if (!op || !op.id || input.operation !== op.id) throw new Error("Supply the current operation ID from compare.");
+      result = await resume(record, checkout, action);
+    } else {
+      if (op) return { state: "in-progress", operation: op };
+      result = await prepare(record, checkout, { id: randomUUID(), action, attempt: 1 });
+    }
+    return finish(record, checkout, result, checks);
+  });
+}

@@ -4,6 +4,7 @@ const { execFileSync } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const { closeSync, constants, lstatSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } = require("node:fs");
 const { dirname, join } = require("node:path");
+const { pathToFileURL } = require("node:url");
 
 function git(cwd, ...args) {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
@@ -138,14 +139,21 @@ function create(input) {
   }
 }
 
-try {
+async function main() {
   const [action, input] = process.argv.slice(2);
-  if (action === "inspect") console.log(JSON.stringify(inspect()));
-  else if (action === "identity") console.log(JSON.stringify(checkoutIdentity(process.cwd())));
-  else if (action === "prepare") console.log(JSON.stringify(prepare(JSON.parse(input))));
-  else if (action === "create") console.log(JSON.stringify(create(JSON.parse(input))));
-  else throw new Error("Expected inspect, identity, prepare or create.");
-} catch (error) {
+  if (action === "inspect") return inspect();
+  if (action === "identity") return checkoutIdentity(process.cwd());
+  if (action === "prepare") return prepare(JSON.parse(input));
+  if (action === "create") return create(JSON.parse(input));
+  if (!["compare", "update", "roll-up", "continue", "abort"].includes(action))
+    throw new Error("Expected inspect, identity, prepare, create, compare, update, roll-up, continue or abort.");
+  const home = process.env.HERDR_APP_HOME ??
+    join(process.env.XDG_CONFIG_HOME || join(process.env.HOME, ".config"), "herdr-app");
+  const { integrate } = await import(pathToFileURL(join(home, "mods/pbogut-tabs/child-worktree.mjs")));
+  return integrate(action, JSON.parse(input ?? "{}"), { checkout, checkoutIdentity });
+}
+
+main().then(result => console.log(JSON.stringify(result))).catch(error => {
   console.error(error.stderr?.toString().trim() || error.message);
   process.exitCode = 1;
-}
+});

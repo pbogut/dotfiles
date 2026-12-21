@@ -409,6 +409,75 @@ Update `~/.scripts/herdr-app-child-worktree` on each machine that owns
 worktrees. The sidebar uses its `identity` command to distinguish a checkout
 from a replacement at the same path.
 
+### Update or roll up a child worktree
+
+Run the helper from the child worktree root on its owning machine, using
+the same Core session as Herdr. The machine needs the updated helper and
+`mods/pbogut-tabs/child-worktree.mjs`. These operations currently use the CLI.
+
+```sh
+herdr-app-child-worktree compare
+herdr-app-child-worktree update
+herdr-app-child-worktree roll-up
+```
+
+Choose one operation at a time:
+
+- **Compare with parent** shows the recorded branches, current tips, outstanding
+  commits and diff. `tracked` and `untracked` list local changes separately.
+  During a rebase, the comparison uses the original child tip. After a rebase,
+  `rangeDiff` compares the two commit series while verification is pending.
+- **Update from parent** rebases committed child work onto the parent's local
+  commit and stops after verification. The parent can have unfinished edits.
+- **Roll up to parent** also fast-forwards the recorded parent branch after
+  verification. Individual commits stay separate. The child stays open.
+
+Commit the intended changes first and keep the child clean. Only use this
+workflow on private branches. The helper checks locally known upstream and
+remote refs. It cannot detect a push that left no local record. Rebase can
+change commit IDs. `recoveryRef` preserves the old tip before each rewrite.
+Git records each replayed tip in `herdr-picks-<id>` in the child's Git
+directory so recovery can detect skipped commits. The helper uses
+`git merge-tree` to check for collisions with ignored files. When Git infers
+a directory move, it stops for you to review where new files belong.
+
+Without checks, a prepared operation returns `needs-verification`. Review
+`compare`, then use `operation.id` from that output to continue. For example,
+in a project with an npm test suite:
+
+```sh
+herdr-app-child-worktree continue '{"operation":"<id>","checks":[["npm","test"]]}'
+```
+
+Each check is an argument array. The helper runs it directly in the child
+worktree and sends output to stderr. Core stores program names and results.
+Keep secrets out of command lines. You can also pass `checks`
+to `update` or `roll-up` to run them immediately. On `verification-failed`,
+fix the problem and supply checks again. If the child commit changed, abort
+the previous operation and start a new one.
+
+Read the JSON `state` before treating an operation as complete. `updated`,
+`rolled-up` and `already-in-parent` indicate success. `in-progress` reports
+an existing operation. Use `compare` after a disconnect to find its ID.
+
+```sh
+herdr-app-child-worktree continue '{"operation":"<id>"}'
+herdr-app-child-worktree abort '{"operation":"<id>"}'
+```
+
+On `stopped`, resolve the conflict in the child, stage the intended changes
+and continue. An empty pick requires review. Abort cancels the helper's active
+rebase, discarding conflict resolutions. Once rebase finishes, abort clears
+the pending operation and leaves the new commits in place.
+
+`waiting-for-parent` reports local edits, active programs or an editor that
+could have unsaved buffers. Save or finish that work and continue. Only the
+final checks and fast-forward lock the parent. If a sibling advances it, the
+helper releases the lock, rebases again and repeats checks supplied in this
+invocation. Without checks it waits for verification of the new tip. After
+three attempts, `retry-limit` pauses for another `continue`. Other Git clients
+and editors do not observe this lock.
+
 ### Project tab definitions
 
 Put `herdr-project.json` beside `.bare` so sibling worktrees share it:
