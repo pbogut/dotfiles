@@ -208,6 +208,72 @@ test("real Git worktrees use the project name and initial, independently of labe
   assert.deepEqual(app.row(spaces[4]), ["S", "Site"], "Missing name uses the existing regular-repo override, not the wildcard");
 });
 
+test("the sidebar checks the last roll-up against the child checkout and its parent branch", async t => {
+  const root = await mkdtemp("/tmp/pbogut/opencode/herdr-rolled-up-");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const folder = join(root, "tax worktree");
+  const parentBranch = "feature/cart", branch = `${parentBranch}--tax`;
+  await git(root, "init", "-b", parentBranch);
+  await git(root, "commit", "--allow-empty", "-m", "Base");
+  await git(root, "worktree", "add", "-b", branch, folder);
+  const space = { id: "desk/a", machine: "desk", folder, active: true };
+  const child = { space: space.id, folder, branch, name: "tax", identity: "child", commonDir: join(root, ".git"),
+    parentSpace: "desk/p", parentBranch, parentFolder: root };
+  const app = await fixture([space], async (bin, args, { cwd, on }) => {
+    assert.equal(on, "desk");
+    if (bin === "sh" && args[1].includes("herdr-app-child-worktree")) return { code: 0, stdout: '"child"' };
+    try {
+      return { code: 0, ...await execute(bin, args, { cwd, env }) };
+    } catch (error) {
+      return { code: error.code, stdout: error.stdout, stderr: error.stderr };
+    }
+  });
+  const publish = change => app.shared.set("pbogut.projects.forks", { tax: { ...child, ...change } });
+  const label = async (elapsed = 60_001) => {
+    app.state.now += elapsed;
+    await app.refresh();
+    return text(app.view.row(app.view.ordered()[0], {})).includes("✓ Rolled up");
+  };
+  publish({});
+  assert.equal(await label(), false, "A fresh checkout has no roll-up");
+  const tracked = join(folder, "tracked");
+  await writeFile(tracked, "tax");
+  await git(folder, "add", "tracked");
+  await git(folder, "commit", "-m", "Tax");
+  const childTip = (await git(folder, "rev-parse", "HEAD")).stdout.trim();
+  await git(root, "merge", "--ff-only", branch);
+  child.lastRollUp = { state: "rolled-up", childTip };
+  publish({});
+  assert.equal(await label(250), true, "Core updates trigger a refresh before the Git fallback");
+  space.status = "working";
+  assert.equal(app.view.ordered()[0].worktreeProgress, "Working");
+  space.status = "idle";
+  publish({ operation: { state: "needs-verification" } });
+  assert.equal(app.view.ordered()[0].worktreeProgress, "Review and verify");
+  publish({ archived: { childTip } });
+  assert.equal(app.view.ordered()[0].worktreeProgress, "Archived");
+  publish({});
+  await git(root, "commit", "--allow-empty", "-m", "Later parent work");
+  assert.equal(await label(), true);
+  await writeFile(join(folder, "new"), "draft");
+  assert.equal(await label(5_001), false, "Editor saves in the active checkout clear the label");
+  await rm(join(folder, "new"));
+  await writeFile(tracked, "draft");
+  assert.equal(await label(), false, "Unstaged changes count");
+  await git(folder, "add", "tracked");
+  assert.equal(await label(), false, "Staged changes count");
+  await git(folder, "restore", "--source=HEAD", "--staged", "--worktree", "tracked");
+  assert.equal(await label(), true);
+  await git(folder, "switch", "-c", "experiment");
+  assert.equal(await label(), false, "Another branch at the same commit is unrelated");
+  await git(folder, "switch", branch);
+  await git(root, "reset", "--hard", "HEAD~2");
+  assert.equal(await label(), false, "Parent history no longer includes the roll-up");
+  await git(root, "merge", "--ff-only", branch);
+  await git(folder, "commit", "--allow-empty", "-m", "More work");
+  assert.equal(await label(), false, "A clean child with a new commit needs another roll-up");
+});
+
 test("lookups distinguish machines, share folder caches and retry only on explicit reload", async () => {
   const folder = "/projects/gitlab.com/team/pms/branch";
   const spaces = [

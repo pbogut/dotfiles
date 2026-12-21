@@ -305,12 +305,15 @@ exec node "$0.cjs" "$@"
         key = (machine + "/" if machine else "") + record["id"]
         wait(lambda: shared(viewer, "pbogut.projects.forks").get(key, {}).get("lastRollUp") == rolled,
              "The viewing client receives the roll-up from the owning Core")
-        wait(lambda: any(row["id"] == space(child)["id"] and not row.get("worktreeProgress") for row in rows(viewer)),
-             "The sidebar clears the waiting operation")
 
         def row(path):
             target = space(path)["id"]
             return next((r for r in rows(viewer) if r["id"] == target), {})
+
+        wait(lambda: row(child).get("worktreeProgress") == "Rolled up",
+             "The sidebar replaces the waiting operation with the completed roll-up")
+        assert "Rolled up" in row(child)["worktreeTip"]
+        call(viewer, "herdr-app", "shot", str(root / f"{env['HC_SESSION']}-rolled-up.png"))
 
         def lifecycle(path, action):
             ui("do", f"pbogut-tabs.child-{action}@" + space(path)["id"])
@@ -328,6 +331,7 @@ exec node "$0.cjs" "$@"
             wait(lambda: tabs(target) == ["shell"] and row(target).get("depth") == depth,
                  f"Independent project at depth {depth}")
             assert space(target)["machine"] == machine and space(target)["active"]
+            assert not row(target).get("worktreeProgress"), "A new child starts at the parent tip without a roll-up"
             assert not (target / "draft").exists() and (source / "draft").read_text() == "private"
             (source / "draft").unlink()
             link, = [f for f in records(env) if f["folder"] == str(target)]
@@ -377,6 +381,10 @@ exec node "$0.cjs" "$@"
         for path, target in [(leaf, grandchild), (grandchild, child), (child, parent)]:
             result = integrate("roll-up", path, checks=[["test", "-f", "cents"]])
             assert result["state"] == "rolled-up" and (target / "cents").read_text() == "checked"
+            wait(lambda: row(path).get("worktreeProgress") == "Rolled up", f"Show the roll-up of {path.name}")
+            if target == child:
+                wait(lambda: row(child).get("childName") and not row(child).get("worktreeProgress"),
+                     "Receiving a grandchild's commit clears the previous roll-up")
             if target == parent:
                 break
             assert not (parent / "cents").exists()

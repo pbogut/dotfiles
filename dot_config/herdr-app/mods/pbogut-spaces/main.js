@@ -98,7 +98,21 @@ function foldedGroups(key) {
   }
 }
 
-function progress(child, status) {
+function rollUpTip(child) {
+  if (!child?.archived && !child?.operation && child?.lastRollUp?.state === "rolled-up")
+    return child.lastRollUp.childTip;
+}
+
+// Keep paths on the owning machine. Only scan the checkout if the rolled-up
+// commit is still current and the recorded parent branch still contains it.
+const checkRollUp = `
+  test "$(git rev-parse --verify HEAD)" = "$1" &&
+  git --no-replace-objects merge-base --is-ancestor HEAD "$2" &&
+  changes=$(git --no-optional-locks status --porcelain --untracked-files=normal --ignore-submodules=none) &&
+  test -z "$changes"
+`;
+
+function progress(child, status, checkout) {
   if (!child) return;
   if (child.archived) return "Archived";
   if (status === "blocked") return "Needs you";
@@ -112,14 +126,15 @@ function progress(child, status) {
   })[state];
   if (child.assignment?.state === "opening") return "Setup";
   if ([child.assignment, child.integration].some(job => job?.state === "starting")) return "Starting";
+  if (checkout?.rolledUpTip && checkout.rolledUpTip === rollUpTip(child)) return "Rolled up";
 }
 
-function worktreeTip(child, snooze, git) {
+function worktreeTip({ worktree: child, snooze, g: git }, state) {
   const tip = snoozeTooltip(snooze);
   if (!child) return tip;
   const current = git?.branch && git.branch !== child.branch ? `Terminal branch: ${git.branch}` : null;
   return [child.branch, child.folder, `Parent: ${child.parentBranch}`, child.parentFolder, child.purpose,
-    current, progress(child), child.operation?.reason,
+    current, state, child.operation?.reason,
     ["occupied", "failed"].includes(child.assignment?.state) && "Close oc-task and reload the project to retry.",
     ["occupied", "failed"].includes(child.integration?.state) && "Close oc-integrate and retry the same action.", tip]
     .filter(Boolean).join("\n");
@@ -194,7 +209,7 @@ export default class Spaces extends View {
     }
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
-    this.worktreeKeys = new Set();
+    this.worktrees = new Map(); // project key -> child record, or null for a parent only
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
     this.pending = new Set(); // where()s to look at next
     this.busy = {}; // pane -> an agent working or a program in front of its shell
@@ -243,7 +258,7 @@ export default class Spaces extends View {
     }
     this.refreshMachines(cx);
     cx.timer.every(15000, (cx) => this.refreshMachines(cx));
-    // Refresh only when the refs could have changed (see `due`).
+    // Refresh Git only when needed (see `due`).
     cx.timer.every(250, (cx) => this.checkNew(cx));
     if (!checking())
       cx.spawn(async (cx) => {
@@ -481,10 +496,17 @@ export default class Spaces extends View {
     const keys = new Set(Object.values(at).filter((k) => JSON.parse(k)[1]));
     // Group marked projects by their configured checkout even after a shell cd.
     for (const s of sp) if (s.folder && isProject(s)) keys.add(projectKey(s));
-    // Only recorded parent/child links need the extra identity check.
-    const linked = new Set(Object.values(shared("pbogut.projects.forks") ?? {}).flatMap(f => [f.parentSpace, f.space]));
-    const projects = new Set(sp.filter(s => s.folder && linked.has(s.id)).map(projectKey));
-    for (const key of projects) keys.add(key);
+    // A project can be both a child and a parent. Keep its own roll-up record.
+    const forks = Object.values(shared("pbogut.projects.forks") ?? {});
+    const linked = new Map(forks.map(f => [f.parentSpace, null]));
+    for (const child of forks) linked.set(child.space, child);
+    const projects = new Map();
+    for (const space of sp) {
+      if (!space.folder || !linked.has(space.id)) continue;
+      const key = projectKey(space);
+      keys.add(key);
+      projects.set(key, linked.get(space.id));
+    }
     for (const k of Object.keys(this.git))
       if (!keys.has(k)) {
         delete this.git[k];
@@ -502,8 +524,16 @@ export default class Spaces extends View {
         pending.cancel();
       }
     const due = new Set([...keys].filter((k) => !(k in this.git)));
-    for (const key of projects) if (!this.worktreeKeys.has(key)) due.add(key);
-    this.worktreeKeys = projects;
+    // A remote roll-up can move the parent too, without a local Git event.
+    for (const [key, child] of projects) {
+      const previous = this.worktrees.get(key);
+      if (previous === undefined || rollUpTip(child) !== rollUpTip(previous)) due.add(key);
+      if (child?.lastRollUp && child.lastRollUp.childTip !== previous?.lastRollUp?.childTip) {
+        const parent = sp.find(s => s.id === child.parentSpace);
+        if (parent?.folder) due.add(projectKey(parent));
+      }
+    }
+    this.worktrees = projects;
     for (const [id, k] of Object.entries(at))
       if (this.at[id] && this.at[id] !== k && keys.has(k)) due.add(k);
     this.at = at;
@@ -524,9 +554,13 @@ export default class Spaces extends View {
       this.ready[m.name] = ready;
     }
     if (window().active) {
+      // Saving in an editor need not touch Git's refs or end a command.
+      const active = sp.find(s => s.active);
+      const editing = active && projectKey(active);
       for (const k of keys) {
         const asks = this.git[k] || this.unsure.has(k);
-        if (asks && !this.folded.has(JSON.parse(k)[0]) && now - (this.checked[k] ?? 0) > FALLBACK)
+        const interval = k === editing && rollUpTip(projects.get(k)) ? 5000 : FALLBACK;
+        if (asks && !this.folded.has(JSON.parse(k)[0]) && now - (this.checked[k] ?? 0) > interval)
           due.add(k);
       }
     }
@@ -628,7 +662,7 @@ export default class Spaces extends View {
     const [on, cwd] = JSON.parse(key);
     this.checked[key] = Date.now();
     try {
-      // Ref-only reads avoid scanning the worktree or waking its index watch.
+      // Start with ref-only reads. Only a past roll-up needs a worktree scan.
       // Two reads: a folder name may itself contain a newline.
       const [r, common] = await both(
         exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], { cwd, on }),
@@ -666,9 +700,15 @@ export default class Spaces extends View {
         repo: JSON.stringify([on, repo]),
         linked: repo !== `${top}/.git`,
       };
-      if (this.worktreeKeys.has(key)) {
+      if (this.worktrees.has(key)) {
         const result = await exec("sh", ["-c", 'exec "$HOME/.scripts/herdr-app-child-worktree" identity'], { cwd, on });
         if (result.code === 0) info.identity = JSON.parse(result.stdout);
+        const child = this.worktrees.get(key);
+        const tip = rollUpTip(child);
+        if (tip && info.identity === child.identity && info.branch === child.branch && repo === child.commonDir) {
+          const check = await exec("sh", ["-c", checkRollUp, "herdr", tip, `refs/heads/${child.parentBranch}`], { cwd, on });
+          if (check.code === 0) info.rolledUpTip = tip;
+        }
       }
       this.git[key] = info;
       this.unsure.delete(key);
@@ -826,7 +866,10 @@ export default class Spaces extends View {
       this.ordering = { key, at: Date.now() };
       moveSpaces(order, target);
     }
-    return out.map((r, i) => ({ ...r, i })).filter((r) => this.shown.has(r.w.id));
+    return out.map((r, i) => {
+      const state = progress(r.worktree, r.w.status, r.checkout);
+      return { ...r, i, worktreeProgress: state, worktreeTip: worktreeTip(r, state) };
+    }).filter((r) => this.shown.has(r.w.id));
   }
 
   toggleChildren(key, cx) {
@@ -1308,15 +1351,15 @@ export default class Spaces extends View {
     const snapshot = [null, ...remote].flatMap((machine) =>
       rows
         .filter((r) => (r.w.machine ?? null) === machine)
-        .map(({ w, g, tree, folder, snooze, worktree, worktreeSearchText, ancestors }) => ({
+        .map(({ w, g, tree, folder, snooze, worktree, worktreeProgress, worktreeTip, worktreeSearchText, ancestors }) => ({
           id: w.id,
           name: this.name(w),
           ...(worktree ? {
             childName: worktree.name,
-            worktreeProgress: progress(worktree, w.status),
+            worktreeProgress,
             depth: ancestors.length,
             worktreeSearchText,
-            worktreeTip: worktreeTip(worktree, snooze, g),
+            worktreeTip,
           } : {}),
           folder,
           ...(snooze === RETURNED ? { returned: true } : {}),
@@ -1366,11 +1409,12 @@ export default class Spaces extends View {
 
   row(row, t) {
     const { w, g, checkout, project, tree, snooze, asleep, worktree, childrenKey, ancestors } = row;
-    const tip = worktreeTip(worktree, snooze, g);
+    const tip = row.worktreeTip;
     const on = this.isSelected(w);
     const branch = project && !worktree ? checkout?.branch : null;
     const name = worktree?.name ?? (branch ? shortBranch(branch) : this.name(w));
-    const state = progress(worktree, w.status);
+    const state = row.worktreeProgress;
+    const rolledUp = state === "Rolled up";
     const nested = tree || project;
     const icon = this.icon(w, nested, t);
     const folded = this.childrenFolded.has(childrenKey);
@@ -1407,7 +1451,8 @@ export default class Spaces extends View {
           .when(asleep, (el) => el.child(sleepIcon(t, 14)))
           .when(isSnoozed(snooze), (el) => el.child(snoozeClock(t, 13)))
           .when(snooze === RETURNED, (el) => el.child(returnBell(t, 13)))
-          .child(state ? div().flex_none().text_size(11).text_color(t.muted).child(state)
+          .child(state ? div().flex_none().text_size(11)
+            .text_color(rolledUp ? t.ansi2 : t.muted).child(rolledUp ? `✓ ${state}` : state)
             : g ? this.gitTail(g, t, !tip, branch ?? (tree && worktree?.branch)) : div().flex_1())
           .when(childrenKey, el => el.child(
             h_flex()
@@ -1464,8 +1509,8 @@ export default class Spaces extends View {
   }
 
   compact(row, t) {
-    const { w, i, g, snooze, asleep, worktree } = row;
-    const tip = worktreeTip(worktree, snooze, g);
+    const { w, i, snooze, asleep } = row;
+    const tip = row.worktreeTip;
     return railCell(
       this.draggable(h_flex(), row, t)
         .id(`space-${w.id}`)

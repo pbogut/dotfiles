@@ -465,6 +465,13 @@ OpenCode defaults to Plan. Confirm the parent branch shown for a roll-up.
 The sidebar reports progress, including **Waiting for parent** when local
 work blocks the final fast-forward.
 
+After a successful roll-up, the sidebar shows a green **✓ Rolled up** while
+the child is clean, still at the rolled-up commit and its parent branch still
+contains that commit. Later parent commits keep the checkmark. New child
+commits, local edits or untracked files clear it on the next Git refresh.
+The child stays open and still blocks its own parent's integration until
+you archive it.
+
 Continue in the integration tab if it is still open. After closing that tab,
 use **Resume child worktree operation** to open a fresh Build session for the
 pending operation. **Abort child worktree operation** asks for confirmation
