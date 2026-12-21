@@ -164,7 +164,7 @@ export default class SpacePicker {
                           h_flex()
                             .items_center()
                             .gap(8)
-                            .when(Boolean(row.tree), (el) => el.pl(22))
+                            .when(Boolean(row.tree), (el) => el.pl(22 + Math.min(60, ((row.depth || 1) - 1) * 12)))
                             .when(Boolean(row.icon), (el) =>
                               el.child(
                                 row.icon.svg

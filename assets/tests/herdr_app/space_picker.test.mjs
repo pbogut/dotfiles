@@ -107,8 +107,8 @@ test("space results follow the sidebar rather than activity, and filtering retai
 
 test("a child worktree is searchable by its parent label and short name together", async () => {
   const app = await picker();
-  Object.assign(app.state.rows[1], { childName: "tax", worktreeSearchText: "tax Cart redesign", tree: "└─" });
-  app.search("redesign TAX");
+  Object.assign(app.state.rows[1], { childName: "tax", worktreeSearchText: "tax Cart redesign Checkout", tree: "└─", depth: 2 });
+  app.search("checkout redesign TAX");
   assert.deepEqual(app.ids(), ["second"]);
   app.submit();
   assert.deepEqual(app.state.calls, [["close"], ["space.select", "second"]]);

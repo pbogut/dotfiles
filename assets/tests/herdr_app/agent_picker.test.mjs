@@ -121,9 +121,9 @@ test("picker follows the published sidebar order, starts on the current agent, a
 
 test("a child worktree agent matches its parent and short name before and after publication", async () => {
   const app = await picker();
-  const metadata = { name: "Store", branch: "", worktreeSearchText: "tax Cart redesign" };
+  const metadata = { name: "Store", branch: "", worktreeSearchText: "tax Cart redesign Checkout" };
   Object.assign(app.shared.get("pbogut.agents.rows")[1], metadata);
-  app.search("redesign tax");
+  app.search("checkout redesign tax");
   assert.deepEqual(app.ids(), ["local"]);
   app.shared.set("pbogut.agents.rows", []);
   app.shared.set("pbogut.spaces.rows", [{ id: "s-local", ...metadata }]);

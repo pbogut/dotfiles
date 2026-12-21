@@ -387,6 +387,61 @@ test("child worktrees follow the recorded parent, fold locally and reveal on sel
   assert.ok(find(restarted.view.render(restarted.cx), "space-b"));
 });
 
+test("nested folds reveal the entire selected path and leave unrelated subtrees folded", async () => {
+  const root = { id: "p", name: "Seasonal offer", active: true, folder: "/repo/cart" };
+  const spaces = [root], forks = {};
+  function add(parent, id, name) {
+    const folder = `${parent.folder}--${id}`;
+    const child = { id, folder, name };
+    spaces.unshift(child);
+    forks[id] = { space: id, name: id, identity: id, branch: folder.slice(6), folder, commonDir: "/repo/.bare",
+      parentIdentity: parent.id, parentSpace: parent.id, parentFolder: parent.folder,
+      parentProject: parent.folder, parentBranch: parent.folder.slice(6) };
+    return child;
+  }
+  const sibling = add(root, "ui", "Storefront");
+  add(sibling, "css", "Theme");
+  const middle = add(root, "tax", "Regional tax");
+  const parent = add(middle, "calc", "Computation");
+  const leaf = add(parent, "round", "Rounding");
+  const app = await sidebar(spaces);
+  app.shared.set("pbogut.projects.spaces", Object.fromEntries(spaces.map(s => [s.id, true])));
+  app.shared.set("pbogut.projects.forks", forks);
+  for (const w of spaces) app.view.git[JSON.stringify([null, w.folder])] = {
+    repo: '[null,"/repo/.bare"]', identity: w.id, branch: w.folder.slice(6), linked: true,
+  };
+  const fold = id => find(app.view.render(app.cx), `toggle-children-${id}`).attrs["on_mouse_up:left"](null, app.cx);
+  const visible = client => {
+    client.view.render(client.cx);
+    return Array.from(client.view.hintTargets);
+  };
+  assert.deepEqual(visible(app), ["p", "tax", "calc", "round", "ui", "css"]);
+  fold("ui");
+  fold("calc");
+  fold("tax");
+  fold("p");
+  assert.deepEqual(visible(app), ["p"]);
+  const rows = () => app.shared.get("pbogut.spaces.rows");
+  assert.deepEqual(Array.from(rows(), r => r.depth ?? 0), [0, 1, 2, 3, 1, 2]);
+  const search = () => rows().find(r => r.id === "round").worktreeSearchText;
+  for (const ancestor of [root, middle, parent]) assert.ok(search().includes(ancestor.name));
+  const peer = await sidebar(spaces, new Map(), app.shared);
+  peer.view.git = app.view.git;
+  assert.equal(visible(peer).length, 6);
+  assert.deepEqual(visible(app), ["p"]);
+  root.active = false;
+  leaf.active = true;
+  assert.deepEqual(visible(app), ["p", "tax", "calc", "round", "ui"]);
+  assert.equal(app.view.childrenFolded.size, 1);
+  leaf.active = false;
+  root.active = true;
+  fold("p");
+  spaces.splice(spaces.indexOf(middle), 1);
+  assert.deepEqual(visible(app), ["p", "calc", "round"]);
+  assert.ok(search().includes(root.name), "A closed intermediate space keeps its saved links");
+  assert.equal(rows().find(r => r.id === "round").depth, 1);
+});
+
 test("switching parent branches separates children with the same short name, even after a terminal cd", async () => {
   const parent = { id: "p", name: "Store · payouts", folder: "/repo/feature", tabs: [{ id: "tab" }] };
   const branches = ["cart", "payouts"];

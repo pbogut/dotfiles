@@ -418,13 +418,14 @@ its short name, such as `tax-rate`. Hover over it for both full branch names
 and paths. Herdr uses the relationship saved on the owning Core. A `--` in
 an ordinary branch name has no special effect.
 
-Click the chevron on the parent row, or select the parent and run **Toggle
-child worktrees** from the palette. Each client remembers its own folds.
-Ctrl+Shift+PageUp/PageDown still visits folded children. Selecting one expands
-the group. The Spaces and Agents pickers accept both parent and child names
-in the same search.
+Click the chevron on any parent row, or select it and run **Toggle child
+worktrees** from the palette. Each client remembers its own folds at each
+level. Ctrl+Shift+PageUp/PageDown still visits folded children. Selecting one
+expands all its ancestors. In Spaces and Agents, combine a child's short name
+with any ancestor's name or branch to narrow the results.
 
 Right-click a child and choose **Go to parent**, or run it from the palette.
+Each invocation goes up one level.
 Herdr checks the original checkout and branch on the owning machine. It
 selects the parent space if open, or reopens the project if closed. Selecting
 a suspended parent leaves it asleep. Closing or snoozing the parent leaves

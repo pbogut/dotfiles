@@ -64,28 +64,43 @@ export function matchFolder(root, config) {
 export function nestWorktrees(rows, forks, projects) {
   const live = new Map(rows.filter(r => projects?.[r.w.id]).map(r => [r.w.id, r]));
   const children = new Map();
-  for (const record of Object.values(forks ?? {})) {
+  const records = new Map(Object.values(forks ?? {}).filter(f => f.space).map(f => [f.space, f]));
+  const names = new Map();
+  for (const record of records.values()) {
     const child = live.get(record.space);
-    if (!child || child.w.folder?.replace(/\/+$/, "") !== record.folder ||
-        !child.checkout || child.checkout.identity !== record.identity) continue;
-    child.worktree = record;
     const parent = live.get(record.parentSpace);
-    if (!parent || parent === child || (parent.w.machine ?? null) !== (child.w.machine ?? null) ||
+    if (child?.checkout && child.w.folder?.replace(/\/+$/, "") === record.folder && child.checkout.identity === record.identity)
+      child.worktree = record;
+    if (!parent || parent === child || (child && (parent.w.machine ?? null) !== (child.w.machine ?? null)) ||
         parent.w.folder?.replace(/\/+$/, "") !== record.parentProject ||
         !parent.checkout || parent.checkout.identity !== record.parentIdentity ||
         parent.checkout.branch !== record.parentBranch ||
         parent.checkout.repo !== JSON.stringify([parent.w.machine ?? null, record.commonDir])) continue;
-    child.parentName = parent.w.name;
+    names.set(record, parent.w.name);
     // Snoozing one space leaves the other in its original folder.
-    if (parent.folder !== child.folder) continue;
+    if (!child?.worktree || parent.folder !== child.folder) continue;
     const key = JSON.stringify([parent.w.machine ?? null, record.parentIdentity, record.parentBranch]);
     child.childOf = key;
     parent.childrenKey = key;
     children.set(child.w.id, parent.w.id);
   }
 
-  // Keep the normal Git grouping for other linked worktrees. A linked checkout
-  // with children gets its own top-level row so the children stay one level deep.
+  // Follow saved links for search even across closed and snoozed spaces.
+  function searchText(record) {
+    const seen = new Set(), terms = new Set();
+    while (record && !seen.has(record)) {
+      seen.add(record);
+      for (const term of [record.name, record.branch, names.get(record), record.parentBranch, record.parentFolder])
+        if (term) terms.add(term);
+      const parent = records.get(record.parentSpace);
+      if (!parent || parent.identity !== record.parentIdentity || parent.branch !== record.parentBranch ||
+          parent.commonDir !== record.commonDir || parent.folder !== record.parentFolder) break;
+      record = parent;
+    }
+    return [...terms].join(" ");
+  }
+
+  // Keep ordinary linked checkouts in their usual Git group.
   const mains = new Map();
   for (const r of rows) {
     if (r.g && !r.g.linked && !r.worktree && !mains.has(r.group)) mains.set(r.group, r.w.id);
@@ -100,12 +115,21 @@ export function nestWorktrees(rows, forks, projects) {
       groups.get(parent).push(r);
     }
   }
-  return roots.flatMap(r => {
+  const ordered = [], seen = new Set();
+  function visit(r, ancestors = [], tree = null) {
+    if (seen.has(r.w.id)) return;
+    seen.add(r.w.id);
+    ordered.push({ ...r, tree, ancestors, worktreeSearchText: r.worktree && searchText(r.worktree) });
     const kids = groups.get(r.w.id) ?? [];
     // Keep explicit children together, ahead of any ordinary linked worktrees.
     if (r.childrenKey) kids.sort((a, b) => Number(!!b.childOf) - Number(!!a.childOf));
-    return [{ ...r, tree: null }, ...kids.map((k, i) => ({ ...k, tree: i === kids.length - 1 ? "└─" : "├─" }))];
-  });
+    kids.forEach((kid, i) => visit(kid, kid.childOf ? [...ancestors, kid.childOf] : [],
+      i === kids.length - 1 ? "└─" : "├─"));
+  }
+  for (const root of roots) visit(root);
+  // Keep every row reachable even if a damaged document contains a cycle.
+  for (const row of rows) visit(row);
+  return ordered;
 }
 
 // Keep native space indexes in the same order as the foldered sidebar. Retain

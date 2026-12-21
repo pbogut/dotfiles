@@ -824,11 +824,13 @@ export default class Spaces extends View {
   revealFolder(rows) {
     const active = rows.find((row) => row.w.active);
     const folder = active && JSON.stringify([active.w.machine ?? null, active.folder]);
-    const key = active && JSON.stringify([active.w.id, folder, active.childOf]);
+    const key = active && JSON.stringify([active.w.id, folder, active.ancestors]);
     if (key === this.folderSelection) return;
     this.folderSelection = key;
     if (!active) return;
-    if (active.childOf && this.childrenFolded.delete(active.childOf))
+    const folded = this.childrenFolded.size;
+    for (const ancestor of active.ancestors) this.childrenFolded.delete(ancestor);
+    if (folded !== this.childrenFolded.size)
       localStorage.setItem(childFolds, JSON.stringify([...this.childrenFolded]));
     if (this.foldersFolded.delete(folder))
       localStorage.setItem("pbogut.folders.folded", JSON.stringify([...this.foldersFolded]));
@@ -902,7 +904,7 @@ export default class Spaces extends View {
         );
       items.push(collapsed ? railCell(header) : header);
       if (!folded) {
-        const visible = mine.filter(row => !row.childOf || !this.childrenFolded.has(row.childOf));
+        const visible = mine.filter(row => !row.ancestors.some(key => this.childrenFolded.has(key)));
         const selected = visible.findIndex((row) => this.isSelected(row.w));
         if (selected !== -1) activeAt = items.length + selected;
         items.push(...visible.map(draw));
@@ -1175,14 +1177,14 @@ export default class Spaces extends View {
     const snapshot = [null, ...remote].flatMap((machine) =>
       rows
         .filter((r) => (r.w.machine ?? null) === machine)
-        .map(({ w, g, tree, folder, snooze, worktree, parentName }) => ({
+        .map(({ w, g, tree, folder, snooze, worktree, worktreeSearchText, ancestors }) => ({
           id: w.id,
           name: this.name(w),
           ...(worktree ? {
             childName: worktree.name,
             worktreeProgress: progress(worktree, w.status),
-            worktreeSearchText: [worktree.name, worktree.branch, parentName, worktree.parentBranch, worktree.parentFolder]
-              .filter(Boolean).join(" "),
+            depth: ancestors.length,
+            worktreeSearchText,
             worktreeTip: worktreeTip(worktree, snooze, g),
           } : {}),
           folder,
@@ -1231,13 +1233,14 @@ export default class Spaces extends View {
     return this.hintState ? this.hintState.selected === w.id : w.active;
   }
 
-  row({ w, i, g, tree, snooze, asleep, worktree, childrenKey }, t, fromIndex = -1) {
+  row({ w, i, g, tree, snooze, asleep, worktree, childrenKey, ancestors }, t, fromIndex = -1) {
     const tip = worktreeTip(worktree, snooze, g);
     const on = this.isSelected(w);
     const name = worktree?.name ?? this.name(w);
     const state = progress(worktree, w.status);
     const icon = this.icon(w, tree, t);
     const folded = this.childrenFolded.has(childrenKey);
+    const indent = tree ? 22 + Math.min(60, Math.max(0, ancestors.length - 1) * 12) : 0;
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -1299,7 +1302,7 @@ export default class Spaces extends View {
           .gap(9)
           .items_center()
           .when(Boolean(tree), (el) =>
-            el.pl(22).child(svg(icon.svg).size(13).flex_none().text_color(t.dim)),
+            el.pl(indent).child(svg(icon.svg).size(13).flex_none().text_color(t.dim)),
           )
           .when(!tree, (el) =>
             el.child(
@@ -1351,7 +1354,7 @@ export default class Spaces extends View {
           )),
       )
       .when(Boolean(this.hintState?.hints[w.id]), (el) =>
-        el.child(this.hintBadge(w.id, tree ? 30 : 8, t)),
+        el.child(this.hintBadge(w.id, indent + 8, t)),
       );
   }
 
