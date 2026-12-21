@@ -61,6 +61,12 @@ if (action === "api") {
   const result = execFileSync(binary, ["--server", url, ...process.argv.slice(2)], {
     env: { ...process.env, OPENCODE_PASSWORD: password }, encoding: "utf8",
   });
+  if (path.endsWith("/inbox") && existsSync(root + "/delegate-during-handoff")) {
+    const { source, request } = JSON.parse(readFileSync(root + "/delegate-during-handoff"));
+    execFileSync(root + "/.scripts/herdr-app-child-worktree", ["delegate"], {
+      input: JSON.stringify(request), env: { ...process.env, OPENCODE_SESSION_ID: source },
+    });
+  }
   if (path === "/api/session") {
     assert(!Object.hasOwn(body, "parentID"));
     assert.equal(body.location.directory, process.cwd());
@@ -333,6 +339,18 @@ def main(root):
             assert "pending update" in delegate({**blocked, "head": op["childTip"]}, origin, source).stderr
             assert not document().get("pendingForks") and len(prompts()) == 5
             assert not (home / f"{source.name}--blocked").exists()
+            # A second terminal requests a child after the integration tab
+            # opens, while the helper checks whether its inbox is empty.
+            other_session = document()["forks"][occupied["id"]]["assignment"]["session"]
+            (home / "delegate-during-handoff").write_text(json.dumps({
+                "source": other_session, "request": {**empty, "name": "new", "parentBranch": other.name},
+            }))
+            ui("do", "pbogut-tabs.child-update@" + space(other)["id"])
+            wait(lambda: tabs(home / f"{other.name}--new") == ["shell"], "Another terminal created a child")
+            wait(lambda: document()["forks"][occupied["id"]].get("integration", {}).get("state")
+                 in ("failed", "sent"), "Handoff finished")
+            assert document()["forks"][occupied["id"]]["integration"]["state"] == "failed"
+            assert len(prompts()) == 5
             assert not any("unexpectedInput" in e for e in events())
             assert not ui("status")["errors"]
             print("PASS: three remote delegation levels, collisions, archive and update guards, recovery and V2 permissions.")

@@ -234,7 +234,8 @@ export async function deliver(sessionID, compare) {
   if (job.state === "sent") return;
   const path = `/api/session/${sessionID}`;
   const id = job.message;
-  validRequest(record, job, await compare());
+  const comparison = await compare();
+  validRequest(record, job, comparison);
   const text = prompt(record, job);
   const policy = key === "assignment" ? assignmentData(job).policy : {};
   await verify();
@@ -257,7 +258,13 @@ export async function deliver(sessionID, compare) {
       throw new Error("This session is already in use. Close the tab and retry in a fresh session.");
     }
     if (!samePolicy(session, policy)) throw new Error("The OpenCode session permissions changed.");
-    await verify();
+    // Looking up the OpenCode session takes several requests. A different
+    // terminal may have reserved a child or archived this worktree meanwhile.
+    const [active, latest] = await Promise.all([verify(), core("doc.get", { name })]);
+    const live = target(latest.value, active, process.cwd());
+    if (!isDeepStrictEqual(live[key], job)) throw new Error("The requested child session changed.");
+    if (key === "integration") requireLeaf(latest.value, live);
+    validRequest(live, job, comparison);
     const sent = api(`${path}/prompt`, { id, text, delivery: "queue" });
     if (sent.sessionID !== sessionID || sent.id !== id) throw new Error("Could not confirm the assignment.");
   }
