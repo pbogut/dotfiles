@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+set -euo pipefail
+shopt -s lastpipe
+
+usage() {
+	printf 'Usage: opencode-auto-archive [--dry-run]\n'
+	printf 'Archive code sessions with a missing directory and no activity for 14 days.\n'
+	printf 'Reading a conversation does not reset the cutoff. Use --dry-run to preview.\n'
+}
+
+dry_run=false
+case "$#:${1-}" in
+0:) ;;
+1:--dry-run) dry_run=true ;;
+1:-h | 1:--help)
+	usage
+	exit 0
+	;;
+*)
+	usage >&2
+	exit 2
+	;;
+esac
+
+# Use the default code service. Chat runs with a separate database and --server.
+unset OPENCODE_DB OPENCODE_PASSWORD
+cutoff=$(((EPOCHSECONDS - 14 * 86400) * 1000))
+active=$(opencode api get /api/session/active | jq -ce '.data | objects')
+
+list_sessions() {
+	local page cursor url='/api/session?archived=false&parentID=null&limit=500'
+	while true; do
+		page=$(opencode api get "$url")
+		jq -ce '.data | arrays' <<<"$page"
+		cursor=$(jq -er '.cursor.next // "" | @uri' <<<"$page")
+		[[ -n $cursor ]] || break
+		url="/api/session?limit=500&cursor=$cursor"
+	done
+}
+
+candidates() {
+	jq --raw-output0 --argjson cutoff "$cutoff" --argjson active "$active" '
+		.[]
+		| select(.parentID == null and .time.archived == null)
+		| select(.id | strings | test("^ses[A-Za-z0-9_-]+$"))
+		| select(.id != $ENV.OPENCODE_SESSION_ID and $active[.id] == null)
+		| select(.location.directory | strings | startswith("/"))
+		| select(.time | (.updated | numbers) > 0
+			and (.busy // 0) <= (.idle // 0)
+			and ([.created, .updated, .busy, .idle] | max) <= $cutoff)
+		| .id, .location.directory
+	'
+}
+
+missing() {
+	[[ -e $1 || -L $1 ]] && return 1
+	# Permission errors and other stat failures must not trigger an archive.
+	local error
+	error=$(LC_ALL=C stat --printf='' -- "$1" 2>&1) && return 1
+	[[ $error == *': No such file or directory' ]]
+}
+
+# Finish paging before changing the result set. Keep paths with whitespace intact.
+list_sessions | candidates | mapfile -d '' -t matches
+count=0
+for ((i = 0; i < ${#matches[@]}; i += 2)); do
+	id=${matches[i]}
+	directory=${matches[i + 1]}
+	missing "$directory" || continue
+
+	if $dry_run; then
+		printf 'Would archive %s  %q\n' "$id" "$directory"
+	else
+		# The session may have moved or been used since the scan started.
+		opencode api get "/api/session/$id" | jq -ce '[.data]' | candidates | mapfile -d '' -t current
+		[[ ${current[0]-} == "$id" && ${current[1]-} == "$directory" ]] || continue
+		missing "$directory" || continue
+		opencode api patch "/api/session/$id" --data '{"archived":true}' >/dev/null
+		printf 'Archived %s  %q\n' "$id" "$directory"
+	fi
+	((count += 1))
+done
+printf 'Matching sessions: %d\n' "$count"
