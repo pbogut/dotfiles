@@ -205,12 +205,12 @@ export default class NamedTabs extends View {
           continue;
         }
         const [name, target, extra] = command.split("@");
-        if (name === "close-project" && (extra === undefined || extra === "confirmed")) {
+        if (name === "remove-worktree" || (name === "close-project" && (extra === undefined || extra === "confirmed"))) {
           const space = spaces().find((space) =>
             target === undefined ? space.active : space.id === target,
           );
           if (space && !this.suspension.busy.has(space.id))
-            this.closer.close(space, this.setups.has(space.id), cx, extra === "confirmed");
+            this.closer.close(space, this.setups.has(space.id), cx, name, extra);
           continue;
         }
         const role = roleOf(name);

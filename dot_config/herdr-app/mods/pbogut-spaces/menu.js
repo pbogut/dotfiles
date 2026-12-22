@@ -129,34 +129,31 @@ export default class SpaceMenu {
     const tabs = new Set((space?.tabs ?? []).map((tab) => tab.id));
     const folder = panes().find((pane) => tabs.has(pane.tab) && pane.cwd)?.cwd || space?.folder;
     // Native worktree actions follow the terminal. Child worktrees use the project folder.
-    if (space?.folder && folder !== space.folder && shared("pbogut.projects.spaces")?.[space.id])
+    const folders = new Set([folder]);
+    if (shared("pbogut.projects.spaces")?.[space?.id]) folders.add(space.folder);
+    for (const cwd of folders) {
+      if (!cwd) continue;
       cx.spawn(async (cx) => {
         try {
           const top = await exec("git", ["rev-parse", "--show-toplevel"], {
-            cwd: space.folder, on: space.machine,
-          });
-          this.projectGit = top.code === 0;
-        } catch {}
-        cx.notify();
-      });
-    if (folder)
-      cx.spawn(async (cx) => {
-        try {
-          const top = await exec("git", ["rev-parse", "--show-toplevel"], {
-            cwd: folder,
+            cwd,
             on: space.machine,
           });
-          if (folder === space.folder) this.projectGit = top.code === 0;
+          if (cwd === space.folder) this.projectGit = top.code === 0;
           const common = await exec(
             "git",
             ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            { cwd: folder, on: space.machine },
+            { cwd, on: space.machine },
           );
-          if (top.code === 0 && common.code === 0)
-            this.git = common.stdout.trim() === `${top.stdout.trim()}/.git` ? "main" : "linked";
+          if (top.code === 0 && common.code === 0) {
+            const linked = common.stdout.trim() !== `${top.stdout.trim()}/.git`;
+            if (cwd === space.folder) this.projectLinked = linked;
+            if (cwd === folder) this.git = linked ? "linked" : "main";
+          }
         } catch {}
         cx.notify();
       });
+    }
   }
 
   items() {
@@ -194,7 +191,10 @@ export default class SpaceMenu {
             ["Open worktree", "worktree", { space: id, action: "open" }, "git-branch"],
           ]
         : []),
-      ...(this.git === "linked"
+      ...(project && this.projectLinked
+        ? [["Remove worktree and branch", `pbogut-tabs.remove-worktree@${id}`, {}, "git-branch"]]
+        : []),
+      ...(!project && this.git === "linked"
         ? [["Remove worktree", "worktree", { space: id, action: "remove" }, "git-branch"]]
         : []),
       ...(snoozed && project && asleep ? [["Change snooze", "snooze", {}, "clock"]] : []),

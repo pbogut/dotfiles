@@ -477,7 +477,7 @@ A green **✓** means the child is clean and still at the commit Herdr rolled
 up. The parent branch must still contain that commit. Later parent commits
 keep the checkmark. New child commits, local edits or untracked files clear
 it on the next Git refresh. The child stays open and still blocks its parent's
-integration until you archive it.
+integration until you archive or [remove it](#remove-a-worktree-and-branch).
 
 Continue in the integration tab if it is still open. After closing that tab,
 use **Resume child worktree operation** to open a fresh Build session for the
@@ -526,7 +526,7 @@ creations. A closed, suspended, snoozed or rolled-up child still blocks its
 parent's update or roll-up. You can keep editing and comparing the parent.
 
 To finish a child, first integrate its commits into its immediate parent.
-Then choose **Archive child worktree** in its sidebar menu or the palette,
+To keep the checkout, choose **Archive child worktree** in its sidebar menu or the palette,
 or run `herdr-app-child-worktree archive` in the clean child checkout.
 This records both tips on Core and leaves the branch, checkout and tabs in
 place. Each roll-up and archive affects one level only. For example, roll
@@ -537,6 +537,10 @@ worktree** or run `herdr-app-child-worktree reopen` in the archived checkout
 to make it active again. Reopen its parent first if needed. If a rebase
 changed the recorded history, leave the old checkout archived and start
 a fresh child.
+
+To delete the checkout and its local branch, use
+**[Remove worktree and branch](#remove-a-worktree-and-branch)**. You can do
+this directly after a roll-up. Archiving first is optional.
 
 Commit the intended changes first and keep the child clean. Only use this
 workflow on private branches. The helper checks locally known upstream and
@@ -870,6 +874,50 @@ individual tab, using Herdr's built-in **Close space**, or quitting the window
 does not run teardown. Closing a space does not remove its worktree unless
 the teardown script does so.
 
+### Remove a worktree and branch
+
+Right-click a linked project worktree in Spaces or open the command palette
+and choose **Remove worktree and branch**. Check the folder, local branch
+and merge target before confirming. Herdr uses the project's configured
+folder on its own machine, even if a terminal has changed directories.
+
+- A registered child's immediate parent must contain the child commit.
+  The parent can be entirely local.
+- For other worktrees, Herdr checks the current default branch on `origin`.
+  This requires a connection to the remote. Herdr refuses to remove the
+  default branch or the primary checkout.
+
+If you recreate a worktree at the same path on the same branch and open it
+in a new space, Herdr checks it against `origin` once it verifies the old
+checkout and space are gone. The confirmation says it will also clear the
+old child registration. Cancelling leaves the registration intact.
+
+The worktree must be clean, including untracked files. Finish pending
+operations and remove children first, including closed and archived children.
+Move any nested Git checkouts out of the worktree before removing it.
+Git must be able to trace the branch tip in the target's history. A squash
+merge alone won't pass that check.
+
+Confirming closes the project's tabs and runs its interactive `teardown`
+hook if configured. Keep Git cleanup out of that hook, since **Close project**
+also runs it. If teardown fails or a check fails afterward, inspect the
+teardown tab. Earlier tabs have already closed.
+
+On success Herdr removes the checkout, deletes its local branch, clears the
+registration on the owning Core and closes the space. Remote branches stay
+intact. Git also removes ignored files in the checkout, so copy any you want
+to keep first. Each owning machine needs the updated
+`herdr-app-child-worktree` script, `pbogut-tabs` mod and `find`.
+
+If Git removed the checkout but the last step failed, check the local
+branch and the error in the teardown tab. Once the checkout, local branch
+and its Git configuration are gone, run this in another checkout on the same Core.
+Use the space ID from the error. This only finishes registration cleanup.
+
+```sh
+herdr-app-child-worktree finish-remove '{"space":"<space-id>"}'
+```
+
 ## Space labels
 
 The `pbogut` layout uses `mods/pbogut-spaces`, a copy of Herdr App 0.1.16's
@@ -1184,8 +1232,9 @@ original behavior. The palette has its own recent-command history.
 The palette includes upstream discovery of each mod's `mod.json` `palette`
 list when opened. `mods/pbogut-keys/mod.json` declares **Snooze space**.
 `mods/pbogut-tabs/mod.json` declares **Reload project config**, **Run project
-task**, **Suspend space**, **Wake up space**, **Unsnooze space** and **Close
-project**. These entries also appear in Herdr's built-in palette.
+task**, **Suspend space**, **Wake up space**, **Unsnooze space**, **Close
+project** and **Remove worktree and branch**. These entries also appear in
+Herdr's built-in palette.
 Unreadable manifests and invalid entries are skipped; duplicate commands with
 the same arguments appear only once.
 
@@ -1322,6 +1371,10 @@ dev tabs, and retaining the applied configuration after invalid edits.
 Hook checks cover hash-based setup, interactive teardown failure and retry,
 closing other tabs before teardown, named-tab shortcuts during teardown,
 closing the requested space while another stays focused, and worktree removal.
+
+The child worktree test also removes disposable local and remote projects.
+It checks cancellation, a failed teardown, an untracked file created by
+teardown, retrying removal and releasing the parent for integration.
 
 The remote-picker test connects two isolated cores through a local `--via`
 transport. It checks native Tab/Shift+Tab with a focused search input, machine

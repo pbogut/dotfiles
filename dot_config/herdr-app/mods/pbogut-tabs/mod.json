@@ -91,6 +91,12 @@
       "group": "Space",
       "title": "Close project",
       "words": "teardown cleanup workspace"
+    },
+    {
+      "command": "pbogut-tabs.remove-worktree",
+      "group": "Space",
+      "title": "Remove worktree and branch",
+      "words": "prune delete merged local project"
     }
   ]
 }

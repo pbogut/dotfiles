@@ -13,6 +13,7 @@ import {
   terminals,
 } from "herdr";
 import { PROJECT_SPACES, isProject, loadProjectConfig, machinePaths } from "./project.js";
+import { bareId, equal } from "./project-state.js";
 import { clearSnooze, saveSuspension, suspended } from "./snooze-state.js";
 
 export default class ProjectClose {
@@ -44,7 +45,13 @@ export default class ProjectClose {
       run("tab.select", { id: job.tab });
   }
 
-  close(space, setupPending, cx, confirmed = false) {
+  close(space, setupPending, cx, action, confirmation) {
+    const remove = action === "remove-worktree";
+    const confirmed = confirmation !== undefined;
+    if (remove && (!space.folder || !isProject(space, shared(PROJECT_SPACES)))) {
+      notify({ title: "Select a linked project worktree.", level: "info" });
+      return;
+    }
     if (!isProject(space, shared(PROJECT_SPACES))) {
       run("space.close", { id: space.id });
       return;
@@ -64,10 +71,16 @@ export default class ProjectClose {
       });
       return;
     }
-    const job = { space: space.id, token: `${space.id}:${Date.now()}:${++this.serial}` };
+    const job = { space: space.id, remove, token: `${space.id}:${Date.now()}:${++this.serial}` };
     this.jobs.set(space.id, job);
     const running = this.hook(space, "teardown", "running");
     if (running) {
+      if (remove) {
+        this.jobs.delete(space.id);
+        this.focus({ tab: running.tab.id }, space);
+        notify({ title: "Wait for teardown to finish.", level: "info" });
+        return;
+      }
       job.token = running.terminal.labels["pbogut.teardown"];
       job.tab = running.tab.id;
       job.terminal = running.terminal.address;
@@ -84,9 +97,44 @@ export default class ProjectClose {
           `${paths.appHome}/herdr-project.json`,
           space.machine,
         );
+        if (remove) {
+          const result = await exec(`${paths.home}/.scripts/herdr-app-child-worktree`, [
+            "check-remove", JSON.stringify({ space: bareId(space.id, space.machine) }),
+          ], { cwd: space.folder, on: space.machine, timeout: 60000 });
+          if (result.code !== 0) throw new Error(result.stderr.trim() || "Could not check the worktree.");
+          job.request = JSON.parse(result.stdout);
+          if (confirmed) {
+            const preview = this.preview;
+            this.preview = null;
+            if (preview?.token !== confirmation || preview.space !== space.id ||
+                !equal(preview.request, job.request) || !equal(preview.teardown, config.teardown))
+              throw new Error("The project changed. Choose Remove worktree and branch again.");
+          }
+        }
         if (this.jobs.get(space.id) !== job) return;
         const current = spaces().find((candidate) => candidate.id === space.id);
         if (!current) {
+          this.jobs.delete(space.id);
+          return;
+        }
+        if (remove && (current.folder !== space.folder || current.machine !== space.machine ||
+            !isProject(current, shared(PROJECT_SPACES)) || this.hook(current, "setup", "running") ||
+            this.hook(current, "teardown", "running")))
+          throw new Error("The project changed or a hook started. Check the worktree again.");
+        if (remove && !confirmed) {
+          const { folder, branch, target, staleChild } = job.request;
+          this.preview = { ...job, teardown: config.teardown };
+          openOverlay({
+            mod: "confirm", kind: "dialog", width: 580, height: staleChild ? 295 : 245,
+            props: {
+              title: "Remove worktree and branch?",
+              detail: `${folder}\nDelete local branch ${branch}, merged into ${target}.\n` +
+                (staleChild ? "Also clear the previous checkout's child registration.\n" : "") +
+                `Close all tabs${config.teardown ? " and run teardown" : ""}. Git removes ignored files too.\n` +
+                "Remote branches stay intact.",
+              command: { name: `pbogut-tabs.remove-worktree@${space.id}@${job.token}` },
+            },
+          });
           this.jobs.delete(space.id);
           return;
         }
@@ -107,18 +155,20 @@ export default class ProjectClose {
           this.jobs.delete(space.id);
           return;
         }
-        if (!config.teardown) {
+        if (!config.teardown && !remove) {
           this.finish(job, true, cx);
           return;
         }
         job.before = new Set(current.tabs.map((tab) => tab.id));
         job.argv = [
           "exec",
+          ...(remove ? ["env", `HERDR_APP_HOME=${paths.appHome}`] : []),
           "bash",
           `${paths.appHome}/mods/pbogut-tabs/teardown.sh`,
-          config.teardown.directory,
-          config.teardown.script,
+          config.teardown?.directory ?? paths.appHome,
+          config.teardown?.script ?? "",
           job.token,
+          ...(remove ? [JSON.stringify(job.request)] : []),
         ];
         // Keep a terminal in the space while its other tabs close, then start the hook.
         run("tab.new", {
@@ -140,7 +190,7 @@ export default class ProjectClose {
     });
   }
 
-  finish(job, success, cx, detail = "See the teardown tab. Choose Close project again to retry.") {
+  finish(job, success, cx, detail) {
     if (this.jobs.get(job.space) !== job) return;
     const space = spaces().find((space) => space.id === job.space);
     if (!space) {
@@ -162,8 +212,9 @@ export default class ProjectClose {
     }
     this.jobs.delete(job.space);
     notify({
-      title: "Could not close project",
-      body: `${space.folder}\n${detail}`,
+      title: job.remove ? "Could not remove worktree and branch" : "Could not close project",
+      body: `${space.folder}\n${detail ?? (job.remove ? "See the teardown tab for details." :
+        "See the teardown tab. Choose Close project again to retry.")}`,
       level: "error",
     });
   }
@@ -209,7 +260,7 @@ export default class ProjectClose {
               job,
               success,
               cx,
-              "Teardown was interrupted. Choose Close project to retry.",
+              job.remove ? "Removal was interrupted. Check the worktree." : "Teardown was interrupted. Choose Close project to retry.",
             );
           } catch (error) {
             this.finish(job, false, cx, String(error.message ?? error));

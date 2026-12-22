@@ -15,6 +15,12 @@ def main(root):
     viewer, host = [environment(root, name) for name in ("viewer", "host")]
     # Palette discovery can read mod manifests only under the sandbox HOME.
     viewer["HERDR_APP_HOME"] = str(shutil.move(viewer["HERDR_APP_HOME"], Path(viewer["HOME"]) / "app"))
+    # Core reports a failed hook before its status reaches the viewing window.
+    # Observe the viewer's notification before requesting another attempt.
+    closer = Path(viewer["HERDR_APP_HOME"]) / "mods/pbogut-tabs/close.js"
+    closer.write_text(closer.read_text().replace('    notify({\n      title: job.remove',
+        '    if (job.remove) console.log("REMOVE_FAILED " + space.id + " " + detail);\n'
+        '    notify({\n      title: job.remove'))
     for env in (viewer, host):
         helper = Path(env["HOME"]) / ".scripts/herdr-app-child-worktree"
         helper.parent.mkdir()
@@ -405,6 +411,108 @@ exec node "$0.cjs" "$@"
         assert not integrate("compare")["blockingChildren"]
         ui("do", "space.select", "--id", space(child)["id"])
         wait(lambda: space(child)["active"], "Return to the first child")
+        # A fresh child can be removed without archiving. Keep the existing
+        # tree intact for the second viewer and the reconnect checks below.
+        scratch = repo / f"{child.name}--scratch"
+        create_child("scratch", space(child)["id"])
+        wait(lambda: tabs(scratch) == ["shell"], "Open a disposable child")
+        scratch_id = space(scratch)["id"]
+        bare_id = scratch_id.split("/")[-1]
+        wait(lambda: any(f.get("space") == bare_id for f in records(env)), "Attach the child before removal")
+        if machine:
+            (repo / "herdr-project.json").write_text(json.dumps({"teardown": {"script": "remove.sh"}}))
+            (repo / "remove.sh").write_text(
+                'echo "$PWD" >> "$HERDR_PROJECT_DIR/cleanup.log"\n'
+                'if [[ ! -e ../retried ]]; then touch draft ../retried; fi\n')
+
+        def remove_prompt(target=scratch_id):
+            ui("do", "pbogut-tabs.remove-worktree@" + target)
+            wait(lambda: "confirm" in ui("status")["overlays"], "Confirm removal of the local worktree and branch")
+
+        remove_prompt()
+        keys("Escape")
+        assert tabs(scratch) == ["shell"] and scratch.exists() and not (repo / "cleanup.log").exists()
+        if machine:
+            remove_prompt()
+            keys("Return")
+            wait(lambda: (scratch / "draft").exists(), "Teardown runs in the selected remote worktree")
+            terminal = space(scratch)["tabs"][0]["terminals"][0]["terminal"]
+            wait(lambda: "Removal failed" in call(viewer, "hc", "read", terminal, "--lines", "20"),
+                 "Post-teardown edits prevent deletion")
+            wait(lambda: json.loads(call(viewer, "hc", "get", terminal, "--json"))["labels"].get(
+                "pbogut.teardown.state") == "failed", "Core has reported the failed removal")
+            wait(lambda: "REMOVE_FAILED " + scratch_id in (root / "app.log").read_text(),
+                 "The viewing window sees the failed removal")
+            # Keep the failed tab open. Dismissing the last tab closes the space.
+            keys("alt+k")
+            wait(lambda: "shell" in tabs(scratch), "Open a shell to inspect the failed removal")
+            assert git("branch", "--list", scratch.name)
+            (scratch / "draft").unlink()
+        ui("do", "space.select", "--id", space(child)["id"])
+        remove_prompt()
+        keys("Return")
+        wait(lambda: not scratch.exists() and not space(scratch), "Remove the worktree and close only its space")
+        assert not git("branch", "--list", scratch.name) and space(child)["active"]
+        assert not any(f["folder"] == str(scratch) for f in records(env))
+        assert not integrate("compare")["blockingChildren"]
+        if machine:
+            assert (repo / "cleanup.log").read_text().splitlines() == [str(scratch)] * 2
+        else:
+            # A checkout recreated by Git can reuse a closed child's path and
+            # branch. Its old registration survives cancellation until removal.
+            create_child("scratch", space(child)["id"])
+            wait(lambda: tabs(scratch) == ["shell"], "Reuse the removed child name")
+            old = space(scratch)["id"]
+            wait(lambda: any(f.get("space") == old for f in records(env)), "Attach the original checkout")
+            close(scratch)
+            git("worktree", "remove", str(scratch))
+            git("branch", "-d", scratch.name)
+            git("worktree", "add", "-b", scratch.name, str(scratch), "main")
+            ui("do", "pbogut-tabs.project@" + quote(json.dumps({**project, "folder": str(scratch)}), safe=""))
+            wait(lambda: tabs(scratch) == ["shell"], "Open the replacement as a regular project")
+            replacement = space(scratch)["id"]
+            assert replacement != old
+            remove_prompt(replacement)
+            call(viewer, "herdr-app", "shot", str(root / "remove-recreated.png"))
+            keys("Escape")
+            assert scratch.exists() and any(f.get("space") == old for f in records(env))
+            remove_prompt(replacement)
+            keys("Return")
+            wait(lambda: not scratch.exists() and not space(scratch), "Remove the recreated worktree")
+            assert not git("branch", "--list", scratch.name)
+            assert not integrate("compare")["blockingChildren"]
+
+            # A regular linked project checks the bare clone's origin. Its
+            # branch name alone must never be treated as a child registration.
+            topic = repo / "topic's checkout"
+            git("worktree", "add", "-b", "other--topic", str(topic), "main")
+            (repo / "herdr-project.json").write_text(json.dumps({
+                "tabs": ["shell"], "teardown": {"script": "remove.sh"},
+            }))
+            hook = repo / "remove.sh"
+            hook.write_text('echo "$PWD" >> "$HERDR_PROJECT_DIR/cleanup.log"\nexit 17\n')
+            ui("do", "pbogut-tabs.project@" + quote(json.dumps({**project, "folder": str(topic)}), safe=""))
+            wait(lambda: tabs(topic) == ["shell"], "Open a regular linked worktree")
+            for attempt in range(2):
+                keys("ctrl+shift+p")
+                wait(lambda: "pbogut-palette" in ui("status")["overlays"], "Open the command palette")
+                enter("remove worktree and branch")
+                wait(lambda: "confirm" in ui("status")["overlays"], "Confirm removal from the command palette")
+                call(viewer, "herdr-app", "shot", str(root / "remove-worktree.png"))
+                keys("Return")
+                if attempt:
+                    break
+                wait(lambda: (repo / "cleanup.log").exists(), "Hook runs before regular worktree removal")
+                terminal = space(topic)["tabs"][0]["terminals"][0]["terminal"]
+                wait(lambda: json.loads(call(env, "hc", "get", terminal, "--json"))["labels"].get(
+                    "pbogut.teardown.state") == "failed", "A failing teardown keeps the checkout")
+                assert topic.exists() and git("branch", "--list", "other--topic")
+                hook.write_text('echo "$PWD" >> "$HERDR_PROJECT_DIR/cleanup.log"\n')
+                keys("alt+k")
+                wait(lambda: "shell" in tabs(topic), "Inspect the worktree before retrying")
+            wait(lambda: not topic.exists() and not space(topic), "Remove the regular worktree after retry")
+            assert not git("branch", "--list", "other--topic")
+            assert (repo / "cleanup.log").read_text().splitlines() == [str(topic)] * 2
         assert not ui("status")["errors"]
         return reopened, children
 
@@ -463,7 +571,7 @@ exec node "$0.cjs" "$@"
             wait(lambda: bare.keys() <= hints(host), "Restarted client can still reveal both children")
             assert nested(host, parent.removeprefix("desk/"), bare)
             assert not app(host, "status")["errors"]
-            print("PASS: three child levels locally and remotely, bottom-up roll-up, archive/reopen, navigation and two-client folds.")
+            print("PASS: nested children locally and remotely, roll-up, archive/reopen, removal, navigation and two-client folds.")
     except Exception:
         print((root / "app.log").read_text()[-3000:])
         if process and process.poll() is None:

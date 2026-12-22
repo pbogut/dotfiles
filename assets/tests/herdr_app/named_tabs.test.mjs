@@ -77,7 +77,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
           sends.push({ terminal: args[1], command: args[2], spaces: structuredClone(spaces) });
           const terminal = native.find(terminal => terminal.address === args[1]);
           if (terminal) terminal.labels = {
-            "pbogut.teardown": args[2].match(/'([^']+)'$/)[1], "pbogut.teardown.state": "running",
+            "pbogut.teardown": args[2].match(/'([^']+:\d+:\d+)'(?: |$)/)[1], "pbogut.teardown.state": "running",
           };
           return { code: 0, stdout: "" };
         }
@@ -2115,6 +2115,71 @@ function teardownResult(app, space, state) {
   app.render();
   app.flush();
 }
+
+test("worktree removal checks a remote project twice and keeps the selected target through teardown", async () => {
+  const app = await fixture();
+  const space = app.spaces[1];
+  space.id = "desk/two";
+  space.machine = "desk";
+  app.persisted.set("pbogut.projects.spaces", { one: true, "desk/two": true });
+  app.files.set("desk:/project two/herdr-project.json", withTeardown("cleanup.sh"));
+  const checks = [];
+  app.creation.fork = (action, input, folder) => {
+    checks.push([action, JSON.parse(input), folder]);
+    return { space: "two", folder, branch: "cart--tax", target: "cart", identity: "id", head: "tip" };
+  };
+  await app.command("remove-worktree@desk/two");
+  assert.equal(app.calls.length, 0);
+  const { title, detail } = app.overlays.at(-1).props;
+  assert.equal(title, "Remove worktree and branch?");
+  assert.match(detail, /\/project two.*cart--tax.*into cart.*teardown.*Remote branches stay intact/s);
+  await app.confirm();
+  await settle(app);
+  assert.deepEqual(checks, Array(2).fill(["check-remove", { space: "two" }, space.folder]));
+  assert.equal(app.sends.length, 1);
+  assert.match(app.sends[0].command, /HERDR_APP_HOME=\/remote\/app.*'cleanup.sh'.*"branch":"cart--tax"/);
+  assert.deepEqual(space.tabs.map(t => t.name), ["teardown"]);
+  teardownResult(app, space, "success");
+  assert.deepEqual(app.spaces.map(s => s.id), ["one"]);
+});
+
+test("removal discloses a previous checkout's registration and rechecks it before teardown", async () => {
+  const app = await fixture();
+  const before = structuredClone(app.spaces);
+  const preview = { branch: "cart--tax", target: "origin/main", staleChild: { id: "original" } };
+  app.creation.fork = () => preview;
+  await app.command("remove-worktree");
+  assert.match(app.overlays.at(-1).props.detail, /origin\/main.*clear the previous checkout's child registration/s);
+  preview.staleChild.id = "different";
+  await app.confirm();
+  await settle(app);
+  assert.deepEqual(app.spaces, before);
+  assert.equal(app.sends.length, 0);
+  assert.match(app.calls.at(-1)[1].body, /project changed/);
+});
+
+test("removal refuses ordinary spaces, changed previews and failed safety checks before closing tabs", async () => {
+  const ordinary = await fixture(false, undefined, false);
+  await ordinary.command("remove-worktree");
+  assert.equal(ordinary.reads.length, 0);
+  assert.equal(ordinary.overlays.length, 0);
+  assert.ok(ordinary.calls.every(([name]) => name === "notify"));
+  for (const change of ["head", "hook", "dirty"]) {
+    const app = await fixture();
+    const before = structuredClone(app.spaces);
+    const preview = { branch: "feature", target: "origin/main", head: "original" };
+    app.creation.fork = () => preview;
+    await app.command("remove-worktree");
+    if (change === "head") preview.head = "new";
+    if (change === "hook") app.files.set("/project one/herdr-project.json", withTeardown());
+    if (change === "dirty") app.creation.fork = () => { throw new Error("Uncommitted work"); };
+    await app.confirm();
+    await settle(app);
+    assert.deepEqual(app.spaces, before);
+    assert.equal(app.sends.length, 0);
+    assert.match(app.calls.at(-1)[1].body, /changed|Uncommitted/);
+  }
+});
 
 test("Close project without a teardown closes only the requested space", async () => {
   const app = await fixture();

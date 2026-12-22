@@ -116,6 +116,7 @@ test("project commands are discovered from the source manifest, searchable, and 
     ["pbogut-tabs.wake", "Wake up space", "Space"],
     ["pbogut-tabs.unsnooze", "Unsnooze space", "Space"],
     ["pbogut-tabs.close-project", "Close project", "Space"],
+    ["pbogut-tabs.remove-worktree", "Remove worktree and branch", "Space"],
   ]);
   for (const [query, name] of [
     ["new child worktree", "pbogut-tabs.new-child-worktree"],
@@ -135,6 +136,7 @@ test("project commands are discovered from the source manifest, searchable, and 
     ["unsnooze", "pbogut-tabs.unsnooze"],
     ["refresh", "pbogut-tabs.reload-project"],
     ["custom command", "pbogut-tabs.tasks"],
+    ["remove worktree and branch", "pbogut-tabs.remove-worktree"],
     ["teardown", "pbogut-tabs.close-project"],
   ]) {
     app.search(query);

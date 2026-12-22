@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -70,6 +70,228 @@ function project(t, refFormat) {
   const invoke = (action, input, target = child) => run(action, input, target.folder);
   return { ...repo, doc, register, child, commit, invoke };
 }
+
+function markProject(doc, options, space, folder, extra = []) {
+  const snapshot = doc();
+  snapshot.value ??= {};
+  snapshot.value.projects = { ...snapshot.value.projects, [space]: true };
+  assert.ok(doc(snapshot).version);
+  execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { core } from ${JSON.stringify(join(app, "mods/pbogut-tabs/recovery.mjs"))};
+    await core("doc.set", { name: "herdr-app", version: 0, value: { spaces: ${JSON.stringify([{ id: space, folder }, ...extra])} } });
+  `], options);
+}
+
+test("removal uses the immediate parent, including an archived child, and releases its name", t => {
+  const { child, register, invoke, commit, git, doc, options } = project(t);
+  const leaf = register("receipt", child);
+  markProject(doc, options, leaf.space, leaf.folder);
+  const preview = () => invoke("check-remove", { space: leaf.space }, leaf);
+  const tip = commit(leaf.folder, "receipt");
+  assert.throws(preview, /not merged/);
+  git(child.folder, "merge", "--ff-only", tip);
+  invoke("archive", {}, leaf);
+  const request = preview();
+  assert.equal(request.target, child.branch);
+  assert.equal(request.head, tip);
+  invoke("remove", request, leaf);
+  assert.ok(!existsSync(leaf.folder));
+  assert.equal(git(child.folder, "branch", "--list", leaf.branch), "");
+  assert.equal(git(child.folder, "rev-parse", "HEAD"), tip);
+  assert.ok(!doc().value.forks[leaf.id]);
+  assert.ok(!existsSync(join(child.commonDir, `herdr-fork-${leaf.id}`)));
+  assert.notEqual(register("receipt", child).id, leaf.id);
+});
+
+test("removal of a regular worktree uses the live origin default and preserves the remote branch", t => {
+  const { root, folder, git, run, doc, options } = fixture(t);
+  const linked = join(root, "other checkout"), origin = join(root, "origin");
+  git(folder, "clone", "--bare", folder, origin);
+  git(folder, "remote", "add", "origin", origin);
+  git(folder, "worktree", "add", "-b", "other--topic", linked);
+  git(linked, "commit", "--allow-empty", "-m", "New");
+  git(linked, "push", "-u", "origin", "HEAD:refs/heads/other--topic");
+  git(folder, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/other--topic");
+  markProject(doc, options, "topic", linked);
+  const preview = () => run("check-remove", { space: "topic" }, linked);
+  assert.throws(preview, /not merged/);
+  git(origin, "update-ref", "refs/heads/feature/cart", git(linked, "rev-parse", "HEAD"));
+  const tree = git(origin, "rev-parse", "HEAD^{tree}");
+  const tip = git(origin, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+    "commit-tree", tree, "-p", "HEAD", "-m", "New on origin");
+  git(origin, "update-ref", "refs/heads/feature/cart", tip);
+  const request = preview();
+  assert.equal(request.target, "origin/feature/cart");
+  git(origin, "symbolic-ref", "HEAD", "refs/heads/other--topic");
+  assert.throws(() => run("remove", request, linked), /default branch/);
+  git(origin, "symbolic-ref", "HEAD", "refs/heads/feature/cart");
+  run("remove", request, linked);
+  assert.ok(!existsSync(linked));
+  assert.equal(git(folder, "branch", "--list", "other--topic"), "");
+  assert.throws(() => git(folder, "config", "--get", "branch.other--topic.remote"));
+  assert.equal(git(origin, "rev-parse", "other--topic"), request.head);
+});
+
+test("removal of a recreated checkout checks origin and retires only its old child registration", t => {
+  const { root, folder, child, register, git, invoke, commit, doc, options } = project(t);
+  const sibling = register("display");
+  const origin = join(root, "origin");
+  git(folder, "clone", "--bare", folder, origin);
+  git(folder, "remote", "add", "origin", origin);
+  const tip = commit(child.folder, "new");
+  git(folder, "merge", "--ff-only", tip);
+  const recreate = () => {
+    git(folder, "worktree", "remove", child.folder);
+    git(folder, "worktree", "add", child.folder, child.branch);
+  };
+  recreate();
+  markProject(doc, options, "reopened", child.folder);
+  const preview = () => invoke("check-remove", { space: "reopened" });
+  assert.throws(preview, /not merged into origin\/feature\/cart/);
+  git(folder, "push", "origin", "HEAD");
+  const request = preview();
+  assert.equal(request.target, "origin/feature/cart");
+  assert.notEqual(request.identity, child.identity);
+  assert.deepEqual(doc().value.forks[child.id], child);
+  recreate();
+  assert.throws(() => invoke("remove", request), /confirmed project changed/);
+  assert.ok(existsSync(child.folder));
+  assert.deepEqual(doc().value.forks[child.id], child);
+  invoke("remove", preview());
+  assert.ok(!existsSync(child.folder));
+  assert.ok(!existsSync(join(child.commonDir, `herdr-fork-${child.id}`)));
+  assert.equal(git(folder, "branch", "--list", child.branch), "");
+  assert.deepEqual(doc().value.forks, { [sibling.id]: sibling });
+  assert.equal(git(sibling.folder, "branch", "--show-current"), sibling.branch);
+  assert.notEqual(register("tax").id, child.id);
+});
+
+test("removal refuses to retire a child with a moved checkout or a live space", t => {
+  const { root, folder, child, invoke, git, doc, options } = project(t);
+  const moved = join(root, "moved");
+  git(folder, "worktree", "move", child.folder, moved);
+  git(moved, "switch", "-c", "experiment");
+  git(folder, "worktree", "add", child.folder, child.branch);
+  markProject(doc, options, "reopened", child.folder, [{ id: child.space, folder: moved }]);
+  const preview = () => invoke("check-remove", { space: "reopened" });
+  assert.throws(preview, /original checkout/);
+  git(folder, "worktree", "remove", moved);
+  assert.throws(preview, /original project space/);
+  assert.ok(existsSync(child.folder));
+  assert.deepEqual(doc().value.forks[child.id], child);
+});
+
+test("removal cannot mistake a changed device number for a recreated checkout", t => {
+  const { child, invoke, doc, options } = project(t);
+  const snapshot = doc();
+  const record = snapshot.value.forks[child.id];
+  record.identity = record.identity.replace(/^\d+/, dev => String(BigInt(dev) + 1n));
+  writeFileSync(join(child.commonDir, `herdr-fork-${child.id}`), record.identity);
+  assert.ok(doc(snapshot).version);
+  markProject(doc, options, "reopened", child.folder);
+  assert.throws(() => invoke("check-remove", { space: "reopened" }), /filesystem changed/);
+});
+
+test("removal of a recreated checkout refuses another space open through a symlink", t => {
+  const { root, folder, child, invoke, git, doc, options } = project(t);
+  git(folder, "worktree", "remove", child.folder);
+  git(folder, "worktree", "add", child.folder, child.branch);
+  const alias = join(root, "alias");
+  symlinkSync(child.folder, alias);
+  markProject(doc, options, "reopened", child.folder, [{ id: "duplicate", folder: alias }]);
+  assert.throws(() => invoke("check-remove", { space: "reopened" }), /multiple spaces/);
+});
+
+test("removal refuses the primary checkout, a locked child and a pending roll-up", t => {
+  const { child, invoke, git, doc, options, run, commit } = project(t);
+  markProject(doc, options, child.space, child.folder);
+  const snapshot = doc();
+  snapshot.value.projects.parent = true;
+  assert.ok(doc(snapshot).version);
+  assert.throws(() => run("check-remove", { space: "parent" }), /linked worktrees/);
+  const preview = () => invoke("check-remove", { space: child.space });
+  git(child.folder, "worktree", "lock", child.folder);
+  assert.throws(preview, /locked/);
+  git(child.folder, "worktree", "unlock", child.folder);
+  commit(child.folder, "draft");
+  assert.equal(invoke("roll-up").state, "needs-verification");
+  assert.throws(preview, /pending operation/);
+});
+
+test("removal refuses pending handoffs and ignored nested worktrees", t => {
+  const { child, invoke, doc, options, git } = project(t);
+  markProject(doc, options, child.space, child.folder);
+  const request = invoke("check-remove", { space: child.space });
+  const snapshot = doc();
+  snapshot.value.forks[child.id].assignment = { task: true, state: "failed" };
+  assert.ok(doc(snapshot).version);
+  assert.throws(() => invoke("remove", request), /pending child worktree handoff/);
+  const retry = doc();
+  assert.ok(!retry.value.busy[child.space]);
+  delete retry.value.forks[child.id].assignment;
+  assert.ok(doc(retry).version);
+  const nested = join(child.folder, ".worktrees", "nested");
+  writeFileSync(join(child.commonDir, "info/exclude"), ".worktrees/\n");
+  git(child.folder, "worktree", "add", "-b", "nested", nested);
+  writeFileSync(join(nested, "draft"), "keep");
+  assert.equal(git(child.folder, "status", "--porcelain"), "");
+  assert.throws(() => invoke("remove", request), /inside this checkout/);
+  assert.equal(readFileSync(join(nested, "draft"), "utf8"), "keep");
+  git(child.folder, "worktree", "move", nested, join(child.commonDir, "..", "moved"));
+  git(child.folder, "init", "-q", nested);
+  assert.throws(() => invoke("remove", request), /inside this checkout/);
+});
+
+for (const kind of ["original", "recreated"]) test(`interrupted removal of the ${kind} checkout preserves its receipt`, t => {
+  const { child, invoke, run, git, doc, options, folder } = project(t);
+  if (kind === "recreated") {
+    git(folder, "remote", "add", "origin", folder);
+    git(folder, "worktree", "remove", child.folder);
+    git(folder, "worktree", "add", child.folder, child.branch);
+  }
+  const id = kind === "recreated" ? "reopened" : child.space;
+  markProject(doc, options, id, child.folder);
+  const space = { space: id };
+  const request = invoke("check-remove", space);
+  const lock = join(child.commonDir, `refs/heads/${child.branch}.lock`);
+  writeFileSync(lock, "");
+  assert.throws(() => invoke("remove", request), /Removal interrupted.*registration/);
+  rmSync(lock);
+  assert.ok(!existsSync(child.folder));
+  assert.ok(doc().value.forks[child.id]);
+  const snapshot = doc();
+  delete snapshot.value.busy[id];
+  assert.ok(doc(snapshot).version);
+  assert.throws(() => run("finish-remove", space), /both be gone/);
+  assert.equal(git(folder, "rev-parse", child.branch), request.head);
+  git(folder, "branch", "-d", child.branch);
+  git(folder, "config", `branch.${child.branch}.remote`, "origin");
+  assert.throws(() => run("finish-remove", space), /configuration still exists/);
+  git(folder, "config", "--remove-section", `branch.${child.branch}`);
+  assert.equal(run("finish-remove", space).state, "removed");
+  const { value } = doc();
+  assert.ok(!value.forks[child.id] && !value.busy[id] && !value.projects[id]);
+  assert.ok(!existsSync(join(child.commonDir, `herdr-fork-${child.id}`)));
+});
+
+test("removal rechecks dirt, checkout, pending work and even archived descendants", t => {
+  const { child, register, invoke, git, doc, options } = project(t);
+  markProject(doc, options, child.space, child.folder);
+  const request = invoke("check-remove", { space: child.space });
+  const remove = () => invoke("remove", request);
+  writeFileSync(join(child.folder, "draft"), "keep");
+  assert.throws(remove, /Uncommitted work.*draft/);
+  rmSync(join(child.folder, "draft"));
+  git(child.folder, "switch", "-c", "experiment");
+  assert.throws(remove, /changed/);
+  git(child.folder, "switch", child.branch);
+  const leaf = register("tip", child);
+  assert.throws(remove, /tip/);
+  invoke("archive", {}, leaf);
+  assert.throws(remove, /tip/);
+  assert.ok(doc().value.forks[child.id]);
+  assert.equal(git(child.folder, "rev-parse", "HEAD"), request.head);
+});
 
 test("compare uses the recorded parent and separates committed changes from local edits", t => {
   const { folder, child, parent, commit, invoke, run } = project(t);

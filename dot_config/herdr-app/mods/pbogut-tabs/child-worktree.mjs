@@ -1,11 +1,11 @@
 // Runs on the owning machine, from the child root. Core IDs are already local.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants, existsSync, openSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { core } from "./recovery.mjs";
-import { blockingChildren, parentOf, requireLeaf, requireParent } from "./project-state.js";
+import { blockingChildren, forkRecords, parentOf, requireLeaf, requireParent } from "./project-state.js";
 
 const name = "pbogut-projects";
 const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -14,11 +14,11 @@ const locks = [];
 
 // Keep the locks in a waiting process if the helper dies during a Git update.
 // Neither the command nor background programs started by its hooks inherit them.
-function run(cwd, argv, output) {
+function run(cwd, argv, output, input) {
   const [command, ...args] = locks.length
     ? ["sh", "-c", '(exec "$@") 3>&- 4>&-; exit $?', "herdr", ...argv] : argv;
   return execFileSync(command, args, {
-    cwd, encoding: "utf8", stdio: ["ignore", output, output, ...locks], maxBuffer: 32 * 1024 * 1024,
+    cwd, encoding: "utf8", input, stdio: [input ? "pipe" : "ignore", output, output, ...locks], maxBuffer: 32 * 1024 * 1024,
   });
 }
 
@@ -96,25 +96,32 @@ function current(record, value) {
   return live;
 }
 
-async function save(record, operation, extra, validate) {
+async function changeProjects(change) {
   for (let attempt = 0; attempt < 5; attempt++) {
     const { value, version } = await core("doc.get", { name });
-    const next = { ...current(record, value), ...extra, operation };
-    validate?.();
-    if (!operation) delete next.operation;
-    if (!next.archived) delete next.archived;
-    value.forks[record.id] = next;
+    const result = change(value);
     try {
       await core("doc.set", { name, version, value });
-      delete record.operation;
-      delete record.archived;
-      Object.assign(record, next);
-      return;
+      return result;
     } catch (error) {
       if (error.kind !== "conflict") throw error;
     }
   }
   throw new Error("Project settings kept changing. Compare again before continuing.");
+}
+
+async function save(record, operation, extra, validate) {
+  const saved = await changeProjects(value => {
+    const next = { ...current(record, value), ...extra, operation };
+    validate?.();
+    if (!operation) delete next.operation;
+    if (!next.archived) delete next.archived;
+    value.forks[record.id] = next;
+    return next;
+  });
+  delete record.operation;
+  delete record.archived;
+  Object.assign(record, saved);
 }
 
 function pseudoRef(folder, ref) {
@@ -266,6 +273,207 @@ async function lifecycle(record, checkout, action, input) {
     checkHistory(record, pair);
   });
   return { state: closing ? "archived" : "reopened", ...pair };
+}
+
+// Bare clones need not have origin/HEAD, and a cached symref can be stale.
+// Fetch missing objects without updating tracking refs or the user's FETCH_HEAD.
+function originDefault(folder) {
+  try {
+    const remote = git(folder, "ls-remote", "--symref", "origin", "HEAD");
+    const branch = /^ref: refs\/heads\/(.+)\tHEAD$/m.exec(remote)?.[1];
+    const tip = /^([0-9a-f]+)\tHEAD$/m.exec(remote)?.[1];
+    if (!branch || !oid.test(tip)) throw new Error();
+    if (!pseudoRef(folder, `${tip}^{commit}`))
+      git(folder, "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--refmap=", "origin", tip);
+    return { branch, tip };
+  } catch {
+    throw new Error("Cannot verify the default branch on origin. Check the remote and connection.");
+  }
+}
+
+// A checkout recreated outside Herdr can reuse both the branch and path.
+// It must pass the regular origin check. Keep the old receipt for cleanup
+// only if neither the original checkout nor its space is still in use.
+async function staleRegistration(value, child, space) {
+  const { value: layout } = await core("doc.get", { name: "herdr-app" });
+  const spaces = layout?.spaces ?? [];
+  const here = spaces.filter(s => s.folder && existsSync(s.folder) && realpathSync(s.folder) === child.folder);
+  if (here.length > 1) throw new Error(`${child.branch} is open in multiple spaces. Close the other spaces first.`);
+  if (!child.space || spaces.some(s => s.id === child.space) || here[0]?.id !== space ||
+      value.busy?.[child.space]?.until > Date.now() || value.suspended?.[child.space] || value.removals?.[child.space])
+    throw new Error(`Check the original project space for ${child.branch} before removing this checkout.`);
+  return { id: child.id, identity: child.identity, space: child.space };
+}
+
+async function checkRemoval(value, space, { checkout, worktrees, verifyReceipt, verifyCheckoutGone }, token) {
+  const owner = value?.busy?.[space];
+  if (value?.projects?.[space] !== true ||
+      (token ? owner?.token !== token || owner.until <= Date.now() : owner?.until > Date.now()))
+    throw new Error("Open the project and wait for other operations to finish.");
+  const rows = worktrees(process.cwd());
+  const tree = checkout(process.cwd(), rows);
+  const { folder, commonDir, branch, identity, head } = tree;
+  const row = rows.find(r => r[0] === `worktree ${folder}`);
+  if (row === rows[0] || gitDir(folder) === commonDir)
+    throw new Error("Only linked worktrees can be removed.");
+  // An ignored directory can hide even a dirty worktree of a different repo.
+  if (rows.some(([path]) => path.startsWith(`worktree ${folder}/`)) ||
+      run(folder, ["find", ".", "-mindepth", "2", "-name", ".git", "-print", "-quit"], "pipe"))
+    throw new Error("Another Git checkout is inside this checkout. Move or remove it first.");
+  if (row.some(field => /^locked( |$)/.test(field)) ||
+      rows.some(r => r !== row && r.includes(`branch refs/heads/${branch}`)))
+    throw new Error("The worktree is locked or the branch is checked out elsewhere.");
+  const records = forkRecords(value);
+  const dependent = records.find(f => f.parentIdentity === identity || f.parentFolder === folder ||
+    (f.commonDir === commonDir && f.parentBranch === branch));
+  if (dependent) throw new Error(`Remove child worktree ${dependent.branch} first.`);
+  const matches = records.filter(f => f.folder === folder || f.identity === identity || f.space === space ||
+    (f.commonDir === commonDir && f.branch === branch));
+  const [child] = matches;
+  let target, tip, staleChild;
+  if (child) {
+    if (matches.length !== 1 || value.forks?.[child.id] !== child || child.folder !== folder ||
+        child.commonDir !== commonDir || child.branch !== branch || branch !== `${child.parentBranch}--${child.name}`)
+      throw new Error(`The registration for ${child.branch} changed. Check the branch and folder.`);
+    if (child.operation) throw new Error("Finish or abort the pending operation first.");
+    if ((child.assignment?.task && child.assignment.state !== "sent") || child.integration?.state === "starting")
+      throw new Error("Finish the pending child worktree handoff first.");
+    verifyReceipt(child);
+    if (child.identity !== identity) {
+      verifyCheckoutGone(child, identity);
+      staleChild = await staleRegistration(value, child, space);
+    } else if (child.space !== space) throw new Error(`Wait for ${branch} to reconnect to its project space.`);
+  }
+  if (child && !staleChild) {
+    target = child.parentBranch;
+    tip = parentHead(child, checkout);
+  } else {
+    const remote = originDefault(folder);
+    if (branch === remote.branch) throw new Error("Cannot remove the default branch.");
+    target = `origin/${remote.branch}`;
+    tip = remote.tip;
+  }
+  idle(folder);
+  clean(folder);
+  if (!ancestor(folder, head, tip)) throw new Error(`${branch} is not merged into ${target}.`);
+  return { ...tree, space, child: staleChild ? null : child?.id ?? null, target, targetTip: tip,
+    ...(staleChild && { staleChild }) };
+}
+
+function removalReceipt({ child, identity, commonDir, staleChild }) {
+  if (staleChild) return { ...staleChild, commonDir };
+  if (child) return { id: child, identity, commonDir };
+}
+
+async function finishRemoval(space, token, removed) {
+  const receipt = await changeProjects(value => {
+    const job = value?.removals?.[space];
+    if (!job || job.token !== token) throw new Error("The removal reservation changed.");
+    delete value.removals[space];
+    if (value.busy?.[space]?.token === token) delete value.busy[space];
+    if (!removed) return;
+    const record = removalReceipt(job.request);
+    if (record) {
+      const live = value.forks?.[record.id];
+      if (live?.identity !== record.identity || (record.space && live.space !== record.space))
+        throw new Error("The child registration changed.");
+      delete value.forks[record.id];
+    }
+    for (const field of ["projects", "names", "activity", "suspended"]) delete value[field]?.[space];
+    const key = JSON.stringify([null, job.project]);
+    for (const field of ["snoozes", "keepAwake"]) delete value[field]?.[key];
+    return record;
+  });
+  if (receipt) unlinkSync(join(receipt.commonDir, `herdr-fork-${receipt.id}`));
+}
+
+function branchConfig(commonDir, branch) {
+  return git(commonDir, "config", "--local", "--name-only", "--list").split("\n")
+    .some(key => key.slice(0, key.lastIndexOf(".")) === `branch.${branch}`);
+}
+
+function unchangedCheckout(request, helpers) {
+  const { folder, branch, head, commonDir, identity } = request;
+  return isDeepStrictEqual(helpers.checkout(folder), { folder, branch, head, commonDir, identity });
+}
+
+// If Core went away after Git finished, only clear the saved reservation.
+// Never repeat a hook, worktree removal or ref deletion during recovery.
+async function recoverRemoval({ space }, helpers) {
+  const { value } = await core("doc.get", { name });
+  const job = value?.removals?.[space];
+  if (!job) throw new Error("No pending removal for this space.");
+  const { commonDir, folder, branch } = job.request;
+  if (git(process.cwd(), "rev-parse", "--path-format=absolute", "--git-common-dir") !== commonDir ||
+      existsSync(folder) || helpers.worktrees(commonDir).some(row => row[0] === `worktree ${folder}`) ||
+      pseudoRef(commonDir, `refs/heads/${branch}`))
+    throw new Error("Check the original repository. The worktree and local branch must both be gone.");
+  if (branchConfig(commonDir, branch))
+    throw new Error(`The local branch.${branch} configuration still exists. Review it before finishing removal.`);
+  const receipt = removalReceipt(job.request);
+  if (receipt) helpers.verifyReceipt(receipt);
+  await finishRemoval(space, job.token, true);
+  return { state: "removed", branch };
+}
+
+async function removeWorktree(request, helpers) {
+  const { space, child, folder, branch, head, commonDir, target, targetTip } = request;
+  const token = randomUUID();
+  // Serialize with integration, and reserve the checkout on Core so that
+  // another client cannot start a child between validation and removal.
+  return locked(process.cwd(), "child", async () => {
+    const { value: layout } = await core("doc.get", { name: "herdr-app" });
+    const live = layout?.spaces?.find(s => s.id === space);
+    if (!live?.folder || realpathSync(live.folder) !== folder || live.tabs?.length > 1)
+      throw new Error("The space changed or another tab opened. Check the project and try again.");
+    await changeProjects(value => {
+      if (value?.projects?.[space] !== true || value.busy?.[space]?.until > Date.now() ||
+          realpathSync(process.cwd()) !== folder || helpers.checkoutIdentity(folder) !== request.identity)
+        throw new Error("The confirmed project changed or is busy. Check it again.");
+      // Recovery evidence must outlive the UI lock, which another client
+      // can replace after a crash or a disconnect.
+      value.removals ??= {};
+      if (value.removals[space] && request.identity !== value.removals[space].request.identity)
+        throw new Error("An earlier removal was interrupted. Check the original checkout first.");
+      value.removals[space] = { token, request, project: live.folder.replace(/\/+$/, "") };
+      value.busy ??= {};
+      value.busy[space] = { token, until: Date.now() + 600000 };
+    });
+    let started = false;
+    try {
+      const { value } = await core("doc.get", { name });
+      if (!isDeepStrictEqual(request, await checkRemoval(value, space, helpers, token)) || !unchangedCheckout(request, helpers))
+        throw new Error("The confirmed worktree or merge target changed. Check it again.");
+      process.chdir(commonDir);
+      started = true;
+      git(commonDir, "worktree", "remove", "--", folder);
+      // Check both local refs in one transaction. branch -d would check the
+      // upstream, which need not be the merge target.
+      const ref = `refs/heads/${branch}`;
+      if (helpers.worktrees(commonDir).some(row => row.includes(`branch ${ref}`)))
+        throw new Error(`${branch} is now checked out elsewhere.`);
+      const verify = child ? `verify refs/heads/${target} ${targetTip}\n` : "";
+      run(commonDir, ["git", "update-ref", "--no-deref", "--stdin"], "pipe", `${verify}delete ${ref} ${head}\n`);
+      if (branchConfig(commonDir, branch))
+        git(commonDir, "config", "--local", "--remove-section", `branch.${branch}`);
+      await finishRemoval(space, token, true);
+    } catch (error) {
+      if (started) {
+        // Git can fail after unlinking files or the administrative directory.
+        // Release the reservation only if the original checkout is intact.
+        let intact = false;
+        try {
+          clean(folder);
+          intact = unchangedCheckout(request, helpers);
+        } catch {}
+        if (!intact)
+          throw new Error(`Removal interrupted. Check the checkout, local branch ${branch} and Core registration for ${space}: ${error.message}`);
+      }
+      await finishRemoval(space, token, false);
+      throw error;
+    }
+    return { state: "removed", branch };
+  });
 }
 
 function compare(record, { parentTip, childTip }, value) {
@@ -582,7 +790,8 @@ async function finish(record, checkout, result, { checks, reviewedTip }) {
   }
 }
 
-export async function integrate(action, input, { checkout, checkoutIdentity }) {
+export async function integrate(action, input, helpers) {
+  const { checkout, checkoutIdentity } = helpers;
   if (Object.keys(process.env).some(k => ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"].includes(k)))
     throw new Error("Clear Git checkout overrides before working with child worktrees.");
@@ -590,6 +799,9 @@ export async function integrate(action, input, { checkout, checkoutIdentity }) {
   process.env.GIT_TERMINAL_PROMPT = "0";
   delete process.env.GIT_SEQUENCE_EDITOR;
   delete process.env.GIT_EDITOR;
+  if (action === "check-remove") return checkRemoval((await core("doc.get", { name })).value, input.space, helpers);
+  if (action === "remove") return removeWorktree(input, helpers);
+  if (action === "finish-remove") return recoverRemoval(input, helpers);
   const { checks, reviewedTip } = input;
   if (checks !== undefined && (!Array.isArray(checks) || !checks.length ||
     checks.some(args => !Array.isArray(args) || !args[0] || args.some(arg => typeof arg !== "string"))))

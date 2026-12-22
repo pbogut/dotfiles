@@ -25,6 +25,9 @@ export function parentOf(record) {
 
 export function requireParent(value, parent, space) {
   if (space && !value.projects?.[space]) throw new Error("Open the parent project before creating a child.");
+  if (Object.entries(value.removals ?? {}).some(([id, job]) => job.request.folder === parent.folder &&
+      value.busy?.[id]?.token === job.token && value.busy[id].until > Date.now()))
+    throw new Error("The parent worktree is being removed.");
   const same = f => f.folder === parent.folder || (parent.identity && f.identity === parent.identity) ||
     (parent.commonDir && f.commonDir === parent.commonDir && f.branch === parent.branch);
   const matches = Object.values(value.forks ?? {}).filter(same);

@@ -2,7 +2,7 @@
 // Run in the configured project folder on the machine that owns the checkout.
 const { execFileSync } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
-const { closeSync, constants, lstatSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } = require("node:fs");
+const { closeSync, constants, lstatSync, openSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } = require("node:fs");
 const { basename, dirname, join } = require("node:path");
 const { pathToFileURL } = require("node:url");
 
@@ -19,9 +19,22 @@ function worktrees(cwd) {
 // Detect even a replacement worktree with the same path and branch. The
 // sidebar also needs this identity while a rebase has detached HEAD.
 function checkoutIdentity(cwd) {
-  const directory = git(cwd, "rev-parse", "--path-format=absolute", "--git-dir");
+  return directoryIdentity(git(cwd, "rev-parse", "--path-format=absolute", "--git-dir"));
+}
+
+function directoryIdentity(directory) {
   const stat = statSync(directory, { bigint: true });
   return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
+
+function verifyCheckoutGone({ commonDir, branch, identity }, replacement) {
+  // A remount can change device numbers without replacing any checkout.
+  if (identity.split(":")[0] !== replacement.split(":")[0])
+    throw new Error(`The Git filesystem changed. Cannot verify the original checkout for ${branch}.`);
+  // A moved worktree keeps its Git administration directory, even when offline.
+  const dir = join(commonDir, "worktrees");
+  if (readdirSync(dir).some(entry => directoryIdentity(join(dir, entry)) === identity))
+    throw new Error(`The original checkout for ${branch} still exists. Check its location.`);
 }
 
 function checkout(cwd, registered = worktrees(cwd)) {
@@ -196,9 +209,10 @@ async function main() {
       throw error;
     }
   }
-  if (!["compare", "update", "roll-up", "continue", "abort", "archive", "reopen"].includes(action))
+  if (!["compare", "update", "roll-up", "continue", "abort", "archive", "reopen",
+    "check-remove", "remove", "finish-remove"].includes(action))
     throw new Error("Unknown child worktree action.");
-  return integrate(action, JSON.parse(input ?? "{}"), { checkout, checkoutIdentity });
+  return integrate(action, JSON.parse(input ?? "{}"), { checkout, checkoutIdentity, verifyCheckoutGone, worktrees, verifyReceipt });
 }
 
 main().then(result => console.log(JSON.stringify(result))).catch(error => {
