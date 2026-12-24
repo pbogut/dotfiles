@@ -71,3 +71,7 @@ export MAKEFLAGS="-j 8"
 # silverspoon {{"}}}"}} {{- end }}
 
 export $(gnome-keyring-daemon --start --components=pkcs11\,secrets\,ssh 2>/dev/null)
+
+if [[ -f "$HOME/.profile.local" ]]; then
+  source "$HOME/.profile.local"
+fi

@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+session=${POE2_OPENCODE_SESSION:-}
+opencode="$HOME/.local/share/mise/shims/opencode"
+state="$XDG_RUNTIME_DIR/poe2-helper"
+items="$state/items.txt"
+screenshots="$state/screenshots.txt"
+
+usage() {
+    cat << 'EOF'
+poe2-helper --screen-shot [--prompt TEXT]   Send a Gamescope screenshot
+poe2-helper --screen-shot --append          Collect a screenshot without sending
+poe2-helper --copy-item [--prompt TEXT]     Send the hovered item
+poe2-helper --copy-item --append            Collect an item without sending
+poe2-helper --send [--prompt TEXT]          Send collected items and screenshots together
+poe2-helper --clear                         Discard collected items and screenshots
+
+Sending requires POE2_OPENCODE_SESSION to be exported.
+EOF
+}
+
+notify() {
+    notify-send -t 3000 "PoE 2 · OpenCode" "$1" || true
+}
+
+fail() {
+    echo "$1" >&2
+    notify "$1"
+    exit 1
+}
+
+send() {
+    local text=$1 body
+    shift
+    body=$(jq -nc --arg text "$text" --args '
+        def file_uri: "file://" + (split("/") | map(@uri) | join("/"));
+        {text: $text, delivery: "queue"} +
+        if $ARGS.positional == [] then {} else
+            {files: ($ARGS.positional | map({uri: file_uri}))}
+        end' "$@")
+    "$opencode" api post "/api/session/$session/prompt" --data "$body" < /dev/null |
+        jq -e --arg session "$session" '.data.sessionID == $session' > /dev/null ||
+        fail "Could not confirm delivery. Check your Ranger session."
+}
+
+screen_shot() {
+    local shot
+    find "$state" -maxdepth 1 -type f -name 'shot-*.png' ! -newermt '1 hour ago' -delete
+    shot=$(mktemp "$state/shot-XXXXXXXX.png")
+    if ! gamescopectl screenshot "$shot"; then
+        rm -f -- "$shot"
+        fail "Could not reach Gamescope."
+    fi
+    # gamescopectl returns before Gamescope finishes writing the PNG.
+    for _ in {1..60}; do
+        if [[ -s $shot ]] && magick "$shot" null: 2> /dev/null; then
+            if [[ $append == yes ]]; then
+                printf '%s\n' "${shot##*/}" >> "$screenshots"
+                notify "Screenshots collected: $((${#shots[@]} + 1))"
+            else
+                send "${prompt:-Here is what I can see.}" "$shot"
+                notify "Screenshot sent to your Ranger session."
+            fi
+            return
+        fi
+        sleep .05
+    done
+    rm -f -- "$shot"
+    fail "Timed out waiting for a Gamescope screenshot."
+}
+
+copy_item() {
+    local owner item
+    [[ -n ${GAME_DISPLAY:-} ]] || fail "Use steam-game --bind or set GAME_DISPLAY."
+
+    # Own the empty clipboard until the game replaces it. Never reuse a previous item.
+    timeout 2 xclip -display "$GAME_DISPLAY" -selection clipboard -in -quiet < /dev/null > /dev/null 2>&1 &
+    owner=$!
+    sleep .04
+    DISPLAY=$GAME_DISPLAY xdotool key ctrl+c || fail "Could not send Ctrl+C to Gamescope."
+    wait "$owner" || fail "No new item copied. Hover an item and try again."
+    item=$(timeout 2 xclip -display "$GAME_DISPLAY" -selection clipboard -out) ||
+        fail "Could not read the Gamescope clipboard."
+    item=${item//$'\r'/}
+    [[ $item == 'Item Class: '* && $item == *$'\nRarity: '* ]] || fail "No PoE item on the clipboard."
+
+    if [[ $append == yes ]]; then
+        printf '%s\n\n' "$item" >> "$items"
+        notify "Items collected: $(grep -c '^Item Class:' "$items")"
+    else
+        send "${prompt:-Here is the item.}"$'\n\n'"$item"
+        notify "Item sent to your Ranger session."
+    fi
+}
+
+send_collected() {
+    local text shot
+    if [[ -s $items && ${#shots[@]} -gt 0 ]]; then
+        text="Here are the items and screenshots I collected."
+    elif [[ -s $items ]]; then
+        text="List of the items I collected."
+    elif ((${#shots[@]})); then
+        text="Here are the screenshots I collected."
+    else
+        fail "No items or screenshots collected."
+    fi
+
+    text=${prompt:-$text}
+    if [[ -s $items ]]; then
+        text+=$'\n\n'"$(< "$items")"
+    fi
+    for shot in "${shots[@]}"; do
+        [[ -s $shot ]] || fail "A collected screenshot is missing. Use --clear to discard the collection."
+    done
+    send "$text" "${shots[@]}"
+    rm -f -- "$items" "$screenshots"
+    notify "Collection sent to your Ranger session."
+}
+
+action=
+prompt=
+append=no
+while (($#)); do
+    case $1 in
+        --screen-shot | --copy-item | --send | --clear)
+            [[ -z $action ]] || fail "Choose one action."
+            action=$1
+            ;;
+        --append) append=yes ;;
+        --prompt)
+            [[ -n ${2:-} ]] || fail "Missing prompt text."
+            prompt=$2
+            shift
+            ;;
+        --help | -h)
+            usage
+            exit 0
+            ;;
+        *) fail "Unknown option: $1" ;;
+    esac
+    shift
+done
+
+[[ -n $action ]] || {
+    usage >&2
+    exit 1
+}
+[[ $append == no || $action == --copy-item || $action == --screen-shot ]] ||
+    fail "Use --append with --copy-item or --screen-shot."
+if [[ -n $prompt && ($append == yes || $action == --clear) ]]; then
+    fail "Use --prompt when sending."
+fi
+if [[ $append == no && $action != --clear && -z $session ]]; then
+    fail "Export POE2_OPENCODE_SESSION in ~/.profile.local before sending."
+fi
+
+cd "$HOME/Wiki/games/poe2"
+mkdir -p "$state"
+exec 9> "$state/lock"
+flock -w 3 9 || fail "PoE helper is busy."
+
+shots=()
+if [[ -s $screenshots ]]; then
+    while IFS= read -r name; do
+        [[ $name =~ ^shot-[[:alnum:]]{8}\.png$ ]] || fail "Invalid screenshot filename."
+        shots+=("$state/$name")
+    done < "$screenshots"
+    # Protect pending shots from cleanup and give OpenCode an hour to read them after sending.
+    if [[ $action == --screen-shot || $action == --send ]]; then
+        touch -c -- "${shots[@]}"
+    fi
+fi
+
+case $action in
+    --screen-shot) screen_shot ;;
+    --copy-item) copy_item ;;
+    --send) send_collected ;;
+    --clear)
+        rm -f -- "$items" "$screenshots" "${shots[@]}"
+        notify "Collection cleared."
+        ;;
+esac
