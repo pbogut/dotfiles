@@ -59,30 +59,6 @@
         "command": ["npx", "-y", "mcp-remote@0.14.2", "https://gitlab.com/api/v4/mcp"],
         "timeout": { "startup": 60000, "catalog": 60000, "execution": 60000 }
       },
-      "browser-work": {
-        "type": "local",
-        "command": [
-          "npx", "-y", "@playwright/mcp@latest",
-          "--cdp-endpoint=http://127.0.0.1:9224",
-          "--output-dir=/tmp/pbogut/opencode/playwright/work"
-        ]
-      },
-      "browser-personal": {
-        "type": "local",
-        "command": [
-          "npx", "-y", "@playwright/mcp@latest",
-          "--cdp-endpoint=http://127.0.0.1:9223",
-          "--output-dir=/tmp/pbogut/opencode/playwright/personal"
-        ]
-      },
-      "chats-ferdium": {
-        "type": "local",
-        "command": [
-          "npx", "-y", "@playwright/mcp@latest",
-          "--cdp-endpoint=http://127.0.0.1:9225",
-          "--output-dir=/tmp/pbogut/opencode/playwright/ferdium"
-        ]
-      },
       "browse": {
         "type": "local",
         "command": [
@@ -96,6 +72,10 @@
         }
       }
     },
+    "plan": {
+      "type": "local",
+      "command": ["plan-mcp"]
+    },
     "savecraft": {
       "type": "remote",
       "url": "https://mcp.savecraft.gg"
@@ -105,7 +85,7 @@
     "-opencode.fork-notice",
     { "package": "@plannotator/opencode@latest", "options": { "workflow": "manual" } },
     "@slkiser/opencode-quota@latest",
-    "{{ .chezmoi.homeDir }}/.local/share/opencode/plugins/lsp-builds/4a17bc8379e572ab104ec26b55f92ee9b51dce37-{{ include "assets/opencode2-lsp/sidebar.patch" | sha256sum }}"
+    { "package": "file:///usr/lib/opencode-pocket/plugin" },
   ],
   "formatter": {
     // Adding a custom formatter enables the built-ins.
