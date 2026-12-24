@@ -473,6 +473,20 @@ badge when work needs attention. Hover over the row for the status and reason,
 such as **Waiting for parent** when local work blocks the final fast-forward.
 Archived worktrees have dimmed names.
 
+If the parent has local changes, OpenCode lists them and offers **Wait** or
+**Roll up anyway** for this roll-up. Unrelated edits stay in place. If paths
+overlap, the helper temporarily stashes staged, unstaged and untracked work,
+fast-forwards the parent and applies the stash with `--index`. Your edits
+stay uncommitted. The child still needs to be clean.
+
+If Git cannot restore everything, the sidebar reports **Rolled up, local
+changes need resolution**. Continue in the integration tab or choose
+**Resume restoring parent changes**. OpenCode handles clear conflicts and
+asks about ambiguous edits. Git may need help restoring the original staging
+or an untracked file whose name the child now uses. The helper keeps the
+stash until restoration succeeds. Resume only restores local work and leaves
+the parent's commit alone.
+
 A green **✓** means the child is clean and still at the commit Herdr rolled
 up. The parent branch must still contain that commit. Later parent commits
 keep the checkmark. New child commits, local edits or untracked files clear
@@ -581,9 +595,34 @@ rebase, discarding conflict resolutions. Once rebase finishes, abort clears
 the pending operation and leaves the new commits in place.
 
 `waiting-for-parent` reports local edits, active programs or an editor that
-could have unsaved buffers. Save or finish that work and continue. Only the
-final checks and fast-forward lock the parent. If a sibling advances it, the
-helper releases the lock, rebases again and repeats checks supplied in this
+could have unsaved buffers. Save or finish that work and continue. For local
+edits only, inspect `operation.parentChanges` from `compare`. To approve
+the listed paths and staging status once, use its ID:
+
+```sh
+herdr-app-child-worktree continue '{"operation":"<id>","allowDirtyParent":"<parentChanges.id>"}'
+```
+
+For `restoring-parent`, continue with just the operation ID. For
+`parent-conflicts`, check `head` to see whether the fast-forward landed.
+The helper also pauses here if it cannot verify that Git restored all edits.
+Inspect the parent at `restoreTip` and `git stash show -p -u <parentStash.oid>`
+before resolving. Check the original index at `<oid>^2` and untracked files at
+`<oid>^3`. If the parent moved, continue with just the operation ID to refresh
+`restoreTip` and review again. Only after recovering all changes, confirm with:
+
+```sh
+herdr-app-child-worktree continue '{"operation":"<id>","restored":"<parentStash.oid>","restoreTip":"<restoreTip>"}'
+```
+
+The helper removes its backup only when it is the sole stash and Git confirms
+the exact stash ID. If other stashes exist, the helper leaves the stack intact
+and returns `retainedStash`. If the fast-forward failed, the helper restores
+the local work and waits for another attempt.
+
+The final checks, fast-forward and stash operations lock the parent.
+If a sibling advances it, the helper releases the lock, rebases again and
+repeats checks supplied in this
 invocation. Without checks it waits for verification of the new tip. After
 three attempts, `retry-limit` pauses for another `continue`. Other Git clients
 and editors do not observe this lock.

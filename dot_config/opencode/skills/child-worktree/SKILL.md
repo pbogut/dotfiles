@@ -86,7 +86,8 @@ Read the JSON `state` even on exit code zero. If `compare` already shows an
 operation or the helper returns `in-progress`, inspect it before acting. Resume
 only the matching `operation.action` for this task. If another client is working,
 the request differs or ownership is uncertain, stop and explain. Use the latest
-`operation.id` from `compare` for every continuation.
+`operation.id` from `compare` for every continuation. If `operation.parentStash`
+is present, go straight to **Restore parent changes**. Never repeat the merge.
 
 ## Resolve conflicts in the child
 
@@ -143,13 +144,60 @@ This can complete a roll-up immediately. If a sibling advanced the parent,
 review the new combined commit and use the new ID and tip before testing again.
 After three attempts, pause. Never remove `reviewedTip` to get past a pause.
 
+## Local changes in the parent
+
+On `waiting-for-parent` with `parentChanges`, show its tracked paths and
+staging status and its untracked paths. Use the question tool to offer
+**Wait** first and **Roll up anyway**. If `parentChanges.stash` is true,
+explain that the helper will temporarily stash the parent's edits and
+untracked files, fast-forward and restore them. Conflicts may need resolution
+in the parent. Otherwise the helper leaves the local files in place.
+
+Only on explicit approval, repeat the reviewed `continue` with the same
+checks and `"allowDirtyParent":"<parentChanges.id>"`. Compare first on
+resume. Confirm the current operation, reviewed tip and file list. Approval
+applies once. Ask again for a new ID. On Wait or no answer, leave the
+operation pending. Never bypass another reason for waiting.
+
+## Restore parent changes
+
+Use the helper from the child. For `restoring-parent`, run `continue` with
+only the operation ID. This recovers the saved work even if the merge failed.
+For `parent-conflicts`, `head` means the roll-up landed. Explain which step
+needs attention. Leave the branch at its current commit.
+
+1. Compare again. Check the exact parent checkout, branch and saved
+   `parentStash.oid`. If the parent moved past `operation.restoreTip`, run
+   `continue` with only the operation ID to refresh it and inspect the new
+   tip before resolving. Stop on a changed checkout, unrelated Git operation,
+   busy parent or missing permissions. Inspect the parent's status, index and
+   working diff. Compare the stash against its first parent, its staged
+   tree at `<oid>^2` and its untracked files at `<oid>^3`. A failed apply
+   can leave some files only in the stash, even without conflict markers.
+2. Resolve clear conflicts in the parent. Preserve the user's edits, existing
+   resolutions and original staging where possible. Mark only resolved paths
+   and leave originally unstaged work unstaged. Ask about ambiguous edits,
+   missing files or competing versions of an untracked file. Never commit
+   restored work or run a second stash apply.
+3. Check every saved change against the restored files and index. When all
+   are accounted for and no unmerged entries remain, confirm the restore:
+
+   ```sh
+   herdr-app-child-worktree continue '{"operation":"<id>","restored":"<parentStash.oid>","restoreTip":"<operation.restoreTip>"}'
+   ```
+
+   This can release the backup. If unsure, stop with the stash intact. Report
+   any `retainedStash` even on automatic success, staging changes and remaining
+   issues. If the result is `waiting-for-parent`, the merge still needs a
+   separate retry.
+
 ## Finish or recover
 
 - `verification-failed`: inspect stderr and reproduce the failure. Keep the
   parent unchanged. Retry checks only after addressing the cause. If a fix
   needs a new commit, keep that decision separate and review the new commit
   in a fresh operation.
-- `waiting-for-parent` or `retry-limit`: report the reason and pause. On a
+- Other `waiting-for-parent` reasons or `retry-limit`: report the reason and pause. On a
   request to resume, compare again. For `verified` after a disconnect, also
   check whether the parent already contains the result. Resume a pending
   roll-up with the reviewed tip and checks. Never replay a completed roll-up.
@@ -162,9 +210,10 @@ After three attempts, pause. Never remove `reviewedTip` to get past a pause.
   checks run, unresolved gaps and conflicts resolved. Distinguish work already
   present from checks run this time.
 
-Do not create a separate commit without authorization. Never stash, push,
-force-update, archive or remove a worktree as part of integration. Keep it
-open. The separate `/rebase` command still requires confirmation.
+Do not create a separate commit without authorization. Only the helper may
+stash during an approved dirty parent roll-up. Never push, force-update,
+archive or remove a worktree as part of integration. Keep it open. The
+separate `/rebase` command still requires confirmation.
 
 ## Archive or reopen separately
 

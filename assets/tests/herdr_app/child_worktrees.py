@@ -384,10 +384,25 @@ exec node "$0.cjs" "$@"
              "Selecting the leaf expands every ancestor")
         assert integrate("compare")["blockingChildren"] == [grandchild.name]
         (leaf / "cents").write_text("checked")
-        call(env, "git", "-C", str(leaf), "add", "cents")
+        (leaf / "tax").write_text("incoming")
+        call(env, "git", "-C", str(leaf), "add", "cents", "tax")
         call(env, "git", "-C", str(leaf), "commit", "-m", "Cents")
+        (parent / "tax").write_text("workaround")
         for path, target in [(leaf, grandchild), (grandchild, child), (child, parent)]:
             result = integrate("roll-up", path, checks=[["test", "-f", "cents"]])
+            if target == parent:
+                assert result["state"] == "waiting-for-parent" and result["parentChanges"]["stash"]
+                result = integrate("continue", path, operation=result["id"], allowDirtyParent=result["parentChanges"]["id"])
+                assert result["state"] == "parent-conflicts" and result["head"] == git("rev-parse", "HEAD")
+                wait(lambda: row(child).get("worktreeProgress") == "Rolled up, local changes need resolution",
+                     "The viewer distinguishes a local conflict from an unapplied roll-up")
+                assert git("show", ":2:tax") == "incoming" and git("show", ":3:tax") == "workaround"
+                (parent / "tax").write_text("incoming with workaround")
+                git("restore", "--staged", "--", "tax")
+                result = integrate("continue", path, operation=result["id"], restored=result["parentStash"]["oid"],
+                                   restoreTip=result["restoreTip"])
+                assert git("show", "HEAD:tax") == "incoming" and (parent / "tax").read_text() == "incoming with workaround"
+                assert not git("stash", "list")
             assert result["state"] == "rolled-up" and (target / "cents").read_text() == "checked"
             wait(lambda: row(path).get("worktreeProgress") == "Rolled up", f"Show the roll-up of {path.name}")
             if target == child:

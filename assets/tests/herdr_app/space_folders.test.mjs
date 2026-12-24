@@ -886,6 +886,9 @@ test("Use matching rules resets all local worktrees while retaining remote assig
   child.operation = { state: "waiting-for-parent" };
   assert.deepEqual(Array.from(popup.popup.items().slice(3, 5), row => row[0]),
     ["Resume child worktree operation", "Abort child worktree operation"]);
+  child.operation = { state: "parent-conflicts", parentStash: { oid: "stash" } };
+  assert.equal(popup.popup.items()[3][0], "Resume restoring parent changes");
+  assert.ok(popup.popup.items().every(row => row[0] !== "Abort child worktree operation"));
   delete child.operation;
   child.archived = { childTip: "tip", parentTip: "tip" };
   assert.ok(popup.popup.items().some(row => row[0] === "Reopen child worktree"));

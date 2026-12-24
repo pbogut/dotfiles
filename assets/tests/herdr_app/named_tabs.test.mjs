@@ -620,6 +620,14 @@ test("child worktree actions bind the selected project, parent and interrupted o
   await app.command("child-abort@two");
   await app.confirm();
   assert.match(app.calls.at(-1)[1].title, /aborted/);
+  fork.operation = { action: "roll-up", id: "third", parentStash: { oid: "stash" } };
+  save();
+  await app.command("child-abort@two");
+  assert.match(app.calls.at(-1)[1].body, /restoring parent/);
+  await app.command("child-resume@two");
+  assert.equal(app.overlays.at(-1).props.title, "Restore parent changes");
+  await app.confirm();
+  assert.equal(JSON.parse(app.calls.at(-1)[1].argv.at(-1)).operation, "third");
 });
 
 test("pending children block the parent actions and archived checkouts require an explicit reopen", async () => {

@@ -204,6 +204,7 @@ export async function childAction(command, space, documents, available) {
   if (record.archived) throw new Error(`Reopen ${record.branch} before integrating it.`);
   if (action === "child-abort") {
     if (!op) throw new Error("No pending operation to abort.");
+    if (op.parentStash) throw new Error("Resume restoring parent changes first.");
     if (!operation) {
       openOverlay({
         mod: "confirm", kind: "dialog", width: 470, height: 190,
@@ -231,8 +232,10 @@ export async function childAction(command, space, documents, available) {
     openOverlay({
       mod: "confirm", kind: "dialog", width: 480, height: 180,
       props: {
-        title: "Roll up to parent",
-        detail: `${record.branch} → ${record.parentBranch}\nReview and verify in OpenCode before advancing the parent.`,
+        title: op?.parentStash ? "Restore parent changes" : "Roll up to parent",
+        detail: op?.parentStash
+          ? `Resume restoring local changes in ${record.parentBranch}. Leave the branch at its current commit.`
+          : `${record.branch} → ${record.parentBranch}\nReview and verify in OpenCode before advancing the parent.`,
         command: { name: `pbogut-tabs.${action}@${space.id}@${op?.id ?? ""}@${record.id}` },
       },
     });

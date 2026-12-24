@@ -16,7 +16,7 @@ const locks = [];
 // Neither the command nor background programs started by its hooks inherit them.
 function run(cwd, argv, output, input) {
   const [command, ...args] = locks.length
-    ? ["sh", "-c", '(exec "$@") 3>&- 4>&-; exit $?', "herdr", ...argv] : argv;
+    ? ["sh", "-c", '(exec "$@") 3>&- 4>&- 5>&-; exit $?', "herdr", ...argv] : argv;
   return execFileSync(command, args, {
     cwd, encoding: "utf8", input, stdio: [input ? "pipe" : "ignore", output, output, ...locks], maxBuffer: 32 * 1024 * 1024,
   });
@@ -35,7 +35,7 @@ async function locked(folder, role, run) {
     constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   try {
     try {
-      execFileSync("flock", [...(role === "parent" ? ["-w", "10"] : ["-n"]), "3"],
+      execFileSync("flock", [...(role === "child" ? ["-n"] : ["-w", "10"]), "3"],
         { stdio: ["ignore", "pipe", "pipe", fd] });
     } catch (error) {
       if (error.status === 1) throw new Error(`Another client is using this ${role} worktree.`);
@@ -80,6 +80,10 @@ async function relationship() {
       ![op.base, op.parentTip, op.originalTip, op.childTip ?? op.originalTip].every(tip => oid.test(tip)) ||
       (op.recoveryRef && op.recoveryRef !== `refs/herdr/child-worktrees/${id}/${op.id}/${op.attempt}`)))
     throw new Error("Invalid child worktree operation. Review the saved record.");
+  if (op?.parentStash && (op.action !== "roll-up" || !uuid.test(op.parentStash.id) ||
+      !["restoring-parent", "parent-conflicts"].includes(op.state) || !oid.test(op.childTip) ||
+      (op.parentStash.oid && !oid.test(op.parentStash.oid))))
+    throw new Error("Invalid parent stash record. Check the saved changes.");
   return { record, value };
 }
 
@@ -160,13 +164,19 @@ function ancestor(folder, base, tip) {
   }
 }
 
-function clean(folder) {
-  const { tracked, untracked } = changes(folder);
-  const files = [...tracked.map(t => t.path), ...untracked];
-  if (files.length) throw Object.assign(new Error(`Uncommitted work in ${folder}: ${JSON.stringify(files)}`),
-    { files });
+function visibleIndex(folder) {
   if (/^[a-zS] /m.test(git(folder, "ls-files", "-v")))
     throw new Error(`Cannot verify hidden index changes in ${folder}.`);
+}
+
+function localPaths({ tracked, untracked }) {
+  return [...tracked.map(t => t.path), ...untracked];
+}
+
+function clean(folder) {
+  const files = localPaths(changes(folder));
+  if (files.length) throw new Error(`Uncommitted work in ${folder}: ${JSON.stringify(files)}`);
+  visibleIndex(folder);
 }
 
 // Git can invent paths during a pick: an inferred directory move or a
@@ -189,24 +199,36 @@ function previewPicks(folder, onto, base, tip, check) {
   }
 }
 
+// A checkout can replace a directory by a file or vice versa.
+function overlaps(paths) {
+  const files = new Set(paths.map(path => path.replace(/\/$/, "")));
+  const directories = new Set();
+  for (const path of files)
+    for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) directories.add(path.slice(0, i));
+  return path => {
+    let prefix = path;
+    while (prefix && !files.has(prefix)) prefix = prefix.substring(0, prefix.lastIndexOf("/"));
+    return !!prefix || directories.has(path);
+  };
+}
+
 // Include ignored files and untracked directories during checkout, replay
 // and abort. Git names conflict backups using the current side's label.
-function protectFiles(folder, target, series) {
-  const other = new Set(git(folder, "ls-files", "--others", "--directory", "--no-empty-directory", "-z")
-    .split("\0").filter(Boolean).map(path => path.replace(/\/$/, "")));
-  if (!other.size) return;
-  const directories = new Set(), backups = new Set();
-  for (const path of other) {
-    for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) directories.add(path.slice(0, i));
+function protectFiles(folder, target, series, scan = "directories") {
+  const options = scan === "files" ? [] : ["--directory", "--no-empty-directory"];
+  if (scan === "ignored") options.push("--ignored", "--exclude-standard");
+  const other = git(folder, "ls-files", "--others", ...options, "-z").split("\0").filter(Boolean);
+  if (!other.length) return;
+  const collision = overlaps(other);
+  const backups = new Set();
+  for (const path of other)
     for (let i = path.indexOf("~"); i >= 0; i = path.indexOf("~", i + 1)) backups.add(path.slice(0, i));
-  }
   const check = (path, conflict = false) => {
-    let prefix = path;
-    while (prefix && !other.has(prefix)) prefix = prefix.substring(0, prefix.lastIndexOf("/"));
-    if (prefix || directories.has(path) || (conflict && backups.has(path.substring(0, path.lastIndexOf("~")))))
+    if (collision(path) || (conflict && backups.has(path.substring(0, path.lastIndexOf("~")))))
       throw new Error(`Local files would be overwritten at ${path}.`);
   };
-  for (const path of git(folder, "ls-tree", "-r", "--name-only", "-z", target).split("\0").filter(Boolean)) check(path);
+  for (const tree of [target].flat())
+    for (const path of git(folder, "ls-tree", "-r", "--name-only", "-z", tree).split("\0").filter(Boolean)) check(path);
   if (series) {
     const { base, originalTip } = series;
     const paths = git(folder, "log", "--format=", "--name-only", "--no-renames", "-z", `${base}..${originalTip}`);
@@ -689,6 +711,9 @@ function verified(op) {
 async function complete(record, head) {
   const lastRollUp = { ...record.operation, state: "rolled-up", head };
   delete lastRollUp.reason;
+  delete lastRollUp.parentChanges;
+  delete lastRollUp.parentStash;
+  delete lastRollUp.restoreTip;
   await save(record, null, { lastRollUp });
   return lastRollUp;
 }
@@ -731,41 +756,233 @@ async function parentBusy({ parentSpace, parentFolder, parentProject }) {
   }
 }
 
-// The verified pair is durable before Git runs. If the reply is lost after
-// the merge, the next caller can reconcile it even after a sibling advances.
-async function fastForward(record, checkout) {
-  const { folder, parentFolder, operation: op } = record;
-  const live = current(record, (await core("doc.get", { name })).value);
-  const { parentTip } = tips(record, checkout);
-  if (!ancestor(folder, op.parentTip, op.childTip)) throw new Error("The result is not a fast-forward.");
-  if (ancestor(folder, op.childTip, parentTip)) return { head: parentTip };
-  if (unchangedChild(record, checkout) !== op.parentTip) return { retry: true };
+// Include both sides of renames and file/directory replacements. A path
+// changed in an intermediate commit alone is irrelevant to a fast-forward.
+function parentChanges({ parentFolder, operation: op }) {
   idle(parentFolder);
-  try {
-    clean(parentFolder);
-  } catch (error) {
-    if (error.files) return { reason: error.message };
-    throw error;
-  }
-  const reason = await parentBusy(live);
-  if (reason) return { reason };
-  if (unchangedChild(record, checkout) !== op.parentTip) return { retry: true };
-  idle(parentFolder);
-  clean(parentFolder);
-  protectFiles(parentFolder, op.childTip);
+  visibleIndex(parentFolder);
+  if (git(parentFolder, "ls-files", "-u")) throw new Error("Resolve the parent's existing conflicts first.");
+  const local = changes(parentFolder);
+  const paths = localPaths(local);
+  if (!paths.length) return;
+  const incoming = git(parentFolder, "diff", "--name-only", "--no-renames", "-z", op.parentTip, op.childTip, "--");
+  return { ...local, stash: incoming.split("\0").filter(Boolean).some(overlaps(paths)) };
+}
+
+function mergeParent(record, checkout, scan) {
+  const { parentFolder, operation: op } = record;
+  protectFiles(parentFolder, op.childTip, null, scan);
   git(parentFolder, "merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", op.childTip);
   const head = parentHead(record, checkout);
   if (head !== op.childTip) throw new Error("Parent moved during the fast-forward. Compare before retrying.");
   return { head };
 }
 
-async function finish(record, checkout, result, { checks, reviewedTip }) {
+// Stashes are shared by every checkout. Identify ours even if another Git
+// client pushed one, or we lost the reply between stash push and saving its ID.
+function savedStash({ parentFolder, operation: op }) {
+  const suffix = `: Herdr roll-up ${op.parentStash.id}`;
+  // A manual restore may already have removed the entry from the stack.
+  // Verify the recorded commit directly when we know its identity.
+  if (op.parentStash.oid) {
+    const stash = op.parentStash.oid;
+    if (git(parentFolder, "rev-parse", `${stash}^1`) !== op.parentTip ||
+        !git(parentFolder, "show", "-s", "--format=%s", stash).endsWith(suffix))
+      throw new Error("The parent stash changed. Inspect it before resuming.");
+    return stash;
+  }
+  const entries = git(parentFolder, "stash", "list", "-z", "--format=%H%x00%gs").split("\0");
+  const matches = [];
+  for (let i = 0; i + 1 < entries.length; i += 2)
+    if (entries[i + 1].endsWith(suffix)) matches.push(entries[i]);
+  const [stash] = matches;
+  if (matches.length > 1 ||
+      (stash && (!oid.test(stash) || git(parentFolder, "rev-parse", `${stash}^1`) !== op.parentTip)))
+    throw new Error("The parent stash changed. Inspect it before resuming.");
+  return stash;
+}
+
+// A custom merge driver can silently omit an edit. Reverse the saved edits
+// in a scratch index and require exactly the new parent tree. Merely checking
+// that a patch applies can match a different copy of the same block.
+function editsRestored(folder, stash, head) {
+  const index = join(gitDir(folder), `herdr-verify-${randomUUID()}`);
+  const scratch = (args, input) => run(folder, ["env", `GIT_INDEX_FILE=${index}`, "git", ...args], "pipe", input);
+  try {
+    // create snapshots both trees without changing the stash stack or checkout.
+    const snapshot = git(folder, "stash", "create");
+    for (const suffix of ["", "^2"]) {
+      scratch(["read-tree", snapshot ? snapshot + suffix : head]);
+      const patch = run(folder, ["git", "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames",
+        "--no-color", "--src-prefix=a/", "--dst-prefix=b/", `${stash}^1`, stash + suffix, "--"], "pipe");
+      if (patch) scratch(["apply", "--reverse", "--cached", "--whitespace=nowarn"], patch);
+      scratch(["diff", "--cached", "--quiet", head, "--"]);
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (existsSync(index)) unlinkSync(index);
+  }
+}
+
+async function restoreParent(record, checkout, { restored, restoreTip } = {}) {
+  const { parentFolder, operation: op } = record;
+  const live = current(record, (await core("doc.get", { name })).value);
+  const busy = await parentBusy(live);
+  if (busy) throw new Error(`${busy} Resume to restore the parent changes.`);
+  idle(parentFolder);
+  visibleIndex(parentFolder);
+  const head = parentHead(record, checkout);
+  const rolled = ancestor(parentFolder, op.childTip, head);
+  const stash = savedStash(record);
+  if (!stash) {
+    // The helper cannot merge until it has recorded a stash commit.
+    const waiting = { ...op, state: "waiting-for-parent",
+      reason: `No stash found for Herdr roll-up ${op.parentStash.id}. Check local work before trying again.` };
+    delete waiting.parentStash;
+    await save(record, waiting);
+    return waiting;
+  }
+  const review = async detail => {
+    const pending = { ...op, parentStash: { id: op.parentStash.id, oid: stash },
+      state: "parent-conflicts", restoreTip: head,
+      reason: `${rolled ? "Rolled up" : "Roll-up pending"}, local changes need resolution. Check stash ${stash}.` };
+    if (rolled) pending.head = head;
+    else delete pending.head;
+    await save(record, pending);
+    return detail ? { ...pending, detail } : pending;
+  };
+  if (op.state === "parent-conflicts" && op.restoreTip !== head) return review("Parent changed. Review restoration again.");
+  if (restored !== undefined) {
+    if (op.state !== "parent-conflicts" || restored !== stash)
+      throw new Error("Confirm the exact parent stash after reviewing the restored work.");
+    if (restoreTip !== head) throw new Error("Confirm the exact parent commit where you reviewed the restored work.");
+    if (git(parentFolder, "ls-files", "-u")) throw new Error("The parent still has unresolved conflicts.");
+  } else {
+    if (op.state === "parent-conflicts") return op;
+    if (op.parentStash.applying || head !== (rolled ? op.childTip : op.parentTip)) return review();
+    // Write this before applying: recovery must never apply a partial or
+    // already resolved stash a second time, even after a lost reply.
+    await save(record, { ...op, parentStash: { ...op.parentStash, oid: stash, applying: true } });
+    if (head !== parentHead(record, checkout) || localPaths(changes(parentFolder)).length) return review();
+    idle(parentFolder);
+    visibleIndex(parentFolder);
+    protectFiles(parentFolder, [stash, `${stash}^2`, `${stash}^3`], null, "ignored");
+    try {
+      git(parentFolder, "-c", "rerere.enabled=false", "stash", "apply", "--index", stash);
+    } catch (error) {
+      // A staged patch can fail before Git attempts the three-way merge.
+      // Only retry on a pristine checkout. Keep the original staging for
+      // review in the stash even when the working tree applies cleanly.
+      if (parentHead(record, checkout) === head && !localPaths(changes(parentFolder)).length &&
+          git(parentFolder, "diff", "--name-only", `${stash}^1`, `${stash}^2`, "--")) {
+        idle(parentFolder);
+        try {
+          git(parentFolder, "-c", "rerere.enabled=false", "-c", "stash.index=false", "stash", "apply", stash);
+        } catch { /* Leave partial restores and conflicts for review. */ }
+      }
+      return review(error.stderr?.trim());
+    }
+    if (!editsRestored(parentFolder, stash, head)) return review("Check the saved edits and staging against the parent.");
+  }
+  if (head !== parentHead(record, checkout)) throw new Error("Parent changed. Resume to review its local changes.");
+  let result;
+  if (rolled) result = await complete(record, head);
+  else {
+    result = { ...op, state: "waiting-for-parent", reason: "Fast-forward failed. Local changes restored." };
+    delete result.parentStash;
+    delete result.restoreTip;
+    await save(record, result);
+  }
+  // stash drop accepts only a reflog position, which another Git client
+  // could change between commands. Remove a sole entry by its expected OID.
+  try {
+    if (git(parentFolder, "stash", "list", "-2", "--format=%H") === stash) {
+      git(parentFolder, "update-ref", "--no-deref", "-d", "refs/stash", stash);
+      return result;
+    }
+  } catch { /* The restore itself is already recorded. */ }
+  return { ...result, retainedStash: stash };
+}
+
+async function stashAndMerge(record, checkout, local) {
+  const { parentFolder, operation: op } = record;
+  // stash push -u resets the index and tracked files to the old tip. Neither
+  // that reset nor the fast-forward may replace ignored data.
+  protectFiles(parentFolder, [op.parentTip, op.childTip], null, "ignored");
+  if (local.untracked.some(path => path.endsWith("/")) ||
+      git(parentFolder, "diff", "--raw", "--ignore-submodules=none").match(/^:160000 /m))
+    throw new Error("Check nested Git worktrees and submodules before stashing.");
+  const saving = { ...op, state: "restoring-parent", parentStash: { id: randomUUID() },
+    reason: "Resume to check the parent stash and restore local changes." };
+  delete saving.parentChanges;
+  const unchanged = () => {
+    if (unchangedChild(record, checkout) !== op.parentTip || !isDeepStrictEqual(local, parentChanges(record)))
+      throw new Error("The worktrees changed before stashing. Check the parent and resume.");
+  };
+  await save(record, saving, {}, unchanged);
+  try {
+    unchanged();
+  } catch (error) {
+    await save(record, op);
+    throw error;
+  }
+  git(parentFolder, "stash", "push", "--include-untracked", "-m", `Herdr roll-up ${saving.parentStash.id}`);
+  const stash = savedStash(record);
+  if (!stash) throw new Error("Could not identify the parent stash. Check local changes and resume.");
+  await save(record, { ...saving, parentStash: { ...saving.parentStash, oid: stash } });
+  let failure;
+  try {
+    if (unchangedChild(record, checkout) !== op.parentTip) throw new Error("Parent moved before the fast-forward.");
+    idle(parentFolder);
+    clean(parentFolder);
+    mergeParent(record, checkout);
+  } catch (error) {
+    failure = error;
+  }
+  // Git can fail before updating HEAD or lose its reply after updating it.
+  // Restore on the actual tip under the same lock in either case.
+  const result = await restoreParent(record, checkout);
+  if (failure) result.detail = failure.stderr?.trim() || failure.message;
+  return result;
+}
+
+// The verified pair is durable before Git runs. If the reply is lost after
+// the merge, the next caller can reconcile it even after a sibling advances.
+async function fastForward(record, checkout, approved) {
+  const { folder, parentFolder, operation: op } = record;
+  const { value } = await core("doc.get", { name });
+  const live = current(record, value);
+  const { parentTip } = tips(record, checkout);
+  if (!ancestor(folder, op.parentTip, op.childTip)) throw new Error("The result is not a fast-forward.");
+  if (ancestor(folder, op.childTip, parentTip)) return { head: parentTip };
+  const restoring = Object.values(value.forks).find(f => f.parentFolder === parentFolder && f.operation?.parentStash);
+  if (restoring) return { reason: `Restore the parent changes for ${restoring.branch} first.` };
+  if (unchangedChild(record, checkout) !== op.parentTip) return { retry: true };
+  idle(parentFolder);
+  const reason = await parentBusy(live);
+  if (reason) return { reason };
+  if (unchangedChild(record, checkout) !== op.parentTip) return { retry: true };
+  const local = parentChanges(record);
+  if (local && !isDeepStrictEqual(local, approved)) {
+    return { reason: `Uncommitted work in ${parentFolder}: ${JSON.stringify(localPaths(local))}`,
+      parentChanges: { ...local, id: randomUUID() } };
+  }
+  if (local?.stash) return { result: await locked(record.commonDir, "stash", () =>
+    stashAndMerge(record, checkout, local)) };
+  return mergeParent(record, checkout, local ? "files" : "directories");
+}
+
+async function finish(record, checkout, result, { checks, reviewedTip, allowDirtyParent }) {
+  const { id, ...approved } = result.parentChanges ?? {};
   if (checks && verified(result) && parentHead(record, checkout) === result.parentTip) {
     // A caller asking for fresh checks supersedes the earlier result, even if
     // the new command fails or the helper is interrupted before it returns.
     result = { ...result, state: "needs-verification" };
     delete result.checks;
     delete result.reason;
+    delete result.parentChanges;
     await save(record, result);
   }
   for (let attempt = 1; ; attempt++) {
@@ -775,7 +992,10 @@ async function finish(record, checkout, result, { checks, reviewedTip }) {
     if (checks && ["needs-verification", "verification-failed"].includes(result.state))
       result = await verify(record, checkout, checks);
     if (!verified(result)) return result;
-    const outcome = await locked(record.parentFolder, "parent", () => fastForward(record, checkout));
+    const outcome = await locked(record.parentFolder, "parent", () =>
+      fastForward(record, checkout, allowDirtyParent && id === allowDirtyParent ? approved : undefined));
+    allowDirtyParent = undefined;
+    if (outcome.result) return outcome.result;
     if (outcome.head) return complete(record, outcome.head);
     // Each reviewed attempt is a separate invocation. An explicit resume
     // from retry-limit opens the next group of three attempts.
@@ -783,6 +1003,8 @@ async function finish(record, checkout, result, { checks, reviewedTip }) {
     if (!outcome.retry || limit) {
       const waiting = { ...result, state: outcome.retry ? "retry-limit" : "waiting-for-parent",
         reason: outcome.reason ?? "The parent keeps moving. Continue to try again." };
+      delete waiting.parentChanges;
+      if (outcome.parentChanges) waiting.parentChanges = outcome.parentChanges;
       await save(record, waiting);
       return waiting;
     }
@@ -818,11 +1040,25 @@ export async function integrate(action, input, helpers) {
     const op = record.operation;
     if (action === "archive" || action === "reopen") return lifecycle(record, checkout, action, input);
     if (record.archived) throw new Error(`Reopen ${record.branch} before integrating it.`);
+    if (input.allowDirtyParent !== undefined && (action !== "continue" || !verified(op) ||
+        op.state !== "waiting-for-parent" || !uuid.test(input.allowDirtyParent) ||
+        input.allowDirtyParent !== op.parentChanges?.id))
+      throw new Error("Compare again and confirm the current parent changes.");
     if (input.rebaseOnly && (action !== "continue" || checks || !["stopped", "rebasing"].includes(op?.state)))
       throw new Error("The rebase state changed. Compare again.");
     if (reviewedTip !== undefined && (action !== "continue" || !checks ||
         !oid.test(reviewedTip) || reviewedTip !== op?.childTip))
       throw new Error("Continue with checks and the exact child commit you reviewed. Compare again.");
+    if ((input.restored !== undefined || input.restoreTip !== undefined) && !op?.parentStash)
+      throw new Error("There is no parent stash to restore. Compare again.");
+    if (op?.parentStash) {
+      if (action === "abort") throw new Error("Restore the pending parent changes before aborting.");
+      if (action !== "continue") return { state: "in-progress", operation: op };
+      if (input.operation !== op.id || checks)
+        throw new Error("Resume only the parent restore with the current operation ID and no checks.");
+      return locked(record.parentFolder, "parent", () =>
+        locked(record.commonDir, "stash", () => restoreParent(record, checkout, input)));
+    }
     if (verified(op)) {
       const { parentTip } = tips(record, checkout);
       if (ancestor(record.folder, op.childTip, parentTip)) return complete(record, parentTip);

@@ -616,6 +616,300 @@ test("roll-up waits for local work, detects a switched parent and repeats verifi
   assert.equal(invoke("continue", { operation: ready.id, checks }).state, "rolled-up");
 });
 
+const rollAnyway = waiting => ({ operation: waiting.id, allowDirtyParent: waiting.parentChanges.id });
+
+test("roll up anyway keeps unrelated staging, edits and scratch files in place for one roll-up", t => {
+  const { root, child, parent, folder, git, commit, invoke } = project(t);
+  const tip = commit(child.folder, "tax");
+  git(folder, "config", "merge.autoStash", "true");
+  writeFileSync(join(folder, "tracked"), "staged");
+  git(folder, "add", "tracked");
+  writeFileSync(join(folder, "tracked"), "temporary workaround");
+  const waiting = invoke("roll-up", { checks });
+  assert.equal(waiting.state, "waiting-for-parent");
+  assert.equal(waiting.parentChanges.stash, false);
+  assert.deepEqual(waiting.parentChanges.tracked, [{ path: "tracked", status: "MM" }]);
+  writeFileSync(join(folder, "my\nnotes"), "reference");
+  const changed = invoke("continue", rollAnyway(waiting));
+  assert.equal(changed.state, "waiting-for-parent");
+  assert.deepEqual(changed.parentChanges.untracked, ["my\nnotes"]);
+  assert.equal(git(folder, "rev-parse", "HEAD"), parent.head);
+  assert.throws(() => invoke("continue", rollAnyway(waiting)), /parent changes/);
+  const before = git(folder, "status", "--porcelain", "-z");
+  writeFileSync(join(folder, ".git/hooks/post-merge"), '#!/bin/sh\ncp tracked "$HOME/at-merge"\n', { mode: 0o700 });
+  const rolled = invoke("continue", { ...rollAnyway(changed), checks, reviewedTip: tip });
+  assert.equal(rolled.head, tip);
+  assert.equal(rolled.parentChanges, undefined);
+  assert.equal(readFileSync(join(root, "at-merge"), "utf8"), "temporary workaround");
+  assert.equal(git(folder, "status", "--porcelain", "-z"), before);
+  assert.equal(git(folder, "show", ":tracked"), "staged");
+  assert.equal(readFileSync(join(folder, "my\nnotes"), "utf8"), "reference");
+  assert.equal(git(folder, "stash", "list"), "");
+  commit(child.folder, "receipt");
+  assert.equal(invoke("roll-up", { checks }).state, "waiting-for-parent");
+});
+
+test("dirty parent approval cannot bypass child, index or verification checks", t => {
+  const { child, folder, parent, git, invoke, commit } = project(t);
+  commit(child.folder, "tax");
+  writeFileSync(join(folder, "notes"), "local");
+  const waiting = invoke("roll-up", { checks });
+  const args = rollAnyway(waiting);
+  writeFileSync(join(child.folder, "scratch"), "child");
+  assert.throws(() => invoke("continue", args), /Uncommitted work.*scratch/);
+  rmSync(join(child.folder, "scratch"));
+  git(folder, "update-index", "--skip-worktree", "tracked");
+  assert.throws(() => invoke("continue", args), /hidden index/);
+  git(folder, "update-index", "--no-skip-worktree", "tracked");
+  assert.equal(invoke("continue", { ...args, checks: [["false"]] }).state, "verification-failed");
+  assert.throws(() => invoke("continue", args), /parent changes/);
+  assert.equal(git(folder, "rev-parse", "HEAD"), parent.head);
+});
+
+test("overlapping edits use a temporary stash and restore staging, scratch files and earlier stashes", t => {
+  const { child, folder, git, commit, invoke } = project(t);
+  const text = "start\n1\n2\n3\n4\n5\n6\n7\n8\nend\n";
+  commit(folder, "tracked", text);
+  git(child.folder, "merge", "--ff-only", "feature/cart");
+  const tip = commit(child.folder, "tracked", text.replace("start", "incoming"));
+  writeFileSync(join(folder, "tracked"), "other work");
+  git(folder, "stash", "push", "-m", "unrelated");
+  const earlier = git(folder, "rev-parse", "refs/stash");
+  const staged = text.replace("end", "staged");
+  writeFileSync(join(folder, "tracked"), staged);
+  git(folder, "add", "tracked");
+  writeFileSync(join(folder, "tracked"), staged + "working\n");
+  writeFileSync(join(folder, "notes"), "scratch");
+  const waiting = invoke("roll-up", { checks });
+  assert.equal(waiting.parentChanges.stash, true);
+  const rolled = invoke("continue", rollAnyway(waiting));
+  assert.equal(rolled.state, "rolled-up");
+  assert.equal(rolled.head, tip);
+  assert.equal(rolled.parentStash, undefined);
+  assert.equal(git(folder, "show", ":tracked"), staged.replace("start", "incoming").trimEnd());
+  assert.equal(readFileSync(join(folder, "tracked"), "utf8"), staged.replace("start", "incoming") + "working\n");
+  assert.equal(readFileSync(join(folder, "notes"), "utf8"), "scratch");
+  assert.deepEqual(git(folder, "stash", "list", "--format=%H").split("\n"), [rolled.retainedStash, earlier]);
+});
+
+for (const staged of [false, true]) test(`stash conflicts leave the roll-up applied and resume only restoration (staged: ${staged})`, t => {
+  const { child, folder, git, commit, invoke, register } = project(t);
+  const sibling = register("fee");
+  const tip = commit(child.folder, "tracked", "incoming");
+  writeFileSync(join(folder, "tracked"), "workaround");
+  if (staged) git(folder, "add", "tracked");
+  const waiting = invoke("roll-up", { checks });
+  const { detail, ...result } = invoke("continue", rollAnyway(waiting));
+  assert.equal(result.state, "parent-conflicts");
+  assert.equal(result.head, tip);
+  assert.equal(git(folder, "rev-parse", "HEAD"), tip);
+  const stash = result.parentStash.oid;
+  assert.equal(git(folder, "show", `${stash}:tracked`), "workaround");
+  assert.equal(git(folder, "show", ":2:tracked"), "incoming");
+  assert.equal(git(folder, "show", ":3:tracked"), "workaround");
+  const args = { operation: result.id };
+  assert.deepEqual(invoke("compare").operation, result);
+  assert.ok(!JSON.stringify(result).includes("workaround"));
+  assert.equal(invoke("roll-up").state, "in-progress");
+  assert.throws(() => invoke("abort", args), /restore/i);
+  const resolved = { ...args, restored: stash, restoreTip: tip };
+  assert.throws(() => invoke("continue", resolved), /unresolved/);
+  writeFileSync(join(folder, "tracked"), "both");
+  git(folder, "add", "tracked");
+  commit(sibling.folder, "fee");
+  assert.match(invoke("roll-up", { checks }, sibling).reason, /restore/i);
+  assert.equal(invoke("continue", args).state, "parent-conflicts");
+  assert.throws(() => invoke("continue", { ...args, restored: tip }), /stash/i);
+  assert.throws(() => invoke("continue", { ...resolved, restoreTip: result.parentTip }), /parent commit/);
+  assert.equal(invoke("continue", resolved).head, tip);
+  assert.equal(git(folder, "show", ":tracked"), "both");
+  assert.equal(git(folder, "stash", "list"), "");
+  assert.equal(invoke("compare").lastRollUp.state, "rolled-up");
+});
+
+test("a local untracked file at an incoming path remains available after the roll-up", t => {
+  const { child, folder, git, commit, invoke } = project(t);
+  const tip = commit(child.folder, "tax", "new file");
+  writeFileSync(join(folder, "tax"), "scratch");
+  const result = invoke("continue", rollAnyway(invoke("roll-up", { checks })));
+  assert.equal(result.state, "parent-conflicts");
+  assert.equal(result.head, tip);
+  assert.equal(readFileSync(join(folder, "tax"), "utf8"), "new file");
+  assert.equal(git(folder, "show", `${result.parentStash.oid}^3:tax`), "scratch");
+  assert.equal(invoke("continue", { operation: result.id }).state, "parent-conflicts");
+  assert.equal(git(folder, "rev-parse", "refs/stash"), result.parentStash.oid);
+});
+
+test("a failed fast-forward returns the parent's local edits before waiting", t => {
+  const { root, child, folder, parent, git, commit, invoke, options } = project(t);
+  commit(child.folder, "tracked", "incoming");
+  writeFileSync(join(folder, "tracked"), "local");
+  const waiting = invoke("roll-up", { checks });
+  writeFileSync(join(root, "git"), `#!/bin/sh
+export PATH="$ORIGINAL_PATH"
+if [ "$1" = merge ]; then exit 1; fi
+exec git "$@"
+`, { mode: 0o700 });
+  options.env.ORIGINAL_PATH = options.env.PATH;
+  options.env.PATH = `${root}:${options.env.PATH}`;
+  const retry = invoke("continue", rollAnyway(waiting));
+  assert.equal(retry.state, "waiting-for-parent");
+  assert.match(retry.reason, /restored/);
+  assert.equal(git(folder, "rev-parse", "HEAD"), parent.head);
+  assert.equal(readFileSync(join(folder, "tracked"), "utf8"), "local");
+  assert.equal(git(folder, "stash", "list"), "");
+});
+
+for (const moved of [false, true]) test(`lost stash push reply never starts a merge on resume (parent moved: ${moved})`, t => {
+  const { root, child, folder, parent, git, commit, invoke, options } = project(t);
+  commit(child.folder, "tracked", "incoming");
+  writeFileSync(join(folder, "tracked"), "workaround");
+  const waiting = invoke("roll-up", { checks });
+  writeFileSync(join(root, "git"), `#!/bin/sh
+export PATH="$ORIGINAL_PATH"
+if [ "$1 $2" = "stash push" ]; then
+  git "$@" || exit 1
+  echo "lost stash reply" >&2
+  exit 1
+fi
+exec git "$@"
+`, { mode: 0o700 });
+  options.env.ORIGINAL_PATH = options.env.PATH;
+  options.env.PATH = `${root}:${options.env.PATH}`;
+  assert.throws(() => invoke("continue", rollAnyway(waiting)), /lost stash reply/);
+  const { operation } = invoke("compare");
+  assert.equal(operation.state, "restoring-parent");
+  assert.equal(operation.parentStash.oid, undefined);
+  assert.equal(git(folder, "status", "--porcelain"), "");
+  let head = parent.head;
+  let retry;
+  if (moved) {
+    head = commit(folder, "other");
+    const pending = invoke("continue", { operation: operation.id });
+    assert.equal(pending.state, "parent-conflicts");
+    assert.equal(pending.restoreTip, head);
+    assert.equal(pending.head, undefined);
+    const confirmation = { operation: operation.id, restored: pending.parentStash.oid, restoreTip: head };
+    head = commit(folder, "more");
+    const refreshed = invoke("continue", confirmation);
+    assert.equal(refreshed.state, "parent-conflicts");
+    assert.equal(refreshed.restoreTip, head);
+    assert.throws(() => invoke("continue", confirmation), /parent commit/);
+    writeFileSync(join(folder, "tracked"), git(folder, "show", `${confirmation.restored}:tracked`));
+    retry = invoke("continue", { ...confirmation, restoreTip: head });
+  } else retry = invoke("continue", { operation: operation.id });
+  assert.equal(retry.state, "waiting-for-parent");
+  assert.equal(git(folder, "rev-parse", "HEAD"), head);
+  assert.equal(readFileSync(join(folder, "tracked"), "utf8"), "workaround");
+  assert.equal(git(folder, "stash", "list"), "");
+});
+
+for (const duplicate of [false, true]) test(`a successful merge driver cannot silently discard edits (duplicate context: ${duplicate})`, t => {
+  const { child, folder, git, commit, invoke } = project(t);
+  git(folder, "config", "merge.keep.driver", "true");
+  writeFileSync(join(folder, ".git/info/attributes"), "tracked merge=keep\n");
+  const contents = line => duplicate ? `intro\na\nb\nc\n${line}\nd\ne\nf\n\na\nb\nc\nworkaround\nd\ne\nf\n` : `${line}\n`;
+  if (duplicate) {
+    commit(folder, "tracked", contents("base"));
+    git(child.folder, "merge", "--ff-only", "feature/cart");
+  }
+  const tip = commit(child.folder, "tracked", contents("incoming"));
+  writeFileSync(join(folder, "tracked"), contents("workaround"));
+  const result = invoke("continue", rollAnyway(invoke("roll-up", { checks })));
+  assert.equal(result.state, "parent-conflicts");
+  assert.equal(result.head, tip);
+  assert.equal(git(folder, "status", "--porcelain"), "");
+  assert.equal(git(folder, "show", "refs/stash:tracked"), contents("workaround").trimEnd());
+});
+
+test("cleanup refuses to remove a stash pushed by another client after the stack check", t => {
+  const { child, folder, root, git, commit, invoke, options } = project(t);
+  commit(child.folder, "tracked", "incoming");
+  writeFileSync(join(folder, "tracked"), "workaround");
+  const pending = invoke("continue", rollAnyway(invoke("roll-up", { checks })));
+  writeFileSync(join(folder, "tracked"), "both");
+  git(folder, "restore", "--staged", "--", "tracked");
+  writeFileSync(join(root, "git"), `#!/bin/sh
+export PATH="$ORIGINAL_PATH"
+if [ "$1" = update-ref ] && [ "$4" = refs/stash ]; then
+  echo unrelated > "$OTHER/notes"
+  git -C "$OTHER" stash push -u -m other || exit 1
+fi
+exec git "$@"
+`, { mode: 0o700 });
+  options.env.ORIGINAL_PATH = options.env.PATH;
+  options.env.PATH = `${root}:${options.env.PATH}`;
+  options.env.OTHER = child.folder;
+  const done = invoke("continue", { operation: pending.id, restored: pending.parentStash.oid, restoreTip: pending.head });
+  assert.equal(done.state, "rolled-up");
+  assert.equal(done.retainedStash, pending.parentStash.oid);
+  assert.equal(git(folder, "show", "stash@{0}^3:notes"), "unrelated");
+  assert.equal(git(folder, "rev-parse", "stash@{1}"), pending.parentStash.oid);
+});
+
+test("roll up anyway leaves unrelated files in the same new directory alone", t => {
+  const { child, folder, commit, invoke } = project(t);
+  for (const dir of [child.folder, folder]) mkdirSync(join(dir, "notes"));
+  const tip = commit(child.folder, "notes/guide");
+  writeFileSync(join(folder, "notes/reference"), "scratch");
+  const waiting = invoke("roll-up", { checks });
+  assert.equal(waiting.parentChanges.stash, false);
+  assert.equal(invoke("continue", rollAnyway(waiting)).head, tip);
+  assert.equal(readFileSync(join(folder, "notes/reference"), "utf8"), "scratch");
+});
+
+test("a dirty parent override cannot stash or overwrite an ignored file", t => {
+  const { child, folder, parent, git, commit, invoke } = project(t);
+  commit(child.folder, "tracked", "incoming");
+  commit(child.folder, "private");
+  writeFileSync(join(folder, ".git/info/exclude"), "private\n");
+  writeFileSync(join(folder, "private"), "ignored");
+  writeFileSync(join(folder, "tracked"), "workaround");
+  const waiting = invoke("roll-up", { checks });
+  assert.throws(() => invoke("continue", rollAnyway(waiting)), /overwritten at private/);
+  assert.equal(git(folder, "rev-parse", "HEAD"), parent.head);
+  assert.equal(readFileSync(join(folder, "private"), "utf8"), "ignored");
+  assert.equal(readFileSync(join(folder, "tracked"), "utf8"), "workaround");
+  assert.equal(git(folder, "stash", "list"), "");
+});
+
+test("interruption after a dirty roll-up resumes the exact stash once, even below a newer stash", async t => {
+  const { root, child, folder, git, commit, invoke, options } = project(t);
+  const text = "one\n2\n3\n4\n5\n6\n7\n8\nnine\n";
+  commit(folder, "tracked", text);
+  git(child.folder, "merge", "--ff-only", "feature/cart");
+  const tip = commit(child.folder, "tracked", text.replace("one", "incoming"));
+  writeFileSync(join(folder, "tracked"), text.replace("nine", "mine"));
+  const waiting = invoke("roll-up", { checks });
+  writeFileSync(join(folder, ".git/hooks/post-merge"), `#!/bin/sh
+echo merged >> "$HOME/merges"
+for i in $(seq 1 200); do
+  if [ -f "$HOME/release" ]; then exit 0; fi
+  sleep 0.02
+done
+exit 1
+`, { mode: 0o700 });
+  const helper = spawn(process.execPath, [script, "continue", JSON.stringify(rollAnyway(waiting))],
+    { env: options.env, cwd: child.folder, stdio: "ignore" });
+  await t.waitFor(() => assert.ok(existsSync(join(root, "merges"))), { timeout: 5000 });
+  const exit = once(helper, "exit");
+  helper.kill("SIGKILL");
+  await exit;
+  writeFileSync(join(root, "release"), "");
+  const { operation } = invoke("compare");
+  assert.equal(operation.state, "restoring-parent");
+  assert.equal(git(folder, "rev-parse", "HEAD"), tip);
+  writeFileSync(join(child.folder, "extra"), "other work");
+  git(child.folder, "stash", "push", "-u", "-m", "someone else");
+  const newer = git(folder, "rev-parse", "refs/stash");
+  const result = invoke("continue", { operation: operation.id });
+  assert.equal(result.state, "rolled-up");
+  assert.equal(result.retainedStash, operation.parentStash.oid);
+  assert.equal(git(folder, "rev-parse", "refs/stash"), newer);
+  assert.equal(readFileSync(join(folder, "tracked"), "utf8"), text.replace("one", "incoming").replace("nine", "mine"));
+  assert.equal(readFileSync(join(root, "merges"), "utf8"), "merged\n");
+});
+
 test("a child commit made during verification cannot ride along on an earlier result", t => {
   const { folder, parent, child, git, commit, invoke } = project(t);
   commit(child.folder, "tax");

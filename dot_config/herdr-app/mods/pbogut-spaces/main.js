@@ -116,6 +116,8 @@ const checkRollUp = `
 // Keep the specific reason in the tooltip. The row only shows the action needed.
 const operationProgress = {
   "waiting-for-parent": ["Waiting for parent", "blocked"],
+  "restoring-parent": ["Restore parent changes", "blocked"],
+  "parent-conflicts": ["Local changes need resolution", "blocked"],
   "retry-limit": ["Retry limit", "blocked"],
   "needs-verification": ["Review and verify", "blocked"],
   "verification-failed": ["Checks failed", "blocked"],
@@ -127,6 +129,8 @@ const operationProgress = {
 function progress(child, status, checkout) {
   if (!child) return [];
   if (child.archived) return ["Archived"];
+  if (child.operation?.state === "parent-conflicts" && child.operation.head)
+    return ["Rolled up, local changes need resolution", "blocked"];
   if (status === "blocked") return ["Needs you", "blocked"];
   const jobs = [child.assignment, child.integration];
   if (jobs.some(job => ["occupied", "failed"].includes(job?.state))) return ["Handoff failed", "blocked"];

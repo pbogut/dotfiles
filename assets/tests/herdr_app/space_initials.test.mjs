@@ -257,6 +257,11 @@ test("the sidebar checks the last roll-up against the child checkout and its par
   space.status = "idle";
   publish({ operation: { state: "needs-verification" } });
   assert.equal(row().worktreeProgress, "Review and verify");
+  publish({ operation: { state: "restoring-parent" } });
+  assert.equal(row().worktreeProgress, "Restore parent changes");
+  publish({ operation: { state: "parent-conflicts", head: childTip } });
+  assert.equal(row().worktreeProgress, "Rolled up, local changes need resolution");
+  assert.equal(cells().includes("✓"), false);
   publish({ archived: { childTip } });
   assert.equal(row().worktreeProgress, "Archived");
   publish({});
