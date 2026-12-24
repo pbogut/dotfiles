@@ -8,11 +8,11 @@ return {
     { 'smiteshp/nvim-navic', cond = true },
   },
   init = function()
-    if vim.fn.has('linux') == 1 and vim.fn.executable('inotifywait') == 1 then
-      vim.lsp.config('*', {
-        capabilities = { workspace = { didChangeWatchedFiles = { dynamicRegistration = true } } },
-      })
-    end
+    -- if vim.fn.has('linux') == 1 and vim.fn.executable('inotifywait') == 1 then
+    --   vim.lsp.config('*', {
+    --     capabilities = { workspace = { didChangeWatchedFiles = { dynamicRegistration = true } } },
+    --   })
+    -- end
   end,
   config = function()
     local command = vim.api.nvim_create_user_command
