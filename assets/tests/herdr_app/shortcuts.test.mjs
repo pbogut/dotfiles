@@ -171,6 +171,8 @@ test("prefix closes the native overlay before running each action", async () => 
   for (const [key, command, direction] of [
     ["c", "tab.new", undefined], ["v", "pane.split", "right"], ["s", "pane.split", "down"],
     ["q", "tab.close", undefined], ["x", "pbogut-tabs.close-project", undefined],
+    ["n", "pbogut-tabs.new-child-worktree", undefined],
+    ["shift-n", "pbogut-tabs.new-sibling-worktree", undefined],
     ["f", "pbogut-keys.folder-filter", undefined],
     ["shift-s", "pbogut-keys.snooze-current", undefined],
   ]) {
@@ -186,8 +188,8 @@ test("removed prefix shortcuts do nothing, including navigation, copy, and numbe
   const app = await fixture();
   for (const key of [
     "y", "ctrl-y", "ctrl-k", "w", "ctrl-w", "b", "t", "ctrl-t",
-    "p", "n", "]", "[", "ctrl-shift-d", "h", "j", "k", "l", "shift-x",
-    "z", "shift-n", "shift-w", "shift-t", "?", "shift-/", "g", "ctrl-j",
+    "p", "]", "[", "ctrl-shift-d", "h", "j", "k", "l", "shift-x",
+    "z", "shift-w", "shift-t", "?", "shift-/", "g", "ctrl-j",
     "tab", "shift-tab", "up", "down", "left", "right", "ctrl-c",
     "ctrl-g", "enter", ..."123456789",
   ]) app.key(key);

@@ -725,6 +725,54 @@ test("a failed space launch keeps the verified child worktree and retries with t
   assert.equal(Object.keys(app.creation.pendingForks).length, 0);
 });
 
+test("New sibling previews the immediate parent's checkout without changing focus", async () => {
+  const app = await fixture();
+  const [child, parent] = app.spaces;
+  const checkout = { folder: parent.folder, branch: "cart--tax", prefix: "/cart--tax--",
+    commonDir: "/.bare", identity: "parent", head: "latest" };
+  const record = { id: "uuid", name: "rate", space: child.id, folder: child.folder, identity: "tax",
+    branch: "cart--tax--rate", parentSpace: parent.id, parentProject: parent.folder,
+    parentFolder: parent.folder, parentIdentity: checkout.identity, parentBranch: checkout.branch,
+    commonDir: checkout.commonDir, baseCommit: "earlier" };
+  app.persisted.set("pbogut.projects.forks", {
+    uuid: record,
+    parent: { ...checkout, id: "parent", space: parent.id, parentSpace: "root", parentBranch: "cart" },
+  });
+  app.creation.fork = (action, folder) => {
+    assert.equal(action, "inspect");
+    assert.equal(folder, parent.folder);
+    return checkout;
+  };
+  await app.command("new-sibling-worktree");
+  const { sibling, fork, children } = app.overlays.pop().props;
+  assert.equal(sibling, true);
+  assert.deepEqual(fork, { space: parent.id, machine: null, parent: checkout });
+  assert.deepEqual(children.map(c => c.name), ["rate"]);
+  assert.deepEqual(app.calls, []);
+});
+
+test("New sibling never falls back to creating a child when the parent is missing or changed", async () => {
+  const app = await fixture();
+  await app.command("new-sibling-worktree");
+  assert.match(app.calls.pop()[1].body, /Select a child worktree/);
+  const [child, parent] = app.spaces;
+  const checkout = { folder: parent.folder, branch: "cart", commonDir: "/.bare", identity: "parent" };
+  app.persisted.set("pbogut.projects.forks", {
+    uuid: { id: "uuid", space: child.id, folder: child.folder, identity: "tax", parentSpace: parent.id,
+      parentProject: parent.folder, parentFolder: parent.folder, parentBranch: checkout.branch,
+      parentIdentity: checkout.identity, commonDir: checkout.commonDir },
+  });
+  app.creation.fork = () => ({ ...checkout, branch: "different" });
+  await app.command("new-sibling-worktree");
+  assert.match(app.calls.pop()[1].body, /parent worktree changed/);
+  app.spaces.pop();
+  app.creation.fork = () => checkout;
+  await app.command("new-sibling-worktree");
+  assert.match(app.calls.pop()[1].body, /Go to parent/);
+  assert.deepEqual(app.overlays, []);
+  assert.deepEqual(app.calls, []);
+});
+
 test("Go to parent focuses the recorded project and verifies its checkout before reopening", async () => {
   const app = await fixture();
   const [child, parent] = app.spaces;

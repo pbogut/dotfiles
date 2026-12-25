@@ -132,13 +132,15 @@ export default class NamedTabs extends View {
           });
           continue;
         }
-        if (command === "new-child-worktree" || command.startsWith("new-child-worktree@") ||
-            command.startsWith("create-child-worktree@")) {
+        if (command === "new-child-worktree" || command === "new-sibling-worktree" ||
+            command.startsWith("new-child-worktree@") || command.startsWith("create-child-worktree@")) {
           cx.spawn(async () => {
             try {
               await handleFork(command, this.documents);
             } catch (error) {
-              notify({ title: "Could not create child worktree", body: String(error.message ?? error), level: "error" });
+              const title = command === "new-sibling-worktree"
+                ? "Could not create sibling" : "Could not create child worktree";
+              notify({ title, body: String(error.message ?? error), level: "error" });
             }
           });
           continue;

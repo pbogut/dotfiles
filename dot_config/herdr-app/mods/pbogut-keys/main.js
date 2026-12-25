@@ -342,11 +342,11 @@ export default class Shortcuts extends View {
         .text_color(t.accent)
         .text_size(12)
         .child(key);
-    const hint = (key, label) =>
-      h_flex().gap(6).flex_shrink_0().child(keycap(key)).child(div().child(label));
     const mode = props()?.mode,
       sidebar = Object.hasOwn(pickers, mode),
       space = mode === "spaces";
+    const hint = (key, label) =>
+      h_flex().gap(sidebar ? 6 : 4).flex_shrink_0().child(keycap(key)).child(div().child(label));
     const bar = h_flex()
       .id("shortcuts")
       .track_focus(this.handle)
@@ -362,13 +362,13 @@ export default class Shortcuts extends View {
       .on_mouse_down_out(() => this.dismiss())
       .items_center()
       .px(12)
-      .gap(24)
+      .gap(sidebar ? 24 : 8)
       .whitespace_nowrap()
       .bg(t.popover)
       .border_t_1()
       .border_color(t.border)
       .text_color(t.foreground)
-      .text_size(13)
+      .text_size(sidebar ? 13 : 12)
       .when(sidebar, (el) =>
         el
           .child(
@@ -403,10 +403,12 @@ export default class Shortcuts extends View {
           h_flex()
             .flex_1()
             .min_w(0)
-            .gap(24)
+            .gap(8)
             .overflow_hidden()
             .child(hint("Ctrl+G", "send Ctrl+G"))
-            .child(hint("f", "filter folders"))
+            .child(hint("f", "folders"))
+            .child(hint("n", "new child"))
+            .child(hint("N", "new sibling"))
             .child(hint("S", "snooze"))
             .child(hint("v", "split right"))
             .child(hint("s", "split down"))

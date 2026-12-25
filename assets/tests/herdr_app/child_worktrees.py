@@ -191,7 +191,10 @@ exec node "$0.cjs" "$@"
         assert (repo / "log").read_text().splitlines() == [str(parent), str(child), str(child)]
         sibling = repo / f"{branch}--receipt"
         (home / "drop-reply").touch()
-        create_child("receipt")
+        keys("ctrl+g", "shift+n")
+        wait(lambda: ui("status")["overlays"] == ["pbogut-projects"], "Ctrl+G N opens the sibling prompt")
+        assert space(child)["active"]
+        enter("receipt")
         wait((home / "lost-reply").exists, "Dropped successful worktree creation reply")
         lost = json.loads((home / "lost-reply").read_text())
         pending = document(env)["pendingForks"][str(sibling)]
@@ -429,7 +432,9 @@ exec node "$0.cjs" "$@"
         # A fresh child can be removed without archiving. Keep the existing
         # tree intact for the second viewer and the reconnect checks below.
         scratch = repo / f"{child.name}--scratch"
-        create_child("scratch", space(child)["id"])
+        keys("ctrl+g", "n")
+        wait(lambda: ui("status")["overlays"] == ["pbogut-projects"], "Ctrl+G n opens the child worktree prompt")
+        enter("scratch")
         wait(lambda: tabs(scratch) == ["shell"], "Open a disposable child")
         scratch_id = space(scratch)["id"]
         bare_id = scratch_id.split("/")[-1]

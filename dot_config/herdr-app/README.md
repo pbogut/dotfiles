@@ -103,6 +103,8 @@ The controller shares `open-file.js` with `pbogut-links` the same way.
 | f | Open the shared folder filter |
 | v / s | Split right / down |
 | S (Shift+S) | Snooze the current space |
+| n | [Create a child worktree](#create-a-child-worktree) in a new project space |
+| N (Shift+N) | New sibling under the current worktree's immediate parent |
 | x | Close project with teardown, or normally close an ordinary space |
 | Ctrl+G | Send Ctrl+G to the focused terminal |
 | Escape | Cancel |
@@ -353,9 +355,10 @@ a new registered worktree, since its final path output can mask Git failures.
 
 ### Create a child worktree
 
-Open the worktree root as a project. Right-click it and choose **New child worktree**,
-or run it from the command palette. Enter a short name and check the proposed
-branch and folder. For example, `tax rate` on `feature/cart` creates branch
+Open the worktree root as a project and press Ctrl+G, then n. You can also choose
+**New child worktree** from the project's context menu or the command palette.
+Enter a short name and check the proposed branch and folder.
+For example, `tax rate` on `feature/cart` creates branch
 `feature/cart--tax-rate` in the sibling directory `feature-cart--tax-rate`.
 Start the name with a letter or digit. Spaces become hyphens. Hyphens and
 underscores are also allowed.
@@ -373,6 +376,12 @@ All three checkouts are siblings on disk. Each has its own project space.
 Herdr records the immediate parent on Core. If a folder or branch is already
 reserved by another parent, choose a different name. Project scripts handle
 Docker setup for each checkout.
+
+Press Ctrl+G, then Shift+N for **New sibling**. In `feature/cart--tax-rate`,
+entering `receipt` creates `feature/cart--receipt` from the latest local commit
+on `feature/cart`. The prompt shows the parent branch and commit. Esc keeps
+you in the current space. If the parent project is closed, use **Go to parent**
+to reopen it, then press Ctrl+G followed by lowercase `n`.
 
 If creation, opening the space or setup fails, choose **New child worktree** on the
 parent and enter the same name. **Retry** resumes an interrupted creation

@@ -438,7 +438,7 @@ def main():
             key("k", "Escape")
             wait_for(lambda: not app("status")["overlays"], "Custom snooze cancels")
             key("alt+t")
-            key("ctrl+g", "g", "h", "p", "n", "y", "ctrl+y", "ctrl+k", "ctrl+shift+d", "1")
+            key("ctrl+g", "g", "h", "p", "y", "ctrl+y", "ctrl+k", "ctrl+shift+d", "1")
             after = app("status")
             assert after["overlays"] == ["pbogut-keys"], after
             for field in ("space", "tab", "focused_pane"):

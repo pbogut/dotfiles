@@ -22,6 +22,7 @@ async function checkParent(record, paths, on) {
   const checkout = await helper(paths, on, record.parentProject, "inspect");
   if (!sameCheckout(parentOf(record), checkout) || checkout.branch !== record.parentBranch)
     throw new Error(`The parent worktree changed. Check ${record.parentBranch} at ${record.parentFolder}.`);
+  return checkout;
 }
 
 // A queued project can change while other requests finish or space.new is in flight.
@@ -34,7 +35,7 @@ export async function verifyParent(project, paths, documents) {
   await checkParent(record, paths, on);
 }
 
-export async function goToParent(space, documents) {
+async function resolveParent(space, documents) {
   if (!space?.folder || !isProject(space, shared(fields.projects)))
     throw new Error("Select a child worktree.");
   const on = space.machine ?? null;
@@ -47,16 +48,21 @@ export async function goToParent(space, documents) {
   // The user can navigate before the background retry sees the new layout.
   if (record.space !== id) {
     if (await attachWorktree(space, paths, documents) === "retry")
-      throw new Error("Waiting for the child worktree layout. Try Go to parent again.");
+      throw new Error("Waiting for the child worktree layout. Try again.");
     record = (await documents.sync(on)).forks?.[record.id];
     if (record?.space !== id || record.folder !== folder)
       throw new Error(`Could not verify the child worktree at ${folder}.`);
   }
   if (await helper(paths, on, record.folder, "identity") !== record.identity)
     throw new Error(`The child worktree changed. Check ${record.folder}.`);
-  await checkParent(record, paths, on);
+  const checkout = await checkParent(record, paths, on);
   const parent = spaces().find(s => (s.machine ?? null) === on && bareId(s.id, on) === record.parentSpace &&
     folderKey(s.folder) === record.parentProject && isProject(s, shared(fields.projects)));
+  return { on, record, parent, checkout, paths };
+}
+
+export async function goToParent(space, documents) {
+  const { on, record, parent } = await resolveParent(space, documents);
   if (parent) run("space.select", { id: parent.id });
   else openProject({ machine: on, folder: record.parentProject, label: record.parentBranch, parentOf: record.id });
 }
@@ -90,13 +96,17 @@ export async function handleFork(command, documents, background = false) {
   const [action, payload] = command.split("@");
   const request = action === "create-child-worktree" ? JSON.parse(decodeURIComponent(payload)) : null;
   const target = request?.space ?? payload;
-  const space = spaces().find(s => target === undefined ? s.active : s.id === target);
+  const source = spaces().find(s => target === undefined ? s.active : s.id === target);
+  const link = action === "new-sibling-worktree" ? await resolveParent(source, documents) : null;
+  if (link && !link.parent)
+    throw new Error("Use Go to parent to reopen the parent project, then press Ctrl+G followed by n.");
+  const space = link?.parent ?? source;
   if (!space?.folder || !isProject(space, shared(fields.projects)))
     throw new Error("Open a Git project to create a child worktree.");
   const on = space.machine ?? null;
-  const paths = await machinePaths(on, exec, { home: home(), appHome: appHome() });
+  const paths = link?.paths ?? await machinePaths(on, exec, { home: home(), appHome: appHome() });
   const git = (...args) => helper(paths, on, space.folder, ...args);
-  const parent = request ? request.parent : await git("inspect");
+  const parent = request ? request.parent : link?.checkout ?? await git("inspect");
   const value = await documents.sync(on);
   const known = forkRecords(value);
   if ((request && request.machine !== on) ||
@@ -110,7 +120,7 @@ export async function handleFork(command, documents, background = false) {
       .map(({ id, name, identity, baseCommit }) => ({ id, name, pending: identity ? null : baseCommit }));
     openOverlay({
       mod: "pbogut-projects", kind: "dialog", width: 660, height: 320,
-      props: { fork: { space: space.id, machine: on, parent }, children },
+      props: { fork: { space: space.id, machine: on, parent }, children, sibling: !!link },
     });
     return;
   }

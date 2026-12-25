@@ -49,7 +49,9 @@ export default class Projects extends View {
       else this.open(row);
     });
     this.fork = props()?.fork;
-    this.branchInput = InputState.new({ placeholder: this.fork ? "Child worktree name…" : "New branch name…" });
+    const placeholder = props()?.sibling ? "Sibling worktree name…"
+      : this.fork ? "Child worktree name…" : "New branch name…";
+    this.branchInput = InputState.new({ placeholder });
     this.branchInput.on("submit", (_event, cx) => this.createWorktree(cx));
     if (this.fork) {
       this.machine = this.fork.machine ?? null;
@@ -202,6 +204,7 @@ export default class Projects extends View {
   renderWorktree() {
     const t = theme();
     const parent = this.fork?.parent;
+    const title = props()?.sibling ? "New sibling" : parent ? "New child worktree" : "New dated worktree";
     const suffix = parent && (this.forkName() || "<name>");
     const reopen = parent && this.savedFork(suffix);
     let action = this.creating ? "Creating…" : "Create";
@@ -246,7 +249,7 @@ export default class Projects extends View {
         div()
           .font_semibold()
           .text_size(15)
-          .child(`${parent ? "New child worktree" : "New dated worktree"} · ${this.machine ?? "This computer"}`),
+          .child(`${title} · ${this.machine ?? "This computer"}`),
       )
       .child(
         div()
