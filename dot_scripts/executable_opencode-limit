@@ -1,0 +1,54 @@
+#!/usr/bin/python3
+"""Limit OpenCode and its builds."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+if len(sys.argv) != 2 or sys.argv[1] not in ("on", "off", "status"):
+    sys.exit("Usage: opencode-limit on|off|status")
+
+unit = "opencode.service"
+ctl = ["systemctl", "--user"]
+group = subprocess.check_output(
+    [*ctl, "show", unit, "-p", "ControlGroup", "--value"], text=True
+).strip()
+if not group.endswith("/" + unit):
+    sys.exit(f"{unit} is not running")
+
+base = Path("/sys/fs/cgroup" + group)
+quota = base / "cpu.max"
+current = quota.read_text().strip() if quota.exists() else "max"
+limited = current == "40000 10000"
+if not limited and not current.startswith("max"):
+    sys.exit(f"{unit} already has a different CPU quota: {current}")
+if sys.argv[1] == "status":
+    print("OpenCode limit:", "on" if limited else "off")
+    sys.exit()
+
+enable = sys.argv[1] == "on"
+if not enable and not limited:
+    print("OpenCode limit is already off")
+    sys.exit()
+
+# The user manager has CPU quota control but no cpuset delegation.
+cap, period, weight = ("400%", "10ms", "10") if enable else ("", "", "")
+subprocess.run(
+    [*ctl, "set-property", "--runtime", unit, f"CPUQuota={cap}",
+     f"CPUQuotaPeriodSec={period}", f"CPUWeight={weight}"],
+    check=True,
+)
+
+# Both hardware threads of cores 8-11. Children inherit their parent's mask.
+limit = {8, 9, 10, 11, 20, 21, 22, 23}
+normal = set(range(24))
+source, target = (normal, limit) if enable else (limit, normal)
+for tid in map(int, (base / "cgroup.threads").read_text().split()):
+    try:
+        if os.sched_getaffinity(tid) == source:
+            os.sched_setaffinity(tid, target)
+    except ProcessLookupError:
+        pass  # Short-lived build workers can exit during the scan.
+
+print("OpenCode limit mode:", sys.argv[1])
