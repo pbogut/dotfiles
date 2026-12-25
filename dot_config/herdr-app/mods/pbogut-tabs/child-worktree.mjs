@@ -1,5 +1,5 @@
 // Runs on the owning machine, from the child root. Core IDs are already local.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, openSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -741,15 +741,18 @@ async function parentBusy({ parentSpace, parentFolder, parentProject }) {
           !["success", "failed"].includes(labels["pbogut.task.state"])) ||
         [status, ...Object.values(records ?? {})].some(s => s && !["idle", "done"].includes(s.state)))
       return `The parent worktree has an active task or agent in ${address}.`;
-    if (foreground?.name === "nvim" || editors.has(labels["herdr.tab"])) {
-      try {
-        const env = { ...process.env };
-        delete env.HERDR_APP_SPACE_ID;
-        execFileSync("herdr-app-vim", ["--check-clean", space, address], { env, timeout: 5000, stdio: "ignore" });
-      } catch {
-        return `Check for unsaved Neovim buffers in ${address}.`;
-      }
-    } else if (!["sh", "bash", "zsh", "fish", "dash", "nu", "lazygit"].includes(foreground?.name) &&
+    const program = foreground?.name;
+    if (program === "nvim" || editors.has(labels["herdr.tab"])) {
+      const env = { ...process.env };
+      delete env.HERDR_APP_SPACE_ID;
+      const check = spawnSync("herdr-app-vim", ["--check-clean", space, address],
+        { env, timeout: 5000, encoding: "utf8" });
+      if (!check.error && check.status === 1 && check.stdout.trim() === "modified")
+        return `There are unsaved Neovim buffers in ${address}.`;
+      // Other panes in a named nvim tab can still be running a build.
+      if (!program || program === "nvim") continue;
+    }
+    if (!["sh", "bash", "zsh", "fish", "dash", "nu", "lazygit"].includes(program) &&
         !["idle", "done"].includes(status?.state)) {
       return `Cannot verify that ${address} is idle in the parent worktree.`;
     }

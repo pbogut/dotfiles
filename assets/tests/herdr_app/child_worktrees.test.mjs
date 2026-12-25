@@ -1149,7 +1149,7 @@ test("ignored data survives collisions in both the child and the parent worktree
   assert.equal(git(folder, "rev-parse", "HEAD"), parentTip);
 });
 
-test("roll-up waits for a parent task and the parent's Neovim buffer check", async t => {
+test("roll-up waits for a parent task and confirmed unsaved Neovim buffers", async t => {
   const { root, folder, parent, child, git, options, commit, invoke } = project(t);
   const hc = (...args) => execFileSync("hc", args, { ...options, cwd: folder });
   const tip = commit(child.folder, "tax");
@@ -1177,11 +1177,57 @@ test("roll-up waits for a parent task and the parent's Neovim buffer check", asy
   options.env.PATH = `${root}:${options.env.PATH}`;
   const args = { operation: waiting.id };
   const pending = invoke("continue", args);
-  assert.match(pending.reason, /Neovim/);
+  assert.equal(pending.state, "waiting-for-parent");
+  assert.match(pending.reason, /unsaved Neovim buffers/);
   assert.equal(git(folder, "rev-parse", "HEAD"), parent.head);
   execFileSync("nvim", ["--server", socket, "--remote-expr", "execute('write')"], options);
   assert.equal(readFileSync(draft, "utf8").trim(), "draft");
   assert.equal(invoke("continue", args).head, tip);
+  hc("kill", editor.address);
+});
+
+test("roll-up still waits for a non-editor program in a split of the parent's nvim tab", async t => {
+  const { root, folder, parent, child, git, doc, options, commit, invoke } = project(t);
+  markProject(doc, options, child.space, child.folder, [
+    { id: "parent", folder, tabs: [{ id: "editing", name: "nvim" }] },
+  ]);
+  const hc = (...args) => execFileSync("hc", args, { ...options, cwd: folder });
+  const split = JSON.parse(hc("run", "--bg", "--json", "--label", "herdr.space=parent",
+    "--label", "herdr.tab=editing", "--", "sleep", "60"));
+  await t.waitFor(() => JSON.parse(hc("get", split.address, "--json")).foreground?.name === "sleep");
+  writeFileSync(join(root, "herdr-app-vim"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  options.env.PATH = `${root}:${options.env.PATH}`;
+  commit(child.folder, "tax");
+  const pending = invoke("roll-up", { checks });
+  assert.equal(pending.state, "waiting-for-parent");
+  assert.match(pending.reason, /Cannot verify.*idle/);
+  assert.equal(git(folder, "rev-parse", "HEAD"), parent.head);
+  hc("kill", split.address);
+});
+
+test("roll-up proceeds when the parent Neovim socket is missing or the check times out", async t => {
+  const { root, folder, child, git, options, commit, invoke } = project(t);
+  const hc = (...args) => execFileSync("hc", args, { ...options, cwd: folder });
+  // An editor started from a shell has no Herdr socket.
+  const editor = JSON.parse(hc("run", "--bg", "--json", "--label", "herdr.space=parent", "--",
+    "nvim", "-u", "NONE", "-i", "NONE"));
+  await t.waitFor(() => JSON.parse(hc("get", editor.address, "--json")).foreground?.name === "nvim");
+  options.env.PATH = `${root}:${options.env.PATH}`;
+  options.env.VIM_SOURCE = join(script, "../executable_herdr-app-vim");
+  writeFileSync(join(root, "herdr-app-vim"), `#!/bin/sh
+echo "$3" > "$HOME/checked"
+if [ "$SLOW_CHECK" = 1 ]; then exec sleep 30; fi
+exec bash "$VIM_SOURCE" "$@"
+`, { mode: 0o700 });
+  for (const slow of ["0", "1"]) {
+    options.env.SLOW_CHECK = slow;
+    const tip = commit(child.folder, `tax-${slow}`);
+    const result = invoke("roll-up", { checks });
+    assert.equal(readFileSync(join(root, "checked"), "utf8").trim(), editor.address);
+    rmSync(join(root, "checked"));
+    assert.equal(result.state, "rolled-up");
+    assert.equal(git(folder, "rev-parse", "HEAD"), tip);
+  }
   hc("kill", editor.address);
 });
 

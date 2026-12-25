@@ -94,8 +94,10 @@ def main():
         assert evaluate(sql_socket, "expand('%:p')") == ""
         assert evaluate(other_socket, "expand('%:p')") == ""
 
-        def clean(*terminals):
-            return helper("", "--check-clean", "one", *terminals, check=False).returncode == 0
+        def clean(*terminals, modified=False):
+            result = helper("", "--check-clean", "one", *terminals, check=False)
+            assert result.stdout.strip() == ("modified" if modified else "")
+            return result.returncode == 0
 
         assert clean("editor-one", "sql-terminal", "other-terminal")
         assert not clean("editor-two"), "A different space's socket must not pass"
@@ -103,7 +105,7 @@ def main():
         evaluate(sql_socket, "setline(1, 'unsaved')")
         evaluate(sql_socket, "execute('hide enew')")
         assert evaluate(sql_socket, "&modified") == "0"
-        assert not clean("editor-one", "sql-terminal"), "A hidden buffer still has edits"
+        assert not clean("editor-one", "sql-terminal", modified=True), "A hidden buffer still has edits"
         assert evaluate(sql_socket, "getbufline(bufnr('#'), 1)[0]") == "unsaved"
         assert clean("editor-one", "other-terminal")
         editors["one"][0].terminate()

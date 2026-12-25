@@ -594,9 +594,10 @@ and continue. An empty pick requires review. Abort cancels the helper's active
 rebase, discarding conflict resolutions. Once rebase finishes, abort clears
 the pending operation and leaves the new commits in place.
 
-`waiting-for-parent` reports local edits, active programs or an editor that
-could have unsaved buffers. Save or finish that work and continue. For local
-edits only, inspect `operation.parentChanges` from `compare`. To approve
+`waiting-for-parent` reports local edits, active programs or unsaved buffers
+confirmed by Neovim. Save or finish that work and continue. A roll-up proceeds
+if an editor is unreachable, the check fails or it times out after five seconds.
+For local edits only, inspect `operation.parentChanges` from `compare`. To approve
 the listed paths and staging status once, use its ID:
 
 ```sh
