@@ -54,9 +54,10 @@ For each slice:
 1. **Implement** the smallest complete piece of functionality
 2. **Test** — run the test suite (or write a test if none exists)
 3. **Verify** — confirm the slice works as expected (tests pass, build succeeds, manual check)
-4. **Apply the [review policy](#review-policy)** for this increment.
-5. **Commit only when authorized.** Use a descriptive semantic commit message.
-6. **Move to the next slice** and carry forward, don't restart.
+4. **Agent review** as described in [Agent review](#agent-review).
+5. **Apply the [review policy](#review-policy)** for this increment.
+6. **Commit only when authorized.** Use a descriptive semantic commit message.
+7. **Move to the next slice** and carry forward, don't restart.
 
 ## Slicing Strategies
 
@@ -265,6 +266,12 @@ After completing all increments for a task:
 - [ ] The feature works end-to-end as specified
 - [ ] The selected review policy is complete, including any report or required acceptance
 - [ ] Unrelated changes and the reviewer's staged hunks are preserved
+
+## Agent review
+
+Spawn new sub agent with the task to code-review current changes.
+Ask it to use code-review skill, provide agreed scope for review.
+Fix findings and repeat until nothing substantial was found.
 
 ## Human review
 
