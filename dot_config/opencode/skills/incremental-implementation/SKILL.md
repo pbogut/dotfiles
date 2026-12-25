@@ -7,7 +7,7 @@ description: Delivers changes incrementally. Use when implementing any feature o
 
 ## Overview
 
-Build in thin vertical slices. Implement one piece, test it, verify it, then expand. Avoid implementing an entire feature in one pass. Each increment should leave the system in a working, testable state. This is the execution discipline that makes large features manageable. Commit every working increment.
+Build in thin vertical slices. Implement one piece, test it, verify it, then expand. Each increment should leave the system in a working, testable state. Choose the [review policy](#review-policy) before starting.
 
 ## When to Use
 
@@ -18,28 +18,44 @@ Build in thin vertical slices. Implement one piece, test it, verify it, then exp
 
 **When NOT to use:** Single-file, single-function changes where the scope is already minimal.
 
-## The Increment Cycle
+## Review policy
 
-```
-┌─────────────────────────────────────────────────────────┐
-│                                                         │
-│   Implement ──→ Test ──→ Verify ──→ Ask for review ──┐  │
-│       ▲                                              │  │
-│       └───────────────── Commit ◄────────────────────┘  │
-│                             │                           │
-│                             ▼                           │
-│                         Next slice                      │
-│                                                         │
-└─────────────────────────────────────────────────────────┘
-```
+Use the user's explicit review mode for this task, otherwise use `Review mode:`
+in the applicable project instructions, for example `Review mode: decisions`
+in `AGENTS.md`. Default to `autonomous`. Honor explicit review requests and
+required approval gates in every mode. Do not infer the mode from project size
+or from whether the agent can switch modes.
+
+| Mode | After each verified increment |
+|---|---|
+| `autonomous` | Continue with agreed work. At the end, demonstrate the outcome and report checks and limitations. |
+| `decisions` | Use `decision-review` to check the implementation independently and update one cumulative report. Pause for unresolved choices before later work depends on them. Present the saved report at the end. |
+| `manual` | Follow [Human review](#human-review) and wait for explicit acceptance before the next increment. |
+
+Review mode governs routine human review. It never grants permission to
+implement, expand scope or commit.
+
+Run automated agent checks as routine Build verification in every mode.
+Give reviewers the agreed scope, base and actual changes, including new and
+uncommitted files. In `decisions` mode, load `decision-review` during these
+checks and save findings before fixes. Correct confirmed defects within the
+approved scope, verify them and update the report. Notify the user of routine
+fixes without pausing. A clean check needs no human handoff in `autonomous`
+or `decisions` mode.
+
+Follow the session's switching rules for human review, unresolved decisions
+and final handoff. If switching is disabled, keep required pauses in chat
+without calling `switch_agent`.
+
+## The increment cycle
 
 For each slice:
 
 1. **Implement** the smallest complete piece of functionality
 2. **Test** — run the test suite (or write a test if none exists)
 3. **Verify** — confirm the slice works as expected (tests pass, build succeeds, manual check)
-4. **Hand the slice back for review** as described in [Human review](#human-review). Wait for explicit acceptance.
-5. **Commit the accepted slice** when the reviewer authorizes the commit. Use a descriptive semantic commit message.
+4. **Apply the [review policy](#review-policy)** for this increment.
+5. **Commit only when authorized.** Use a descriptive semantic commit message.
 6. **Move to the next slice** and carry forward, don't restart.
 
 ## Slicing Strategies
@@ -210,8 +226,8 @@ After each increment, verify with the repository's own commands (see the test-dr
 - [ ] Type checking passes, where the stack has one (`npx tsc --noEmit`, `mypy`, ...)
 - [ ] Linting passes (the repository's lint command)
 - [ ] The new functionality works as expected
-- [ ] The reviewer explicitly accepted this increment
-- [ ] The change is committed with a descriptive message
+- [ ] Agent review is complete and the selected review policy is satisfied
+- [ ] Any commit was explicitly authorized and includes only the agreed changes
 
 **Note:** Run each verification command after a change that could affect it. After a successful run, don't repeat the same command unless the code has changed since — re-running on unchanged code adds no information.
 
@@ -243,20 +259,20 @@ After each increment, verify with the repository's own commands (see the test-dr
 
 After completing all increments for a task:
 
-- [ ] Each increment was individually tested and committed
+- [ ] Each increment was individually tested and verified
 - [ ] The full test suite passes
 - [ ] The build is clean
 - [ ] The feature works end-to-end as specified
-- [ ] Human reviewed and approved changes
-- [ ] All approved changes for this task are committed; unrelated changes and the reviewer's staged hunks are preserved
+- [ ] The selected review policy is complete, including any report or required acceptance
+- [ ] Unrelated changes and the reviewer's staged hunks are preserved
 
 ## Human review
 
-If agent switching is off for this session, skip the routine review and
-acceptance steps in this skill. Verify each increment in Build and continue
-with the requested work. Honor explicit review requests and commit permissions.
+For manual review or an explicit review request, verify the slice in Build.
+The switches below apply only when switching is enabled. Otherwise stay in
+the current mode and observe the same approval gates.
 
-Verify the slice in Build, then switch to Plan. In chat, say what changed, which
+Switch to Plan. In chat, say what changed, which
 files to review, which checks passed, and whether anything differs from the
 agreement. End your turn and wait. The reviewer can send feedback or approval
 from Neovim or directly in chat.
@@ -273,9 +289,9 @@ One message can authorize both. Preserve unrelated changes and staging.
 Continue with the next already-agreed slice, or return to Plan after the final
 commit.
 
-Call `switch_agent` alone for each switch and continue on the next turn after
-it succeeds. If a switch is rejected, stay in the current mode and wait for
-the user's direction.
+When switching is enabled, call `switch_agent` alone for each switch and
+continue on the next turn after it succeeds. If a switch is rejected, stay
+in the current mode and wait for the user's direction.
 
 ## See Also
 
