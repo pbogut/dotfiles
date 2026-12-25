@@ -14,34 +14,33 @@ image() {
             max_height=$(((max_height * UB_PANE_HEIGHT + UB_CLIENT_HEIGHT / 2) / UB_CLIENT_HEIGHT))
         fi
         ueberzugpp cmd \
-                -s "$UB_SOCKET" \
-                -a add \
-                -i PREVIEW \
-                -x "$x" \
-                -y "$y" \
-                --max-width "$max_width" \
-                --max-height "$max_height" \
-                -f "$1"
+            -s "$UB_SOCKET" \
+            -a add \
+            -i PREVIEW \
+            -x "$x" \
+            -y "$y" \
+            --max-width "$max_width" \
+            --max-height "$max_height" \
+            -f "$1"
         # HAS HERDR
     elif [ ! -z "$HERDR_ENV" ]; then
         file=$1
         w=$2
         h=$3
-        # x=$4
-        # y=$5
-        # kitty +kitten icat --silent --stdin no --transfer-mode file --place "${w}x${h}@${x}x${y}" "$1" </dev/null >/dev/tty
-        # wezterm imgcat "$file" --width "$w" --height "$h" --position "$x,$y" < /dev/null > /dev/tty
         chafa -s "${w}x${h}" --animate off --polite on "$file"
+    elif [ ! -z "$HC_SCOPE" ]; then
+        data=$(chafa -f kitty --passthrough none --probe off \
+            --animate off --polite on --align top,left \
+            -s "${2}x${3}" "$1") || exit 1
+
+        printf '\0337\033[%d;%dH%s\0338' \
+            "$(($5 + 1))" "$(($4 + 1))" "$data" > /dev/tty
     else
         file=$1
         w=$2
         h=$3
-        # x=$4
-        # y=$5
-        # kitty +kitten icat --silent --stdin no --transfer-mode file --place "${w}x${h}@${x}x${y}" "$1" </dev/null >/dev/tty
-        # wezterm imgcat "$file" --width "$w" --height "$h" --position "$x,$y" < /dev/null > /dev/tty
         chafa -f sixel -s "${w}x${h}" --animate off --polite on "$file"
-     fi
+    fi
     # Disable lf's preview cache so revisiting an image redraws it.
     exit 1
 }
@@ -49,7 +48,7 @@ image() {
 batorcat() {
     file="$1"
     if command -v bat > /dev/null; then
-        shift;
+        shift
         bat --force-colorization --wrap auto --style=plain,header "$file" "$@"
     else
         cat "$file"

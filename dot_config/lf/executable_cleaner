@@ -1,6 +1,10 @@
 #!/bin/sh
 if [ ! -z "$UB_SOCKET" ]; then
-  ueberzugpp cmd -s "$UB_SOCKET" -a remove -i PREVIEW
+    ueberzugpp cmd -s "$UB_SOCKET" -a remove -i PREVIEW
+elif [ -n "$HC_SCOPE" ]; then
+    # shellcheck disable=SC1003
+    printf '\033_Ga=d,d=P,x=%d,y=%d,q=2\033\\' \
+        "$(($4 + 1))" "$(($5 + 1))" > /dev/tty
 fi
 # if [ "$TERM_PROGRAM" = "WezTerm" ] && command -v kitty > /dev/null; then
 #    kitty +kitten icat --clear --stdin no --silent --transfer-mode file < /dev/null > /dev/tty
