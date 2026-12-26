@@ -425,6 +425,182 @@ test("a single marked checkout keeps its native nesting under an ordinary primar
   assert.deepEqual(Array.from(app.view.ordered(), r => [r.project, r.tree]), [[null, null], [null, "└─"]]);
 });
 
+test("a new child first appears under its parent and stays there through Core and Git updates", async () => {
+  for (const machine of [null, "desk"]) {
+    const id = name => machine ? `${machine}/${name}` : name;
+    const parent = { id: id("p"), machine, folder: "/repo/cart", name: "Cart" };
+    const child = { id: id("c"), machine, folder: "/repo/cart--tax", name: "cart--tax", active: true };
+    const other = { id: id("other"), machine, folder: "/elsewhere", name: "Other" };
+    const spaces = [parent, other];
+    const { view, shared, moves, state } = await sidebar(spaces);
+    const fork = { name: "tax", branch: child.name, folder: child.folder, identity: "child", commonDir: "/repo/.bare",
+      parentSpace: parent.id, parentProject: parent.folder, parentIdentity: "parent", parentBranch: "cart" };
+    const marked = { [parent.id]: true };
+    shared.set("pbogut.projects.spaces", marked);
+    shared.set("pbogut.projects.forks", { [id("fork")]: fork });
+    shared.set(ASSIGNMENTS, { [assignmentKey(machine, fork.commonDir)]: "work" });
+    const key = w => JSON.stringify([machine, w.folder]);
+    const repo = JSON.stringify([machine, fork.commonDir]);
+    view.projects.set(key(parent), { directory: fork.commonDir });
+    view.git[key(parent)] = { repo, branch: "cart", linked: true };
+    const render = () => {
+      view.grouped({}, false);
+      return Array.from(shared.get("pbogut.spaces.rows"), r => [r.id, r.folder, r.childName, r.tree]);
+    };
+    const before = render();
+    spaces.push(child);
+    assert.deepEqual(render(), before);
+    // Git can finish before space.new returns the exact ID to the tab controller.
+    if (machine) {
+      view.git[key(child)] = { repo, branch: child.name, linked: true };
+      state.now += 1600;
+    }
+    assert.deepEqual(render(), before);
+    marked[child.id] = true;
+    const expected = [before[0], [child.id, "work", "tax", "└─"], before[1]];
+    assert.deepEqual(render(), expected, "No standalone row or temporary project group");
+    assert.equal(fork.space, undefined, "The preview stays local to the sidebar");
+    assert.equal(view.git[key(parent)].identity, undefined);
+    view.git[key(child)] = { repo, branch: child.name, linked: true };
+    assert.deepEqual(render(), expected);
+    fork.space = child.id;
+    view.projects.set(key(child), { directory: fork.commonDir });
+    view.projects.delete(key(parent));
+    const delayed = render();
+    assert.deepEqual(delayed[1], [child.id, delayed[0][1], "tax", "└─"], "A late parent folder keeps the child nested");
+    view.projects.set(key(parent), { directory: fork.commonDir });
+    assert.deepEqual(render(), expected);
+    view.git[key(parent)].identity = fork.parentIdentity;
+    assert.deepEqual(render(), expected);
+    assert.deepEqual(moves, [], "Only verified links can change native ordering");
+    view.git[key(child)].identity = fork.identity;
+    assert.deepEqual(render(), expected);
+    assert.deepEqual(moves.map(m => m.id), machine ? [] : [child.id]);
+  }
+});
+
+test("the child preview ignores other spaces and ends on timeout or conflicting checkout evidence", async () => {
+  for (const reason of ["timeout", "replacement", "switched", "failed", "duplicate", "old ID"]) {
+    const parent = { id: "p", folder: "/cart" };
+    const spaces = [parent, { id: "desk/p", machine: "desk", folder: "/cart" }];
+    const { view, shared, state } = await sidebar(spaces);
+    const fork = { name: "tax", folder: "/cart--tax", branch: "cart--tax", commonDir: "/repo/.git",
+      parentSpace: "p", parentProject: "/cart", parentBranch: "cart", parentIdentity: "parent", identity: "child" };
+    if (reason === "old ID") fork.space = "old";
+    shared.set("pbogut.projects.forks", { fork });
+    const marked = { p: true, "desk/p": true, "desk/c": true, c: true };
+    shared.set("pbogut.projects.spaces", marked);
+    const checkout = { repo: '[null,"/repo/.git"]', identity: "parent", branch: "cart", linked: true };
+    view.git['[null,"/cart"]'] = checkout;
+    const key = '[null,"/cart--tax"]';
+    view.git[key] = { repo: checkout.repo, branch: fork.branch, linked: true };
+    view.git['["desk","/cart--tax"]'] = { ...view.git[key], repo: '["desk","/repo/.git"]' };
+    spaces.push({ id: "c", folder: fork.folder }, { id: "shell", folder: fork.folder },
+      { id: "desk/c", machine: "desk", folder: fork.folder });
+    if (reason === "duplicate") marked.shell = true;
+    const worktreeIds = () => Array.from(view.ordered().filter(r => r.worktree), r => r.w.id);
+    if (reason === "duplicate" || reason === "old ID") {
+      assert.deepEqual(worktreeIds(), [], reason);
+      continue;
+    }
+    assert.deepEqual(worktreeIds(), ["c"], reason);
+    if (reason === "replacement") view.git[key].identity = "different";
+    if (reason === "switched") checkout.branch = "other";
+    if (reason === "failed") view.unsure.add(key);
+    if (reason === "timeout") state.now += 5000;
+    assert.deepEqual(worktreeIds(), [], reason);
+    state.now += 1500;
+    assert.ok(view.ordered().some(r => r.w.id === "shell"), "An ordinary shell remains accessible");
+  }
+});
+
+for (const late of ["link", "marker", "folder", "parent folder"]) test(`a late ${late} cannot change sibling order after preview expiry`, async () => {
+  const spaces = [{ id: "p", folder: "/p" }, { id: "old", folder: "/old" }];
+  const { view, shared, state, moves } = await sidebar(spaces);
+  const parent = { parentSpace: "p", parentProject: "/p", parentIdentity: "p", parentBranch: "p", commonDir: "/.bare" };
+  const child = { ...parent, folder: "/new", name: "new", identity: "new" };
+  shared.set("pbogut.projects.forks", { child, old: { ...parent, space: "old", folder: "/old", identity: "old" } });
+  const marked = { p: true, new: late !== "marker", old: true };
+  shared.set("pbogut.projects.spaces", marked);
+  shared.set(ASSIGNMENTS, { [assignmentKey(null, "/.bare")]: "work" });
+  spaces.splice(1, 0, { id: "new", folder: "/new" });
+  if (late.endsWith("folder")) child.space = "new";
+  for (const { id, folder } of spaces) {
+    const key = JSON.stringify([null, folder]);
+    view.git[key] = { repo: '[null,"/.bare"]', branch: id, identity: id, linked: true };
+    if ((late === "folder" && id === "new") || (late === "parent folder" && id === "p")) continue;
+    view.projects.set(key, { directory: "/.bare" });
+  }
+  const order = () => Array.from(view.ordered(), row => row.w.id);
+  const first = order();
+  if (late === "marker") assert.deepEqual(first, ["p", "old"]);
+  else assert.equal(first.indexOf("new"), first.indexOf("p") + 1);
+  state.now += 5100;
+  order();
+  marked.new = true;
+  order();
+  assert.deepEqual(moves, []);
+  view.projects.set('[null,"/new"]', { directory: "/.bare" });
+  view.projects.set('[null,"/p"]', { directory: "/.bare" });
+  child.space = "new";
+  assert.deepEqual(order(), ["p", "new", "old"]);
+  assert.deepEqual(moves, []);
+});
+
+test("a stuck link leaves other projects sortable and rejects failed or mismatched identities", async () => {
+  for (const failed of [false, true]) {
+    const spaces = [{ id: "p", folder: "/p" }, { id: "rest", name: "Rest", folder: "/rest" }];
+    const { view, shared, state, moves } = await sidebar(spaces);
+    spaces.push({ id: "new", folder: "/new" });
+    shared.set("pbogut.projects.spaces", { p: true, new: true });
+    shared.set("pbogut.projects.forks", { child: { name: "new", folder: "/new", identity: "new",
+      parentSpace: "p", parentProject: "/p", parentIdentity: "p", parentBranch: "p", commonDir: "/.bare" } });
+    const key = '[null,"/new"]';
+    view.git['[null,"/p"]'] = { repo: '[null,"/.bare"]', branch: "p", identity: "p", linked: true };
+    view.git[key] = { repo: '[null,"/.bare"]', branch: "new", linked: true };
+    view.grouped({}, false);
+    assert.ok(view.due(state.now, spaces, []).has(key), "Check the candidate before Core attaches it");
+    state.now += 5100;
+    shared.set(ASSIGNMENTS, { [spaceAssignmentKey(null, "rest")]: "work" });
+    view.grouped({}, false);
+    assert.deepEqual(moves.map(m => m.id), ["rest"]);
+    assert.ok(view.sidebarRows.find(r => r.w.id === "new").pendingLink);
+    view.watch = () => {};
+    state.exec = async (bin, args) => {
+      if (bin === "sh") return { code: failed ? 1 : 0, stdout: '"replacement"' };
+      return { code: 0, stdout: args.includes("--git-common-dir") ? "/.bare\n"
+        : args.includes("--show-toplevel") ? "/new\n" : args.includes("symbolic-ref") ? "refs/heads/new\n" : "0 0\n" };
+    };
+    await view.check(key, {});
+    assert.ok(!view.ordered().find(r => r.w.id === "new").pendingLink);
+  }
+});
+
+test("dragging another project preserves native sibling order before and after preview expiry", async () => {
+  const spaces = ["p", "b1", "b2", "solo"].map(id => ({ id, folder: `/${id}` }));
+  const { view, shared, moves, state } = await sidebar(spaces);
+  spaces.push({ id: "new", folder: "/new" }, { id: "old", folder: "/old" });
+  shared.set("pbogut.projects.spaces", Object.fromEntries(spaces.map(s => [s.id, true])));
+  const fork = { name: "new", folder: "/new", identity: "new",
+    parentSpace: "p", parentProject: "/p", parentIdentity: "p", parentBranch: "p", commonDir: "/p/.bare" };
+  shared.set("pbogut.projects.forks", { fork, old: { ...fork, space: "old", folder: "/old", name: "old", identity: "old" } });
+  for (const { id, folder } of spaces) {
+    const repo = id.startsWith("b") ? "b" : id === "solo" ? "solo" : "p";
+    view.git[JSON.stringify([null, folder])] = { repo: `[null,"/${repo}/.bare"]`, identity: id, branch: id, linked: true };
+  }
+  view.grouped({}, false);
+  assert.deepEqual(Array.from(view.sidebarRows, r => r.w.id), ["p", "new", "old", "b1", "b2", "solo"]);
+  const source = view.dragRow("b1");
+  view.pressed = source.project;
+  view.moveRows(source, view.dragRow("solo"));
+  assert.deepEqual(spaces.map(s => s.id), ["p", "solo", "b1", "b2", "new", "old"]);
+  assert.deepEqual(moves.map(m => m.id), ["solo"]);
+  state.now += 5100;
+  view.grouped({}, false);
+  view.moveRows(view.dragRow("b1"), view.dragRow("solo"));
+  assert.deepEqual(spaces.map(s => s.id), ["p", "b1", "b2", "solo", "new", "old"]);
+});
+
 test("child worktrees follow the recorded parent, fold locally and reveal on selection", async () => {
   const parent = { id: "p", name: "Cart redesign", folder: "/repo/cart", active: true };
   const tax = { id: "a", folder: "/repo/cart--tax", tabs: [{ id: "shell" }] };

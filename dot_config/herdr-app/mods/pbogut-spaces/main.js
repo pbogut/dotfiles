@@ -80,6 +80,8 @@ const shortBranch = (branch) => branch.replace(/^\d{4}-\d{2}-\d{2}-(?=.)/, "");
 const projectKey = (s) => JSON.stringify([s.machine ?? null, s.folder]);
 const isProject = (s) => shared("pbogut.projects.spaces")?.[s.id] === true;
 const childFolds = "pbogut.worktrees.folded";
+const SPACE_WAIT = 1500;
+const CHILD_PREVIEW = 5000;
 
 // Set only real space positions. Both arrays use native indexes.
 function moveSpaces(order, target) {
@@ -89,6 +91,14 @@ function moveSpaces(order, target) {
     run("space.move", { id: target[i], index: i + 1 });
     order.splice(i, 0, order.splice(from, 1)[0]);
   }
+}
+
+// Reorder only the spaces in the list, retaining all other native slots.
+function inSlots(order, desired) {
+  const ids = new Set(desired);
+  let i = 0;
+  const next = order.map(id => ids.has(id) ? desired[i++] : id);
+  return i === desired.length ? next : order;
 }
 
 function foldedGroups(key) {
@@ -521,6 +531,10 @@ export default class Spaces extends View {
     const forks = Object.values(shared("pbogut.projects.forks") ?? {});
     const linked = new Map(forks.map(f => [f.parentSpace, null]));
     for (const child of forks) linked.set(child.space, child);
+    // An interrupted creation may never get a space ID on Core. Check the
+    // candidate too, so Git can reject a replacement at the same path.
+    for (const row of this.sidebarRows ?? [])
+      if (row.pendingLink && !linked.has(row.w.id)) linked.set(row.w.id, null);
     const projects = new Map();
     for (const space of sp) {
       if (!space.folder || !linked.has(space.id)) continue;
@@ -548,7 +562,7 @@ export default class Spaces extends View {
     // A remote roll-up changes the parent and its other children's counts too.
     for (const [key, child] of projects) {
       const previous = this.worktrees.get(key);
-      if (previous === undefined || rollUpTip(child) !== rollUpTip(previous) ||
+      if (previous === undefined || previous?.id !== child?.id || rollUpTip(child) !== rollUpTip(previous) ||
           child?.operation?.state !== previous?.operation?.state ||
           child?.lastUpdate?.childTip !== previous?.lastUpdate?.childTip) due.add(key);
       if (child?.lastRollUp && child.lastRollUp.childTip !== previous?.lastRollUp?.childTip)
@@ -731,7 +745,7 @@ export default class Spaces extends View {
           exec("sh", ["-c", 'exec "$HOME/.scripts/herdr-app-child-worktree" identity'], { cwd, on }),
           parent ? counts(parent) : null,
         );
-        if (result.code === 0) info.identity = JSON.parse(result.stdout);
+        info.identity = result.code === 0 ? JSON.parse(result.stdout) : null;
         if (parent && info.identity === child.identity) {
           // Ordinary spaces at the same path still compare against their upstream.
           info.parentCounts = relative;
@@ -863,35 +877,52 @@ export default class Spaces extends View {
       ps = panes();
     this.syncProjectNames(sp, ps);
     this.adoptAssignments(sp);
-    const ready = (w) =>
-      this.shown.has(w.id) ||
-      where(w, ps) in this.git ||
-      Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
-    for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
+    const now = Date.now();
     const entries = snoozes();
     const saved = suspended();
     const viewed = window()?.active && sp.find((w) => w.active);
-    this.nextWake = refreshSnoozes(entries, Date.now(), viewed && snoozeKey(viewed));
+    this.nextWake = refreshSnoozes(entries, now, viewed && snoozeKey(viewed));
     const list = sp.map((w, i) => {
-      const g = this.git[where(w, ps)] ?? null;
+      if (!this.shown.has(w.id)) this.born[w.id] ??= now;
+      const born = this.born[w.id];
+      const opening = born !== undefined;
+      const location = where(w, ps);
+      const g = this.git[location] ?? null;
       const snooze = entries[snoozeKey(w)];
       const folder = isSnoozed(snooze) ? SNOOZED : this.homeFolder(w);
       const key = projectKey(w);
-      return { w, i, g, checkout: this.unsure.has(key) ? null : this.git[key], folder, snooze,
+      return { w, i, g, opening, expired: opening && now - born >= CHILD_PREVIEW,
+        gitReady: location in this.git, folderPending: !this.projects.has(key),
+        checkout: this.unsure.has(key) ? null : this.git[key], folder, snooze,
         asleep: !!saved[w.id], group: g && JSON.stringify([g.repo, folder]) };
     });
     const projects = shared("pbogut.projects.spaces");
     const nested = nestWorktrees(list, shared("pbogut.projects.forks"), projects);
+    for (const { w, waiting, pendingLink, worktree, gitReady, expired } of nested) {
+      const born = this.born[w.id];
+      if (born === undefined) continue;
+      if (worktree || expired || (!waiting && (gitReady || now - born >= SPACE_WAIT)))
+        this.shown.add(w.id);
+      // Stop previewing on timeout, but preserve native sibling order until
+      // the outstanding link is confirmed or rejected.
+      if (pendingLink || waiting) {
+        if (!expired) this.nextWake = Math.min(this.nextWake, born + CHILD_PREVIEW);
+      } else if (this.shown.has(w.id)) delete this.born[w.id];
+    }
     const out = orderFolders(nested, this.folderConfig);
     // Only the owner may auto-sort its block. Herdr always puts local spaces
     // first, so these indexes don't depend on any retained remote layouts.
     const order = sp.filter((w) => !w.machine).map((w) => w.id);
-    const target = out.filter((r) => !r.w.machine).map((r) => r.w.id);
+    const sorted = out.filter(r => !r.w.machine && !r.holdOrder).map(r => r.w.id);
+    const target = sorted.length === order.length ? sorted : inSlots(order, sorted);
     const key = JSON.stringify([order, target]);
     // Missing one checkout can split a project temporarily. Don't save that
     // partial grouping over the user's branch order.
-    const pending = list.some(({ w }) => !w.machine && w.folder && projects?.[w.id] &&
-      (!(projectKey(w) in this.git) || this.unsure.has(projectKey(w))));
+    const pending = list.some(({ w, pendingLink, waiting, expired }) => {
+      if (w.machine) return false;
+      if (pendingLink || waiting) return !expired;
+      return w.folder && projects?.[w.id] && (!(projectKey(w) in this.git) || this.unsure.has(projectKey(w)));
+    });
     if (pending || order.every((id, i) => id === target[i])) {
       this.ordering = null;
     } else if (this.ordering?.key !== key || this.orderingDue(Date.now())) {
@@ -900,7 +931,7 @@ export default class Spaces extends View {
     }
     return out.map((r, i) => {
       const [state, indicator] = progress(r.worktree, r.w.status, r.checkout);
-      const counts = (r.worktree && r.checkout.parentCounts) ?? r.g;
+      const counts = (r.worktree && r.checkout?.parentCounts) ?? r.g;
       return { ...r, i, counts, indicator, worktreeProgress: state, worktreeTip: worktreeTip(r, state) };
     }).filter((r) => this.shown.has(r.w.id));
   }
@@ -964,6 +995,7 @@ export default class Spaces extends View {
     const blocks = new Map();
     for (const r of this.sidebarRows) {
       if ((r.w.machine ?? null) !== (source.w.machine ?? null) || r.folder !== source.folder) continue;
+      if (r.holdOrder && r !== source && r !== target) continue;
       const key = r.project ?? r.w.id;
       if (!blocks.has(key)) blocks.set(key, []);
       blocks.get(key).push(r.w.id);
@@ -971,17 +1003,14 @@ export default class Spaces extends View {
     const keys = [...blocks.keys()];
     const from = keys.indexOf(this.pressed), to = keys.indexOf(target.project ?? target.w.id);
     keys.splice(to, 0, keys.splice(from, 1)[0]);
-    const desired = keys.flatMap(key => blocks.get(key));
-    const ids = new Set(desired);
-    let i = 0;
-    const next = order.map(id => ids.has(id) ? desired[i++] : id);
-    if (i === desired.length) moveSpaces(order, next);
+    moveSpaces(order, inSlots(order, keys.flatMap(key => blocks.get(key))));
   }
 
   draggable(el, row, t, header = false) {
     const id = header ? row.project : row.w.id;
     const accepts = from => {
-      if (!from || (from.w.machine ?? null) !== (row.w.machine ?? null) || from.folder !== row.folder) return false;
+      if (!from || (from.pendingLink && !from.expired) || (row.pendingLink && !row.expired) ||
+          (from.w.machine ?? null) !== (row.w.machine ?? null) || from.folder !== row.folder) return false;
       if (from.project === row.project) return !header && this.pressed !== row.project;
       return !from.project || this.pressed === from.project;
     };
