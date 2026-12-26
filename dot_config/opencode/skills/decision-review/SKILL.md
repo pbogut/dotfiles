@@ -1,6 +1,6 @@
 ---
 name: decision-review
-description: Review how a change was implemented. Use when asked for a decision review, an implementation report, or when incremental-implementation selects decisions mode. Identify assumptions, departures from existing patterns, scope changes and issues, including those already fixed.
+description: Record decisions throughout incremental implementation in every review mode. Use for decision reviews and implementation reports, including the final summary, plan drift and diagrams.
 ---
 
 # Decision review
@@ -19,10 +19,33 @@ edits. Ask if the intended changes or requirements are ambiguous. A standalone
 review can only describe earlier mistakes when evidence survives in the
 report, commits or other available records.
 
+## Record decisions as you work
+
+The main agent maintains one [Project MCP document](#save-and-present).
+At the start, save the agreed scope, starting revision and any existing local
+changes relevant to the task. On resume, read the full report and continue
+from it. Keep the original agreement visible when requirements change.
+
+Save every implementation decision when made. Record who made the choice,
+what prompted it, its rationale, trade-offs and effect. Include assumptions,
+implicit defaults, alternatives considered and references to files or
+symbols. Mark later changes to a decision and explain what superseded it.
+
+Before correcting a confirmed issue, save the observed behaviour, expected
+behaviour, location and consequence. Update that entry with the resolution
+and verification. Keep the evidence even if the final diff hides the issue.
+After each increment, save what changed, review outcomes, checks and commit
+IDs or outstanding edits. Keep secrets out of the report.
+
 ## Get an independent account
 
-Ask a fresh read-only reviewer to examine the actual change. Give it the scope,
-requirements, comparison and project conventions. It should return findings
+For a standalone review, each `decisions` mode increment and the final check
+in every mode, ask a fresh read-only reviewer to examine the actual change.
+For the final check, reread the report and compare the entire task from its
+original base through the final working tree. Include earlier increments.
+Give the reviewer the agreement, recorded decisions, comparison and project
+conventions. Ask it to flag missing decisions and differences between the
+report, the request and the code. It should return findings
 to the main agent without editing files, writing documents or delegating again.
 If independent review is unavailable, disclose that limitation.
 
@@ -42,26 +65,27 @@ effect and give a plausible alternative if useful. Distinguish requirements,
 existing conventions and agent choices. Label inferred reasons and unknowns.
 Include choices the reviewer agrees with. Check findings against the code.
 
-## Maintain the report
+## Assemble the final report
 
-The main agent owns the report. Before fixing a deviation, save the observed
-call sites, the expected path through a comparable implementation and the
-consequence. After each correction, record the resolution and verification.
-Mention routine fixes without stopping for approval. Keep the original
-evidence visible even when the final diff no longer shows the problem.
+Reconcile the saved record with the independent findings and actual changes.
+Keep the full history. Write the summary last and put it first. Save these
+sections together in the document's Markdown `details`:
 
-- **Current implementation:** Explain the flow in a few lines. Use a short
-  call tree when it helps.
-- **Decisions:** Record the choice, its origin, rationale and impact. Include
-  implicit behaviour, departures from conventions and additions to scope.
-- **Issues found:** Retain each confirmed issue, where it occurred, its
-  consequence, status and resolution. Update existing entries in place. Keep
-  resolved issues visible even if the agent fixed them before presentation.
-- **Verification:** State what passed, what failed and what remains unverified.
-
-For example: "TrackingController bypassed CourierDriver and skipped shared
-logging. Fixed by routing tracking through the driver. The tracking integration
-test now checks that path." Only claim a fix or check supported by evidence.
+1. **Executive summary.** In a few lines, highlight the biggest changes and
+   their impact, key decisions, significant drift, open risks and test status.
+2. **Implementation flow.** Explain how the result works. When a workflow,
+   dependency, data path or state transition is easier to follow visually,
+   include a fenced `mermaid` flowchart of the verified implementation.
+   Keep the prose useful without rendering. Skip the diagram for simple edits.
+3. **Plan drift.** Compare the original agreement with delivery. For each
+   addition, omission, behaviour change or departure from convention, show
+   what was planned, what happened, why and the impact. Distinguish approved
+   changes from agent choices and unresolved differences. Say when none were found.
+4. **Decisions.** Include the complete decision record with evidence, including
+   decisions later revised. Label inferred reasons and unknowns.
+5. **Issues and verification.** Include resolved and open issues, checks that
+   passed or failed, unverified behaviour, task commits with short descriptions
+   and any uncommitted work. Only claim results supported by evidence.
 
 ## Save and present
 
@@ -80,13 +104,14 @@ A report can exist without a plan. Never create a placeholder plan.
    into a reused task name.
 3. When presenting, call `document_read` with the saved key, task name if
    present, exact saved `revision` and `details: true`. Verify the identity
-   and revision, then show that Markdown in chat. Never silently substitute
+   and revision, then print the complete Markdown in chat, including the
+   summary and any diagram. Never silently substitute
    another version. If the tools are missing, the identity differs or a
    read or save fails, disclose the problem. Show the available report inline,
    clearly marked unsaved or unverified. Keep it outside the checkout.
 
 Present at the end of a standalone review or task, and on explicit request.
-During implementation, raise unresolved decisions before more work depends
-on them. Explain the options and recommendation, then wait for the user.
-Follow the active review and switching rules. Saving or showing a report
-does not authorize implementation, acceptance or a commit.
+During implementation, follow the active review, commit and switching rules.
+When a decision needs the user, explain the options and recommendation before
+dependent work proceeds. Saving or showing a report does not authorize
+implementation, acceptance or a commit.

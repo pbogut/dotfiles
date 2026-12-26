@@ -37,19 +37,31 @@ Only change a saved setting when the user asks. Always honor explicit review
 requests and required approvals. Neither setting grants permission to start
 implementation, expand scope or push.
 
+## Implementation report
+
+In **every review mode**, load `decision-review` before the first increment.
+Start or resume the task's `implementation-report` in Project MCP. Record
+the original agreement and starting revision so the final review covers
+the whole task. After a restart or compaction, read the full saved report
+before continuing.
+
+Save each implementation decision as you make it, including assumptions
+and user decisions. Record confirmed issues before fixing them, then save
+the resolution and checks. Update the same report throughout the task.
+Saving a report requires no mode switch or extra approval.
+
 ## Review policy
 
 | Mode | After each verified increment |
 |---|---|
-| `autonomous` | Continue with agreed work. At the end, demonstrate the outcome and report checks and limitations. |
-| `decisions` | Use `decision-review` to check the implementation independently and update one cumulative report. Pause for unresolved choices before later work depends on them. Present the saved report at the end. |
+| `autonomous` | Continue with agreed work unless blocked or approval is required. |
+| `decisions` | Get an independent decision review of each increment. Pause for unresolved choices before later work depends on them. |
 | `manual` | Follow [Human review](#human-review) and wait for explicit acceptance before the next increment. |
 
 Run automated agent checks as routine Build verification in every mode.
 Give reviewers the agreed scope, base and actual changes, including new and
-uncommitted files. In `decisions` mode, load `decision-review` during these
-checks and save findings before fixes. Correct confirmed defects within the
-approved scope, verify them and update the report. Notify the user of routine
+uncommitted files. Correct confirmed defects within the approved scope,
+verify them and update the report. Notify the user of routine
 fixes without pausing. A clean check needs no human handoff in `autonomous`
 or `decisions` mode.
 
@@ -89,7 +101,8 @@ For each slice:
 4. **Agent review** as described in [Agent review](#agent-review).
 5. **Apply the [review policy](#review-policy)** for this increment.
 6. **Apply the [commit policy](#commit-policy)** for this increment.
-7. **Move to the next slice** and carry forward, don't restart.
+7. **Update the report** with the actual outcome, checks, commit ID or uncommitted changes.
+8. Continue with the next slice or [finish the report](#final-report) after verification.
 
 ## Slicing Strategies
 
@@ -261,6 +274,7 @@ After each increment, verify with the repository's own commands (see the test-dr
 - [ ] The new functionality works as expected
 - [ ] Agent review is complete and the selected review policy is satisfied
 - [ ] The selected commit policy was followed and any commit contains only this increment
+- [ ] The cumulative report includes this increment's decisions, issues and outcome
 
 **Note:** Run each verification command after a change that could affect it. After a successful run, don't repeat the same command unless the code has changed since — re-running on unchanged code adds no information.
 
@@ -296,9 +310,23 @@ After completing all increments for a task:
 - [ ] The full test suite passes
 - [ ] The build is clean
 - [ ] The feature works end-to-end as specified
-- [ ] The selected review policy is complete, including any report or required acceptance
-- [ ] Report local commits and any work left uncommitted
+- [ ] The selected review policy is complete, including any required acceptance
 - [ ] Unrelated changes and the reviewer's staged hunks are preserved
+- [ ] The [final report](#final-report) was presented in full
+
+## Final report
+
+After the last increment, use `decision-review` in **all modes** for a fresh
+independent check of the complete change against the agreement and saved
+decisions. Include all task commits and relevant uncommitted changes. Handle
+corrections under the same review and commit policies. If the implementation
+changes after this check, verify the corrections and repeat the independent
+review of the whole task before finalizing the report.
+
+Follow "Assemble the final report" in `decision-review` and save it in Project MCP.
+At final handoff, switch to Plan if enabled and still in Build. Read back the
+exact saved revision and print the entire report in chat, summary first.
+Follow `decision-review` if storage or verification fails.
 
 ## Agent review
 
@@ -326,7 +354,8 @@ slice back for review.
 **Approval.** Explicit acceptance closes the review. Apply the
 [commit policy](#commit-policy) to the accepted changes. In `incremental`
 mode, commit after acceptance without another prompt. Switch to Build for
-any pending commit or the next agreed increment. Finish in Plan.
+any pending commit or the next agreed increment. After the last increment,
+complete the [final report](#final-report).
 
 When switching is enabled, call `switch_agent` alone for each switch and
 continue on the next turn after it succeeds. If a switch is rejected, stay
