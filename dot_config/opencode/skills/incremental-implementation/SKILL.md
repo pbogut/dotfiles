@@ -7,7 +7,7 @@ description: Delivers changes incrementally. Use when implementing any feature o
 
 ## Overview
 
-Build in thin vertical slices. Implement one piece, test it, verify it, then expand. Each increment should leave the system in a working, testable state. Choose the [review policy](#review-policy) before starting.
+Build in thin vertical slices. Implement one piece, test it, verify it, then expand. Each increment should leave the system in a working, testable state. [Choose both modes](#choose-review-and-commit-modes) before starting.
 
 ## When to Use
 
@@ -18,26 +18,32 @@ Build in thin vertical slices. Implement one piece, test it, verify it, then exp
 
 **When NOT to use:** Single-file, single-function changes where the scope is already minimal.
 
+## Choose review and commit modes
+
+Resolve the two modes independently. Use the user's explicit instructions
+for this task first. For each remaining setting, call `config_get` on the
+`project` MCP server with `{"key":"review.mode"}` or `{"key":"commit.mode"}`.
+
+If the response omits `value`, default to `autonomous` for review and
+`incremental` for commits. Accept only the values in the corresponding table
+below. If a lookup fails or returns an invalid value, including `null`, report
+the problem and use the fallback for that key:
+
+- `review.mode`: use `autonomous`.
+- `commit.mode`: use `confirm` and ask before committing.
+
+These are personal settings shared across worktrees with the same origin.
+Only change a saved setting when the user asks. Always honor explicit review
+requests and required approvals. Neither setting grants permission to start
+implementation, expand scope or push.
+
 ## Review policy
-
-Use the user's explicit review mode for this task first. Otherwise, call
-`config_get` on the `project` MCP server with `{"key":"review.mode"}`.
-Accept only `autonomous`, `decisions` or `manual` in the returned `value`.
-Default to `autonomous` if the key is absent, invalid or unavailable. Mention
-a failed lookup or invalid value so the user can correct it.
-
-This is a personal preference shared across worktrees. Never save a task
-override unless the user asks to make it the default for this repository.
-Honor explicit review requests and required approval gates in every mode.
 
 | Mode | After each verified increment |
 |---|---|
 | `autonomous` | Continue with agreed work. At the end, demonstrate the outcome and report checks and limitations. |
 | `decisions` | Use `decision-review` to check the implementation independently and update one cumulative report. Pause for unresolved choices before later work depends on them. Present the saved report at the end. |
 | `manual` | Follow [Human review](#human-review) and wait for explicit acceptance before the next increment. |
-
-Review mode governs routine human review. It never grants permission to
-implement, expand scope or commit.
 
 Run automated agent checks as routine Build verification in every mode.
 Give reviewers the agreed scope, base and actual changes, including new and
@@ -47,9 +53,31 @@ approved scope, verify them and update the report. Notify the user of routine
 fixes without pausing. A clean check needs no human handoff in `autonomous`
 or `decisions` mode.
 
-Follow the session's switching rules for human review, unresolved decisions
-and final handoff. If switching is disabled, keep required pauses in chat
-without calling `switch_agent`.
+## Commit policy
+
+Approved implementation work includes local Git commits under this policy.
+Commit in Build only after checks pass, agent findings are resolved and any
+required human review is complete. Respect repository restrictions.
+
+| Mode | After each verified increment |
+|---|---|
+| `incremental` | Automatically commit the smallest complete, working change before starting the next increment. |
+| `confirm` | Show the proposed commit message and files. Ask for confirmation and wait. Commit only if the user approves that commit. |
+| `manual` | Leave changes uncommitted without prompting. Commit only on explicit request. |
+
+With `confirm`, ask alongside any human review request. One reply can approve
+both. Review acceptance alone does not confirm a commit. If the user already
+authorized that commit, do not ask again.
+
+Check the exact diff to be committed. Include only the verified increment
+and its tests. Preserve unrelated edits and staging. Never fold a declined
+commit into a later one. If the change cannot stand alone or be separated
+safely, pause and explain why. Use a descriptive semantic commit message.
+Never push without an explicit request.
+
+Follow the session's switching rules for reviews, commit confirmations,
+unresolved decisions and final handoff. If switching is disabled, keep
+required pauses in chat without calling `switch_agent`.
 
 ## The increment cycle
 
@@ -60,7 +88,7 @@ For each slice:
 3. **Verify** — confirm the slice works as expected (tests pass, build succeeds, manual check)
 4. **Agent review** as described in [Agent review](#agent-review).
 5. **Apply the [review policy](#review-policy)** for this increment.
-6. **Commit only when authorized.** Use a descriptive semantic commit message.
+6. **Apply the [commit policy](#commit-policy)** for this increment.
 7. **Move to the next slice** and carry forward, don't restart.
 
 ## Slicing Strategies
@@ -232,7 +260,7 @@ After each increment, verify with the repository's own commands (see the test-dr
 - [ ] Linting passes (the repository's lint command)
 - [ ] The new functionality works as expected
 - [ ] Agent review is complete and the selected review policy is satisfied
-- [ ] Any commit was explicitly authorized and includes only the agreed changes
+- [ ] The selected commit policy was followed and any commit contains only this increment
 
 **Note:** Run each verification command after a change that could affect it. After a successful run, don't repeat the same command unless the code has changed since — re-running on unchanged code adds no information.
 
@@ -254,7 +282,7 @@ After each increment, verify with the repository's own commands (see the test-dr
 - "Let me just quickly add this too" scope expansion
 - Skipping the test/verify step to move faster
 - Build or tests broken between increments
-- Large uncommitted changes accumulating
+- Several working increments accumulating without a commit in `incremental` mode
 - Building abstractions before the third use case demands it
 - Touching files outside the task scope "while I'm here"
 - Creating new utility files for one-time operations
@@ -269,6 +297,7 @@ After completing all increments for a task:
 - [ ] The build is clean
 - [ ] The feature works end-to-end as specified
 - [ ] The selected review policy is complete, including any report or required acceptance
+- [ ] Report local commits and any work left uncommitted
 - [ ] Unrelated changes and the reviewer's staged hunks are preserved
 
 ## Agent review
@@ -294,11 +323,10 @@ not authorize edits or a commit. Once the reviewer explicitly authorizes a
 correction, switch to Build, make it, run the relevant checks, and hand the
 slice back for review.
 
-**Approval.** Explicit acceptance closes the review. If the reviewer also
-authorizes a commit, switch to Build and commit only the reviewed changes.
-One message can authorize both. Preserve unrelated changes and staging.
-Continue with the next already-agreed slice, or return to Plan after the final
-commit.
+**Approval.** Explicit acceptance closes the review. Apply the
+[commit policy](#commit-policy) to the accepted changes. In `incremental`
+mode, commit after acceptance without another prompt. Switch to Build for
+any pending commit or the next agreed increment. Finish in Plan.
 
 When switching is enabled, call `switch_agent` alone for each switch and
 continue on the next turn after it succeeds. If a switch is rejected, stay

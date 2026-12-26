@@ -96,10 +96,14 @@ still need an appropriate reload or restart after deployment.
 
 ## Commit Scope
 
-Prefer one issue or independently useful change per commit. For example,
-adding a native project picker and adding vim-style navigation are usually
-better as separate commits. This is a preference, not a hard rule: keep
-tightly coupled changes together when splitting them would be awkward.
+For approved implementation work, follow the commit policy in
+`incremental-implementation`. By default, commit each small, working change
+locally after verification and any required review. Honor the user's task
+instructions and the project's `commit.mode`.
+
+Keep tightly coupled changes together. For example, a native project picker
+and vim-style navigation can usually ship in separate commits. Leave unrelated
+edits and staged changes untouched.
 
 ## Safety
 
@@ -110,4 +114,4 @@ tightly coupled changes together when splitting them would be awkward.
 - Review templates and host conditionals before assuming rendered output is the
   same on every machine.
 - Do not decrypt, print, commit, or otherwise expose secrets.
-- Do not commit or push unless the user explicitly requests it.
+- Push only when the user explicitly requests it.
