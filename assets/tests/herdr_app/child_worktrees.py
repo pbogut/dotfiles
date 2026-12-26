@@ -1,6 +1,7 @@
 """Exercise child worktrees in a disposable App with a local and a remote Core."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shlex
 import shutil
@@ -284,7 +285,7 @@ exec node "$0.cjs" "$@"
         def integrate(action, cwd=child, **args):
             output = subprocess.check_output(
                 ["node", str(ROOT / "dot_scripts/executable_herdr-app-child-worktree"), action, json.dumps(args)],
-                env=env, cwd=cwd, timeout=15, text=True)
+                env=env, cwd=cwd, timeout=30, text=True)
             return json.loads(output)
 
         def row(path):
@@ -296,20 +297,26 @@ exec node "$0.cjs" "$@"
         (child / "tax").write_text("tax")
         call(env, "git", "-C", str(child), "add", "tax")
         call(env, "git", "-C", str(child), "commit", "-m", "Tax")
-        waiting = integrate("roll-up", checks=[["test", "-f", "tax"]])
-        assert waiting["state"] == "waiting-for-parent", waiting
-        wait(lambda: row(child).get("worktreeProgress") == "Waiting for parent" and row(child).get("ahead") == 1,
-             "The waiting child is one commit ahead of its immediate parent")
-        call(viewer, "herdr-app", "shot", str(root / f"{env['HC_SESSION']}-waiting.png"))
+        ready = integrate("roll-up")
+        assert ready["state"] == "needs-verification", ready
+        wait(lambda: row(child).get("worktreeProgress") == "Review and verify" and row(child).get("ahead") == 1,
+             "The prepared child is one commit ahead of its immediate parent")
         unchanged()
         git("add", "tracked", "wip")
         git("commit", "-m", "Checkpoint")
         checkpoint = git("rev-parse", "HEAD")
-        checks = [["test", "-f", "wip"], ["test", "-f", "tax"]]
-        prepared = integrate("continue", operation=waiting["id"], reviewedTip=waiting["childTip"], checks=checks)
+        checks = [["test", "-f", "tax"]]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            retry = pool.submit(integrate, "continue", operation=ready["id"],
+                                reviewedTip=ready["childTip"], checks=checks)
+            wait(lambda: row(child).get("worktreeProgress") == "Roll-up retry 1/50",
+                 "The viewer shows the retry while the helper waits")
+            assert "The parent advanced." in row(child)["worktreeTip"]
+            prepared = retry.result()
         assert prepared["state"] == "needs-verification" and git("rev-parse", "HEAD") == checkpoint
         comparison = integrate("compare")
-        assert comparison["operation"] == prepared and comparison["childTip"] != waiting["childTip"]
+        assert comparison["operation"] == prepared and comparison["childTip"] != ready["childTip"]
+        checks.append(["test", "-f", "wip"])
         rolled = integrate("continue", operation=prepared["id"], reviewedTip=comparison["childTip"], checks=checks)
         assert rolled["state"] == "rolled-up" and rolled["parentTip"] == checkpoint, rolled
         assert git("rev-parse", "HEAD") == rolled["head"] and git("rev-parse", "HEAD^") == checkpoint
@@ -372,7 +379,12 @@ exec node "$0.cjs" "$@"
             ui("do", "pbogut-tabs.unsnooze")
             wait(lambda: row(leaf).get("depth") == 3, "Restore the nested group")
             ui("do", "pbogut-tabs.wake")
-            wait(lambda: tabs(grandchild) == ["shell"], "Restore the intermediate shell")
+            # Wake selects the restored tab after it appears. Let that
+            # selection finish before switching to a different space.
+            restored = space(grandchild)["id"]
+            wait(lambda: tabs(grandchild) == ["shell"] and restored not in document(env).get("busy", {})
+                 and restored not in dict(shared(viewer, "pbogut.spaces.restore-selection")),
+                 "Finish restoring the intermediate shell")
         ui("do", "space.select", "--id", space(leaf)["id"])
         wait(lambda: space(leaf)["active"], "Return to the leaf")
         ui("do", "pbogut-tabs.go-to-parent")
@@ -394,8 +406,6 @@ exec node "$0.cjs" "$@"
         for path, target in [(leaf, grandchild), (grandchild, child), (child, parent)]:
             result = integrate("roll-up", path, checks=[["test", "-f", "cents"]])
             if target == parent:
-                assert result["state"] == "waiting-for-parent" and result["parentChanges"]["stash"]
-                result = integrate("continue", path, operation=result["id"], allowDirtyParent=result["parentChanges"]["id"])
                 assert result["state"] == "parent-conflicts" and result["head"] == git("rev-parse", "HEAD")
                 wait(lambda: row(child).get("worktreeProgress") == "Rolled up, local changes need resolution",
                      "The viewer distinguishes a local conflict from an unapplied roll-up")
@@ -545,7 +555,7 @@ exec node "$0.cjs" "$@"
         call(viewer, "hc", "machine", "add", "--via", via, "--name", "desk", "--session", "host")
         with (root / "app.log").open("w") as log:
             process = subprocess.Popen(["herdr-app"], env=viewer, stdout=log, stderr=log)
-            window = call(viewer, "xdotool", "search", "--sync", "--pid", str(process.pid)).splitlines()[0]
+            window = call(viewer, "xdotool", "search", "--onlyvisible", "--sync", "--pid", str(process.pid)).splitlines()[0]
             call(viewer, "xdotool", "windowfocus", window)
             ui("do", "layout.switch", "--name", "pbogut")
             ui("do", "space.new", "--folder", viewer["HOME"], "--machine", "")

@@ -134,6 +134,8 @@ function progress(child, status, checkout) {
   if (status === "blocked") return ["Needs you", "blocked"];
   const jobs = [child.assignment, child.integration];
   if (jobs.some(job => ["occupied", "failed"].includes(job?.state))) return ["Handoff failed", "blocked"];
+  if (child.operation?.retryLimit || child.operation?.state === "retry-limit") return operationProgress["retry-limit"];
+  if (child.operation?.state === "retrying") return [`Roll-up retry ${child.operation.retries}/50`, "working"];
   if (status === "working") return ["Working", "working"];
   if (child.operation) return operationProgress[child.operation.state] ?? [];
   if (child.assignment?.state === "opening") return ["Setup", "working"];

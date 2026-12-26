@@ -10,7 +10,8 @@ export function core(method, params) {
     let input = "",
       stderr = "",
       finished = false;
-    const timer = setTimeout(() => finish(new Error(`Core timed out: ${method}`)), 3000);
+    const disconnected = message => finish(Object.assign(new Error(message), { kind: "disconnected" }));
+    const timer = setTimeout(() => disconnected(`Core timed out: ${method}`), 3000);
     function finish(error, result) {
       if (finished) return;
       finished = true;
@@ -20,8 +21,8 @@ export function core(method, params) {
       else resolve(result);
     }
     child.on("error", finish);
-    child.stdin.on("error", finish);
-    child.on("close", (code) => finish(new Error(stderr || `hc connect exited: ${code}`)));
+    child.stdin.on("error", error => disconnected(error.message));
+    child.on("close", (code) => disconnected(stderr || `hc connect exited: ${code}`));
     child.stderr.on("data", (chunk) => {
       stderr += chunk;
     });

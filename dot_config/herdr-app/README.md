@@ -478,15 +478,15 @@ a read-only view in `less`. Press `q` to close it. **Update from parent** and
 **Roll up to parent** open `oc-integrate` in the child in Build mode, even if
 OpenCode defaults to Plan. Confirm the parent branch shown for a roll-up.
 The sidebar uses the Agents spinner while work is in progress and the **!**
-badge when work needs attention. Hover over the row for the status and reason,
-such as **Waiting for parent** when local work blocks the final fast-forward.
+badge when work needs attention. Hover over the row for the status and reason.
+**Roll-up retry 2/50** means the helper is still working. **Waiting for parent**
+can mean another child needs to finish restoring the parent's edits.
 Archived worktrees have dimmed names.
 
-If the parent has local changes, OpenCode lists them and offers **Wait** or
-**Roll up anyway** for this roll-up. Unrelated edits stay in place. If paths
-overlap, the helper temporarily stashes staged, unstaged and untracked work,
-fast-forwards the parent and applies the stash with `--index`. Your edits
-stay uncommitted. The child still needs to be clean.
+**Roll up to parent** includes handling local edits automatically. Unrelated
+edits stay in place. If paths overlap, the helper temporarily stashes staged,
+unstaged and untracked work, fast-forwards the parent and applies the stash
+with `--index`. Your edits stay uncommitted. The child still needs to be clean.
 
 If Git cannot restore everything, the sidebar reports **Rolled up, local
 changes need resolution**. Continue in the integration tab or choose
@@ -603,15 +603,15 @@ and continue. An empty pick requires review. Abort cancels the helper's active
 rebase, discarding conflict resolutions. Once rebase finishes, abort clears
 the pending operation and leaves the new commits in place.
 
-`waiting-for-parent` reports local edits, active programs or unsaved buffers
-confirmed by Neovim. Save or finish that work and continue. A roll-up proceeds
-if an editor is unreachable, the check fails or it times out after five seconds.
-For local edits only, inspect `operation.parentChanges` from `compare`. To approve
-the listed paths and staging status once, use its ID:
+Roll-ups retry automatically when the parent has active programs, setup or
+teardown tasks, working agents or unsaved buffers confirmed by Neovim. Once
+that work finishes or you save the buffers, the helper can proceed. It also
+proceeds if an editor is unreachable, the check fails or it times out after
+five seconds.
 
-```sh
-herdr-app-child-worktree continue '{"operation":"<id>","allowDirtyParent":"<parentChanges.id>"}'
-```
+For `waiting-for-parent`, inspect `reason`. If an older operation paused
+for local edits, resume with `continue` as usual. The helper checks the
+current paths before deciding whether a temporary stash is necessary.
 
 For `restoring-parent`, continue with just the operation ID. For
 `parent-conflicts`, check `head` to see whether the fast-forward landed.
@@ -630,12 +630,21 @@ the exact stash ID. If other stashes exist, the helper leaves the stack intact
 and returns `retainedStash`. If the fast-forward failed, the helper restores
 the local work and waits for another attempt.
 
-The final checks, fast-forward and stash operations lock the parent.
-If a sibling advances it, the helper releases the lock, rebases again and
-repeats checks supplied in this
-invocation. Without checks it waits for verification of the new tip. After
-three attempts, `retry-limit` pauses for another `continue`. Other Git clients
-and editors do not observe this lock.
+The final checks, fast-forward and stash operations lock the parent. Other
+Git clients and editors do not observe this lock. The helper releases all
+locks before each ten-second wait. Parent advances, busy terminals, temporary
+locks and Core connection or document conflicts share a limit of 50 retries.
+At `retry-limit`, inspect the last reason. Use `continue` to try again.
+You can abort during a wait unless the parent still needs a stash restored.
+
+Core saves the retry count with the operation. Before registration or while
+disconnected, the running helper counts retries locally. If the helper stops,
+use `compare` and resume the saved operation. For a roll-up, `compare` accepts
+`'{"rollUp":true}'` to wait for Core to reconnect.
+
+If a sibling advances the parent, the helper rebases again and repeats checks
+supplied in this invocation. Without checks it waits for verification of the
+new tip. Waiting on the same verified commit does not rerun tests.
 
 OpenCode requires `supportsReviewedTip: true` from `compare` before changing
 anything. During conflict recovery, `rebaseOnly: true` restricts `continue`
@@ -645,8 +654,9 @@ the whole index in the replayed commit.
 OpenCode includes `reviewedTip` in `continue` alongside the checks. This is
 the full `operation.childTip` it reviewed. If a sibling advances the parent
 and the helper rebases again, it returns `needs-verification` with a new
-operation ID and tip. OpenCode reviews the new combination before running
-checks again. Direct CLI callers can opt in to the same behaviour.
+operation ID and tip. OpenCode reviews the new combination and runs checks
+again without asking you to resume. Direct CLI callers can opt in to the same
+behaviour by passing `reviewedTip`.
 
 ### Project tab definitions
 

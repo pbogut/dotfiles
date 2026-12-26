@@ -11,6 +11,9 @@ const name = "pbogut-projects";
 const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const locks = [];
+const retryLimit = 50;
+class Retry extends Error {}
+const wait = () => new Promise(resolve => setTimeout(resolve, 10_000));
 
 // Keep the locks in a waiting process if the helper dies during a Git update.
 // Neither the command nor background programs started by its hooks inherit them.
@@ -35,10 +38,10 @@ async function locked(folder, role, run) {
     constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   try {
     try {
-      execFileSync("flock", [...(role === "child" ? ["-n"] : ["-w", "10"]), "3"],
+      execFileSync("flock", ["-n", "3"],
         { stdio: ["ignore", "pipe", "pipe", fd] });
     } catch (error) {
-      if (error.status === 1) throw new Error(`Another client is using this ${role} worktree.`);
+      if (error.status === 1) throw new Retry(`Another client is using this ${role} worktree.`);
       throw error;
     }
     locks.push(fd);
@@ -77,6 +80,7 @@ async function relationship() {
   const op = record.operation;
   if (op && (!uuid.test(op.id) || !["update", "roll-up"].includes(op.action) ||
       !Number.isSafeInteger(op.attempt) || op.attempt < 1 ||
+      !Number.isSafeInteger(op.retries ?? 0) || (op.retries ?? 0) < 0 || op.retries > retryLimit ||
       ![op.base, op.parentTip, op.originalTip, op.childTip ?? op.originalTip].every(tip => oid.test(tip)) ||
       (op.recoveryRef && op.recoveryRef !== `refs/herdr/child-worktrees/${id}/${op.id}/${op.attempt}`)))
     throw new Error("Invalid child worktree operation. Review the saved record.");
@@ -108,10 +112,13 @@ async function changeProjects(change) {
       await core("doc.set", { name, version, value });
       return result;
     } catch (error) {
+      // A disconnect can lose the response to a successful write. Only
+      // accept the exact proposed record when reconnecting.
+      if (error.kind === "disconnected") error.proposed = result;
       if (error.kind !== "conflict") throw error;
     }
   }
-  throw new Error("Project settings kept changing. Compare again before continuing.");
+  throw new Retry("Project settings kept changing.");
 }
 
 async function save(record, operation, extra, validate) {
@@ -139,7 +146,7 @@ function pseudoRef(folder, ref) {
 function idle(folder, ownRebase = false) {
   const dir = gitDir(folder);
   for (const file of ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD",
-    "REVERT_HEAD", "sequencer", "BISECT_START", "index.lock"]) {
+    "REVERT_HEAD", "sequencer", "BISECT_START", "index.lock", "HEAD.lock"]) {
     if (ownRebase && file === "rebase-merge") continue;
     const ref = ["CHERRY_PICK_HEAD", "REVERT_HEAD"].includes(file) && pseudoRef(folder, file);
     if (!ref && !existsSync(join(dir, file))) continue;
@@ -149,6 +156,7 @@ function idle(folder, ownRebase = false) {
       if (ref && ref === pseudoRef(folder, "REBASE_HEAD") && existsSync(stopped) &&
           readFileSync(stopped, "utf8").trim() === ref) continue;
     }
+    if (file.endsWith(".lock")) throw new Retry(`Git operation in ${folder}: ${file}.`);
     throw new Error(`Git operation in ${folder}: ${file}.`);
   }
 }
@@ -576,7 +584,9 @@ async function rebase(record, checkout, resume = false) {
 async function resume(record, checkout, action) {
   const { folder, operation: op } = record;
   const active = ownedRebase(record);
-  idle(folder, active);
+  // Cancelling a wait only changes the Core record. An index lock must
+  // not prevent cancellation, but never interrupt an unrelated rebase.
+  if (action !== "abort" || active) idle(folder, active);
   if (active) {
     const receipt = join(gitDir(folder), `herdr-picks-${op.id}`);
     const expected = existsSync(receipt) ? readFileSync(receipt, "utf8").trimEnd().split("\n").at(-1) : op.parentTip;
@@ -587,9 +597,9 @@ async function resume(record, checkout, action) {
     const saved = pseudoRef(folder, op.recoveryRef);
     // The operation must win the Core version race before writing even
     // the recovery ref. A crash between those writes leaves Git untouched.
-    if (!saved && !active && op.state === "rebasing" && git(folder, "rev-parse", "HEAD") === op.originalTip)
-      git(folder, "update-ref", op.recoveryRef, op.originalTip, "");
-    else if (saved !== op.originalTip)
+    if (!saved && !active && op.state === "rebasing" && git(folder, "rev-parse", "HEAD") === op.originalTip) {
+      if (action !== "abort") git(folder, "update-ref", op.recoveryRef, op.originalTip, "");
+    } else if (saved !== op.originalTip)
       throw new Error("The recovery ref changed. Review the child history.");
   }
   if (action === "abort") {
@@ -676,8 +686,9 @@ function unchangedChild(record, checkout) {
 
 // Arguments and command errors can contain credentials. Share only program
 // names and outcomes. Only run checks supplied in this invocation.
-async function verify(record, checkout, checks) {
-  const op = record.operation;
+async function verify(record, checkout, checks, reviewedTip) {
+  const op = { ...record.operation };
+  if (reviewedTip) op.reviewRequired = true;
   const results = [];
   for (const [command, ...args] of checks) {
     unchangedChild(record, checkout);
@@ -688,7 +699,13 @@ async function verify(record, checkout, checks) {
     } catch (error) {
       results.push({ program, passed: false, exit: error.status ?? null });
       const failed = { ...op, state: "verification-failed", checks: results };
-      await save(record, failed);
+      try {
+        await save(record, failed);
+      } catch (error) {
+        // A failed check is final for this invocation. Retry only its write.
+        error.failed = failed;
+        throw error;
+      }
       return failed;
     }
   }
@@ -704,7 +721,7 @@ async function verify(record, checkout, checks) {
 }
 
 function verified(op) {
-  return op?.action === "roll-up" && ["verified", "waiting-for-parent", "retry-limit"].includes(op.state) &&
+  return op?.action === "roll-up" && ["verified", "waiting-for-parent", "retrying", "retry-limit"].includes(op.state) &&
     op.checks?.length && op.checks.every(check => check.passed === true);
 }
 
@@ -714,6 +731,7 @@ async function complete(record, head) {
   delete lastRollUp.parentChanges;
   delete lastRollUp.parentStash;
   delete lastRollUp.restoreTip;
+  delete lastRollUp.freshChecks;
   await save(record, null, { lastRollUp });
   return lastRollUp;
 }
@@ -775,9 +793,21 @@ function parentChanges({ parentFolder, operation: op }) {
 function mergeParent(record, checkout, scan) {
   const { parentFolder, operation: op } = record;
   protectFiles(parentFolder, op.childTip, null, scan);
-  git(parentFolder, "merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", op.childTip);
+  try {
+    git(parentFolder, "merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", op.childTip);
+  } catch (error) {
+    // An external Git client doesn't use our lock. Check the actual branch
+    // before treating a failed fast-forward as a permanent failure.
+    const head = parentHead(record, checkout);
+    if (ancestor(parentFolder, op.childTip, head)) return { head };
+    if (head !== op.parentTip && ancestor(parentFolder, op.parentTip, head)) throw new Retry("The parent advanced.");
+    if (head === op.parentTip && /\.lock['"]?: File exists/.test(error.stderr))
+      throw new Retry("Git has locked the parent checkout.");
+    throw error;
+  }
   const head = parentHead(record, checkout);
-  if (head !== op.childTip) throw new Error("Parent moved during the fast-forward. Compare before retrying.");
+  if (!ancestor(parentFolder, op.childTip, head))
+    throw new Error("Parent moved during the fast-forward. Compare before retrying.");
   return { head };
 }
 
@@ -833,7 +863,7 @@ async function restoreParent(record, checkout, { restored, restoreTip } = {}) {
   const { parentFolder, operation: op } = record;
   const live = current(record, (await core("doc.get", { name })).value);
   const busy = await parentBusy(live);
-  if (busy) throw new Error(`${busy} Resume to restore the parent changes.`);
+  if (busy) throw new Retry(busy);
   idle(parentFolder);
   visibleIndex(parentFolder);
   const head = parentHead(record, checkout);
@@ -922,7 +952,7 @@ async function stashAndMerge(record, checkout, local) {
   delete saving.parentChanges;
   const unchanged = () => {
     if (unchangedChild(record, checkout) !== op.parentTip || !isDeepStrictEqual(local, parentChanges(record)))
-      throw new Error("The worktrees changed before stashing. Check the parent and resume.");
+      throw new Retry("The parent changed before stashing.");
   };
   await save(record, saving, {}, unchanged);
   try {
@@ -953,7 +983,7 @@ async function stashAndMerge(record, checkout, local) {
 
 // The verified pair is durable before Git runs. If the reply is lost after
 // the merge, the next caller can reconcile it even after a sibling advances.
-async function fastForward(record, checkout, approved) {
+async function fastForward(record, checkout) {
   const { folder, parentFolder, operation: op } = record;
   const { value } = await core("doc.get", { name });
   const live = current(record, value);
@@ -961,57 +991,77 @@ async function fastForward(record, checkout, approved) {
   if (!ancestor(folder, op.parentTip, op.childTip)) throw new Error("The result is not a fast-forward.");
   if (ancestor(folder, op.childTip, parentTip)) return { head: parentTip };
   const restoring = Object.values(value.forks).find(f => f.parentFolder === parentFolder && f.operation?.parentStash);
-  if (restoring) return { reason: `Restore the parent changes for ${restoring.branch} first.` };
-  if (unchangedChild(record, checkout) !== op.parentTip) return { retry: true };
-  idle(parentFolder);
-  const reason = await parentBusy(live);
-  if (reason) return { reason };
-  if (unchangedChild(record, checkout) !== op.parentTip) return { retry: true };
-  const local = parentChanges(record);
-  if (local && !isDeepStrictEqual(local, approved)) {
-    return { reason: `Uncommitted work in ${parentFolder}: ${JSON.stringify(localPaths(local))}`,
-      parentChanges: { ...local, id: randomUUID() } };
+  if (restoring) {
+    const reason = `Restore the parent changes for ${restoring.branch} first.`;
+    if (restoring.operation.state === "restoring-parent") throw new Retry(reason);
+    return { reason };
   }
+  if (unchangedChild(record, checkout) !== op.parentTip) throw new Retry("The parent advanced.");
+  idle(parentFolder);
+  if (existsSync(join(record.commonDir, "refs/heads", `${record.parentBranch}.lock`)))
+    throw new Retry("Git has locked the parent branch.");
+  const reason = await parentBusy(live);
+  if (reason) throw new Retry(reason);
+  if (unchangedChild(record, checkout) !== op.parentTip) throw new Retry("The parent advanced.");
+  const local = parentChanges(record);
   if (local?.stash) return { result: await locked(record.commonDir, "stash", () =>
     stashAndMerge(record, checkout, local)) };
   return mergeParent(record, checkout, local ? "files" : "directories");
 }
 
-async function finish(record, checkout, result, { checks, reviewedTip, allowDirtyParent }) {
-  const { id, ...approved } = result.parentChanges ?? {};
-  if (checks && verified(result) && parentHead(record, checkout) === result.parentTip) {
-    // A caller asking for fresh checks supersedes the earlier result, even if
-    // the new command fails or the helper is interrupted before it returns.
-    result = { ...result, state: "needs-verification" };
-    delete result.checks;
-    delete result.reason;
-    delete result.parentChanges;
-    await save(record, result);
+async function finish(record, checkout, result, { checks, reviewedTip }) {
+  if (result.state === "retrying" && verified(result) && unchangedChild(record, checkout) !== result.parentTip) {
+    result = await prepare(record, checkout, {
+      id: randomUUID(), action: "roll-up", attempt: result.attempt + 1, retries: result.retries,
+      reviewRequired: !!(result.reviewRequired || reviewedTip),
+    });
   }
-  for (let attempt = 1; ; attempt++) {
-    // Checks can be repeated automatically, but a review covers one commit.
-    // A sibling may have advanced the parent while those checks ran.
-    if (reviewedTip && result.childTip !== reviewedTip) return result;
-    if (checks && ["needs-verification", "verification-failed"].includes(result.state))
-      result = await verify(record, checkout, checks);
-    if (!verified(result)) return result;
-    const outcome = await locked(record.parentFolder, "parent", () =>
-      fastForward(record, checkout, allowDirtyParent && id === allowDirtyParent ? approved : undefined));
-    allowDirtyParent = undefined;
-    if (outcome.result) return outcome.result;
-    if (outcome.head) return complete(record, outcome.head);
-    // Each reviewed attempt is a separate invocation. An explicit resume
-    // from retry-limit opens the next group of three attempts.
-    const limit = reviewedTip ? result.attempt % 3 === 0 && result.state !== "retry-limit" : attempt === 3;
-    if (!outcome.retry || limit) {
-      const waiting = { ...result, state: outcome.retry ? "retry-limit" : "waiting-for-parent",
-        reason: outcome.reason ?? "The parent keeps moving. Continue to try again." };
-      delete waiting.parentChanges;
-      if (outcome.parentChanges) waiting.parentChanges = outcome.parentChanges;
-      await save(record, waiting);
-      return waiting;
+  // The caller can repeat checks, but a review covers one commit.
+  if (reviewedTip && result.childTip !== reviewedTip) return result;
+  if (checks && ["needs-verification", "verification-failed"].includes(result.state)) {
+    if (result.reviewRequired && !reviewedTip) return result;
+    result = await verify(record, checkout, checks, reviewedTip);
+  }
+  if (!verified(result)) return result;
+  const outcome = await locked(record.parentFolder, "parent", () => fastForward(record, checkout));
+  if (outcome.result) return outcome.result;
+  if (outcome.head) return complete(record, outcome.head);
+  const waiting = { ...result, state: "waiting-for-parent", reason: outcome.reason };
+  delete waiting.parentChanges;
+  await save(record, waiting);
+  return waiting;
+}
+
+// The state of an unfinished rebase or stash restore is part of recovery.
+// Only a verified operation can switch to retrying or retry-limit.
+async function scheduleRetry(record, retries, reason, reviewedTip, fresh) {
+  const limit = retries >= retryLimit;
+  const pending = { ...record.operation, retries: limit ? retries : retries + 1 };
+  if (reviewedTip) pending.reviewRequired = true;
+  if (verified(pending)) {
+    if (fresh) pending.freshChecks = true;
+    pending.state = limit ? "retry-limit" : "retrying";
+    pending.reason = reason;
+    delete pending.parentChanges;
+  }
+  if (limit) {
+    pending.reason = `Stopped after ${retryLimit} retries. ${reason}`;
+    if (pending.state !== "retry-limit") pending.retryLimit = true;
+  }
+  await save(record, pending);
+  if (limit) return { ...pending, state: "retry-limit" };
+}
+
+async function readRelationship(action, input) {
+  const reconnect = action === "roll-up" || action === "continue" || (action === "compare" && input.rollUp);
+  for (let retries = 0; ; retries++) {
+    try {
+      return { ...await relationship(), retries };
+    } catch (error) {
+      if (!reconnect || error.kind !== "disconnected") throw error;
+      if (retries === retryLimit) throw new Error(`Core unavailable after ${retryLimit} retries.`);
+      await wait();
     }
-    result = await prepare(record, checkout, { id: randomUUID(), action: "roll-up", attempt: result.attempt + 1 });
   }
 }
 
@@ -1031,49 +1081,118 @@ export async function integrate(action, input, helpers) {
   if (checks !== undefined && (!Array.isArray(checks) || !checks.length ||
     checks.some(args => !Array.isArray(args) || !args[0] || args.some(arg => typeof arg !== "string"))))
     throw new Error("Supply one or more checks as argument arrays.");
-  const { record, value } = await relationship();
+  let { record, value, retries } = await readRelationship(action, input);
   if (checkoutIdentity(record.folder) !== record.identity) throw new Error("The child worktree changed.");
   if (action === "compare") {
     if (ownedRebase(record))
       return compare(record, { parentTip: parentHead(record, checkout), childTip: record.operation.originalTip }, value);
     return compare(record, tips(record, checkout), value);
   }
-  return locked(record.folder, "child", async () => {
-    current(record, (await core("doc.get", { name })).value);
+  const initial = record.operation;
+  const rolling = action === "roll-up" && !initial ||
+    action === "continue" && initial?.action === "roll-up" && input.operation === initial.id;
+  const exhausted = initial?.state === "retry-limit" || initial?.retryLimit;
+  // Time spent reconnecting before the first read also consumes the
+  // budget. The saved count can already be at 50 after an interruption.
+  if (!exhausted) retries = Math.min(retryLimit, retries + (initial?.retries ?? 0));
+  let failed, fresh = rolling && verified(initial) && !!(checks || initial.freshChecks);
+  if (input.rebaseOnly && (action !== "continue" || checks || !["stopped", "rebasing"].includes(initial?.state)))
+    throw new Error("The rebase state changed. Compare again.");
+  if (reviewedTip !== undefined && (action !== "continue" || !checks ||
+      !oid.test(reviewedTip) || reviewedTip !== initial?.childTip))
+    throw new Error("Continue with checks and the exact child commit you reviewed. Compare again.");
+  if ((input.restored !== undefined || input.restoreTip !== undefined) && !initial?.parentStash)
+    throw new Error("There is no parent stash to restore. Compare again.");
+
+  const attempt = async () => {
     const op = record.operation;
+    if (failed) {
+      const result = { ...failed, retries };
+      await save(record, result);
+      return result;
+    }
     if (action === "archive" || action === "reopen") return lifecycle(record, checkout, action, input);
     if (record.archived) throw new Error(`Reopen ${record.branch} before integrating it.`);
-    if (input.allowDirtyParent !== undefined && (action !== "continue" || !verified(op) ||
-        op.state !== "waiting-for-parent" || !uuid.test(input.allowDirtyParent) ||
-        input.allowDirtyParent !== op.parentChanges?.id))
-      throw new Error("Compare again and confirm the current parent changes.");
-    if (input.rebaseOnly && (action !== "continue" || checks || !["stopped", "rebasing"].includes(op?.state)))
-      throw new Error("The rebase state changed. Compare again.");
-    if (reviewedTip !== undefined && (action !== "continue" || !checks ||
-        !oid.test(reviewedTip) || reviewedTip !== op?.childTip))
-      throw new Error("Continue with checks and the exact child commit you reviewed. Compare again.");
-    if ((input.restored !== undefined || input.restoreTip !== undefined) && !op?.parentStash)
-      throw new Error("There is no parent stash to restore. Compare again.");
     if (op?.parentStash) {
       if (action === "abort") throw new Error("Restore the pending parent changes before aborting.");
-      if (action !== "continue") return { state: "in-progress", operation: op };
-      if (input.operation !== op.id || checks)
+      if (initial?.parentStash && action !== "continue") return { state: "in-progress", operation: op };
+      if (initial?.parentStash && (input.operation !== op.id || checks))
         throw new Error("Resume only the parent restore with the current operation ID and no checks.");
       return locked(record.parentFolder, "parent", () =>
         locked(record.commonDir, "stash", () => restoreParent(record, checkout, input)));
     }
+    if (!verified(op) || op.id !== initial?.id) fresh = false;
     if (verified(op)) {
       const { parentTip } = tips(record, checkout);
       if (ancestor(record.folder, op.childTip, parentTip)) return complete(record, parentTip);
+      // Invalidate prior success before even checking the child index.
+      // If the parent moved, the rebase will require its own verification.
+      if (fresh && parentTip === op.parentTip) {
+        const next = { ...op, state: "needs-verification" };
+        if (reviewedTip) next.reviewRequired = true;
+        delete next.checks;
+        delete next.freshChecks;
+        delete next.reason;
+        delete next.parentChanges;
+        await save(record, next);
+        fresh = false;
+      }
     }
     let result;
-    if (action === "continue" || action === "abort") {
-      if (!op || !op.id || input.operation !== op.id) throw new Error("Supply the current operation ID from compare.");
+    if (action === "continue" || action === "abort" || (rolling && op)) {
+      if (!rolling && (!op || input.operation !== op.id)) throw new Error("Supply the current operation ID from compare.");
       result = await resume(record, checkout, action);
     } else {
       if (op) return { state: "in-progress", operation: op };
-      result = await prepare(record, checkout, { id: randomUUID(), action, attempt: 1 });
+      result = await prepare(record, checkout, { id: randomUUID(), action, attempt: 1, ...(rolling && { retries }) });
     }
     return finish(record, checkout, result, input);
-  });
+  };
+
+  let proposed;
+  for (;;) {
+    try {
+      const result = await locked(record.folder, "child", async () => {
+        // Check the exact record after every wait. An abort, another
+        // continuation or a replaced checkout invalidates our claim.
+        const { value } = await core("doc.get", { name });
+        if (proposed && isDeepStrictEqual(value.forks?.[record.id]?.operation, proposed.operation)) {
+          // Acknowledging a counter update doesn't finish the requested
+          // review or verification, even if the old state was a pause.
+          const countOnly = isDeepStrictEqual(proposed.operation,
+            { ...record.operation, retries: proposed.operation?.retries });
+          record = current(proposed, value);
+          if (!record.operation) return record.lastRollUp;
+          if (!countOnly && ["verification-failed", "stopped", "parent-conflicts", "waiting-for-parent", "retry-limit"]
+            .includes(record.operation.state)) return record.operation;
+        }
+        proposed = undefined;
+        current(record, value);
+        if (checkoutIdentity(record.folder) !== record.identity) throw new Error("The child worktree changed.");
+        const op = record.operation;
+        if (rolling && op && (op.retries !== retries || op.state === "retry-limit" || op.retryLimit)) {
+          const next = { ...op, retries };
+          if (op.state === "retry-limit") next.state = "verified";
+          delete next.retryLimit;
+          await save(record, next);
+        }
+        try {
+          return await attempt();
+        } catch (error) {
+          if (error.failed) failed = error.failed;
+          if (!rolling || !(error instanceof Retry) || !record.operation) throw error;
+          return scheduleRetry(record, retries, error.message, reviewedTip, fresh && record.operation.id === initial.id);
+        }
+      });
+      if (result) return result;
+    } catch (error) {
+      // No child lock or no connection: keep the count locally until Core
+      // accepts a write. Never wait with a checkout or stash locked.
+      if (!rolling || !(error instanceof Retry || error.kind === "disconnected")) throw error;
+      if (retries >= retryLimit) throw new Error(`Stopped after ${retryLimit} retries. ${error.message}`);
+      if (error.proposed) proposed = error.proposed;
+    }
+    retries++;
+    await wait();
+  }
 }

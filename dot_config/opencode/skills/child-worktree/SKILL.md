@@ -51,8 +51,10 @@ Stop here for a creation request.
 ## Inspect both sides
 
 1. Read the assignment, project instructions and relevant test commands. Run
-   `herdr-app-child-worktree compare`. If the helper, Core or registration is
-   unavailable, stop and explain the error. Require `supportsReviewedTip: true`
+   `herdr-app-child-worktree compare`. For a roll-up use
+   `herdr-app-child-worktree compare '{"rollUp":true}'` so the helper can
+   wait for Core to reconnect. If the command fails, explain the error.
+   Require `supportsReviewedTip: true`
    in the comparison before any change. If absent, stop and request an updated
    helper and `child-worktree.mjs` on the owning machine. Never substitute raw
    Git integration.
@@ -80,7 +82,16 @@ Start without checks so you can review the combined code first:
 - **Update from parent**: `herdr-app-child-worktree update`. Rebase and verify
   inside the child. Never continue a `roll-up` for an update request.
 - **Roll up to parent**: `herdr-app-child-worktree roll-up`. This authorizes
-  the helper to fast-forward the recorded parent after verification.
+  the helper to fast-forward the recorded parent after verification and
+  temporarily stash and restore local edits when needed. Do not ask for
+  separate permission for these steps. Follow the operation through automatic
+  retries and new reviews in this session.
+
+The helper releases its locks and waits ten seconds between retries. Give
+roll-up and continue commands time to finish. If a command goes into the
+background, wait for its result. Do not start a second copy. `retrying`
+in `compare` shows a scheduled attempt. After an interruption, confirm the
+previous helper has stopped before resuming the saved operation.
 
 Read the JSON `state` even on exit code zero. If `compare` already shows an
 operation or the helper returns `in-progress`, inspect it before acting. Resume
@@ -140,24 +151,23 @@ Replace the example check and both placeholders:
 herdr-app-child-worktree continue '{"operation":"<id>","reviewedTip":"<operation.childTip>","checks":[["npm","test"]]}'
 ```
 
-This can complete a roll-up immediately. If a sibling advanced the parent,
-review the new combined commit and use the new ID and tip before testing again.
-After three attempts, pause. Never remove `reviewedTip` to get past a pause.
+This can complete a roll-up immediately. If the parent advances, the helper
+can return `needs-verification` with a new operation ID and tip. Run `compare`,
+review the new combined commit and repeat the reviewed `continue` with its
+new ID and tip automatically. Handle `stopped` as above. Repeat until the
+roll-up finishes, needs a decision, fails verification or reaches `retry-limit`.
+Never drop `reviewedTip` or reuse the old review for a new commit.
 
 ## Local changes in the parent
 
-On `waiting-for-parent` with `parentChanges`, show its tracked paths and
-staging status and its untracked paths. Use the question tool to offer
-**Wait** first and **Roll up anyway**. If `parentChanges.stash` is true,
-explain that the helper will temporarily stash the parent's edits and
-untracked files, fast-forward and restore them. Conflicts may need resolution
-in the parent. Otherwise the helper leaves the local files in place.
+Keep going when the parent has local edits. The helper leaves unrelated
+changes in place. If paths overlap, it saves the parent's staged, unstaged
+and untracked work, fast-forwards and restores the work with its staging.
+Never run stash commands yourself.
 
-Only on explicit approval, repeat the reviewed `continue` with the same
-checks and `"allowDirtyParent":"<parentChanges.id>"`. Compare first on
-resume. Confirm the current operation, reviewed tip and file list. Approval
-applies once. Ask again for a new ID. On Wait or no answer, leave the
-operation pending. Never bypass another reason for waiting.
+An older operation may show `waiting-for-parent` with `parentChanges`.
+For the requested roll-up, compare again and resume with the reviewed tip
+and checks. The helper rechecks the current paths automatically.
 
 ## Restore parent changes
 
@@ -197,11 +207,15 @@ needs attention. Leave the branch at its current commit.
   parent unchanged. Retry checks only after addressing the cause. If a fix
   needs a new commit, keep that decision separate and review the new commit
   in a fresh operation.
-- Other `waiting-for-parent` reasons or `retry-limit`: report the reason and pause. On a
-  request to resume, compare again. For `verified` after a disconnect, also
+- `retry-limit`: report the last reason and stop. Only an explicit resume
+  request starts another set of 50 retries. Check `operation.retryLimit`
+  before resuming a rebase or parent restore after an interruption.
+- Other `waiting-for-parent` reasons: report the reason and pause. On a
+  request to resume, compare again. For `verified` or `retrying` after a disconnect, also
   check whether the parent already contains the result. Resume a pending
   roll-up with the reviewed tip and checks. Never replay a completed roll-up.
-- On errors or lost replies, compare before retrying. Check `lastUpdate`,
+- On errors or lost replies, compare before retrying. If the user aborted
+  or the operation disappeared, do not restart it. Check `lastUpdate`,
   `lastRollUp`, the live tips and any `recoveryRef`. Never reset to that ref.
   Only on an explicit abort request, explain any conflict resolutions at risk
   and use `herdr-app-child-worktree abort '{"operation":"<id>"}'`.
@@ -210,8 +224,7 @@ needs attention. Leave the branch at its current commit.
   checks run, unresolved gaps and conflicts resolved. Distinguish work already
   present from checks run this time.
 
-Do not create a separate commit without authorization. Only the helper may
-stash during an approved dirty parent roll-up. Never push, force-update,
+Do not create a separate commit without authorization. Never push, force-update,
 archive or remove a worktree as part of integration. Keep it open. The
 separate `/rebase` command still requires confirmation.
 

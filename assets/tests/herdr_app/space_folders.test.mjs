@@ -531,6 +531,11 @@ test("child rows keep progress details on hover and use the Agents spinner and b
   }
   space.status = "working";
   assert.equal(render().attrs.spin[0], 900);
+  child.operation = { state: "retrying", retries: 17, reason: "The parent advanced." };
+  assert.equal(render().attrs.spin[0], 900);
+  assert.match(app.view.ordered()[0].worktreeTip, /Roll-up retry 17\/50\nThe parent advanced/);
+  child.operation = { state: "retry-limit", retries: 50 };
+  assert.deepEqual(render().nodes, ["!"]);
   space.status = "blocked";
   assert.deepEqual(render().nodes, ["!"]);
   space.status = "idle";
