@@ -43,7 +43,6 @@ pacman = [
   "neomutt",
   "neovim",
   "ninja",
-  "niri",
   "notmuch",
   "notmuch-runtime",
   "noto-fonts-emoji",
