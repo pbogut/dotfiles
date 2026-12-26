@@ -416,10 +416,14 @@ process, its terminal, tab and marked project. Keep the parent conversation
 open in just one Herdr App terminal. The OpenCode service and the terminal
 must use the same owning Core and user account.
 
-After setup succeeds, `oc-task` opens a new session in the child with the
-requesting agent and session permission rules. The `herdr-subject` extension
-confirms the selected session before the helper queues the task. Approve
-permissions or answer questions in that tab.
+After setup succeeds, `oc-task` opens a new session with the agent, model,
+reasoning level and permission rules you had when you delegated. A parent
+using `medium` gives its child `medium` even if your default is `xhigh`.
+Ask for a different setting explicitly, for example "Use high reasoning in
+the child." Retries keep the original choices.
+
+The `herdr-subject` extension confirms the selected session before the helper
+queues the task. Approve permissions or answer questions in that tab.
 `sent` means OpenCode accepted the message. Check the session for results.
 The short purpose appears in the sidebar tooltip. The task and context stay
 in a private file under `$XDG_STATE_HOME/herdr-app/assignments` until delivery

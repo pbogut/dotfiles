@@ -26,6 +26,15 @@ beside it. Use the complete branch returned by `inspect`. If the name
 collides or exceeds a filesystem limit, preview a different short suffix.
 Leave Docker setup to project scripts.
 
+For an assignment, the helper reads this session's agent, model, reasoning
+variant and permission rules when you delegate. Omit `agent`, `model` and
+`variant` unless the user explicitly requests a change. Set only the fields
+they specify. For example, for "use high reasoning in the child", add
+`"variant":"high"` to the JSON. Use a primary agent ID for `agent` and
+`providerID/modelID` for `model`. Check available models and variants with
+`tools.opencode.models` before overriding either. Keep overrides out of the
+task text. If a choice is unavailable, report it and stop.
+
 When the user asks to delegate work, send the assignment once as JSON on
 stdin. Use the `branch` and full `head` from inspect. Keep the purpose short
 and suitable for display. Include only relevant context, no secrets. Use a

@@ -41,27 +41,56 @@ export function sourceProject(session, folder, layout, terminals) {
   return { parentSpace: space.id, parentProject: space.folder.replace(/\/+$/, ""), terminal: address };
 }
 
+function assignmentPolicy(session, input) {
+  const { agent = session.agent, variant = session.model?.variant ?? "default" } = input;
+  const location = `?location[directory]=${encodeURIComponent(session.location.directory)}`;
+  if (!agent || (agent !== session.agent &&
+      !api(`/api/agent${location}`).some(a => a.id === agent && a.mode !== "subagent")))
+    throw new Error("Choose an available primary OpenCode agent for the assignment.");
+
+  let model = session.model;
+  if (input.model !== undefined || input.variant !== undefined) {
+    const name = input.model ?? `${model?.providerID}/${model?.id}`;
+    model = api(`/api/model${location}`).find(m => `${m.providerID}/${m.id}` === name);
+    if (!model || (variant !== "default" && !model.variants?.some(v => v.id === variant)))
+      throw new Error("Choose an available OpenCode model and reasoning variant for the assignment.");
+  }
+  if (!model) throw new Error("Select an OpenCode model in the parent session before delegating.");
+  return { agent, model: { providerID: model.providerID, id: model.id, variant }, permissions: session.permissions };
+}
+
 export async function delegate(input, parent, prepare, verifyReceipt) {
-  const { name: suffix, purpose, task = "", context = "", head, parentBranch } = input;
+  const { name: suffix, purpose, task = "", context = "", head, parentBranch, agent, model, variant } = input;
   const source = process.env.OPENCODE_SESSION_ID;
   if (![task, purpose, context].every(s => typeof s === "string") || (!task.trim() && (task || context)) ||
       !purpose.trim() || purpose.length > 160 || /[\r\n]/.test(purpose))
     throw new Error("Supply a short purpose and, for delegation, the task and optional context.");
-  const content = JSON.stringify({ task, purpose, context });
+  if ([agent, model, variant].some(v => v !== undefined && (!task || typeof v !== "string" || !v.trim())))
+    throw new Error("Agent, model and variant overrides require a task and nonempty names.");
+  // Only explicit choices identify the request. A retry can come after the
+  // parent has switched models and must still find its original assignment.
+  const content = JSON.stringify({ task, purpose, context, agent, model, variant });
   if (Buffer.byteLength(content) > 16000) throw new Error("Shorten the assignment to 16 KB.");
   const digest = hash(content);
   const [{ value: layout }, { terminals }] = await Promise.all([
     core("doc.get", { name: "herdr-app" }), core("terminal.list", {}),
   ]);
   const { parentSpace, parentProject, terminal } = sourceProject(source, parent.folder, layout, terminals);
-  const session = api(`/api/session/${encodeURIComponent(source)}`);
-  if (session.id !== source || session.agent === "plan" || session.parentID ||
+  const path = `/api/session/${encodeURIComponent(source)}`;
+  const session = api(path);
+  // OpenCode can resolve an implicit selection only when the turn starts.
+  // Never borrow a previous turn's settings or use an override to leave Plan.
+  if (session.time?.busy > (session.time?.idle ?? 0) && (!session.agent || !session.model)) {
+    const [turn] = api(`${path}/message?type=assistant&order=desc&limit=1`);
+    if (turn?.time.created >= session.time.busy) {
+      session.agent ??= turn.agent;
+      session.model ??= turn.model;
+    }
+  }
+  if (session.id !== source || !session.agent || session.agent === "plan" || session.parentID ||
       realpathSync(session.location.directory) !== parent.folder)
     throw new Error("Delegate from the parent project's root session outside Plan mode.");
-  // Session-specific rules can contain paths and shell patterns. Keep them
-  // with the private task until the new session has inherited them.
-  const policy = { agent: session.agent, permissions: session.permissions };
-  const text = JSON.stringify({ task, purpose, context, policy });
+  let text;
   let result;
   await change(value => {
     if (!value.projects?.[parentSpace] || value.suspended?.[parentSpace])
@@ -79,6 +108,8 @@ export async function delegate(input, parent, prepare, verifyReceipt) {
     }
     if (head !== parent.head || parentBranch !== parent.branch)
       throw new Error("The parent changed. Preview the destination again.");
+    // Keep the selected model and session permission rules with the private task.
+    text ??= JSON.stringify({ task, purpose, context, policy: task ? assignmentPolicy(session, input) : undefined });
     const record = prepare({ parent, name: suffix });
     result = { ...record, parentSpace, parentProject, purpose,
       assignment: { source, terminal, digest, fileHash: hash(text), task: !!task, state: "queued" } };
@@ -138,6 +169,7 @@ function sessionPolicy(job) {
 
 function samePolicy(session, policy) {
   return (!policy.agent || session.agent === policy.agent) &&
+    (!policy.model || isDeepStrictEqual(session.model, policy.model)) &&
     isDeepStrictEqual(session.permissions ?? [], policy.permissions ?? []);
 }
 
@@ -149,7 +181,7 @@ export async function launch(request, comparison) {
   const assignment = request.action === "assignment";
   const key = assignment ? "assignment" : "integration";
   if (!assignment && !["update", "roll-up"].includes(request.action)) throw new Error("Unknown child worktree action.");
-  const job = await change(async value => {
+  const { job, retry } = await change(async value => {
     const record = target(value, term, process.cwd());
     if (!assignment) requireLeaf(value, record);
     validRequest(record, request, comparison);
@@ -172,15 +204,19 @@ export async function launch(request, comparison) {
     const job = { ...(assignment ? previous : {}), ...request, state: "starting",
       owner: terminal, tab: term.labels["herdr.tab"], session, message };
     record[key] = job;
-    return job;
+    return { job, retry };
   });
   const title = { assignment: "Child worktree", update: "Update from parent", "roll-up": "Roll up to parent" };
   const policy = sessionPolicy(job);
   const session = api("/api/session", { id: job.session, title: title[job.action],
     location: { directory: process.cwd() }, metadata: { herdrChild: job.child }, ...policy });
   if (session.id !== job.session || session.location?.directory !== process.cwd() ||
-      session.metadata?.herdrChild !== job.child || session.parentID || !samePolicy(session, policy))
+      session.metadata?.herdrChild !== job.child || session.parentID)
     throw new Error("The OpenCode session belongs to another project.");
+  // A retry can reopen a session the user changed after accepting the task.
+  // Let deliver check the original message ID before requiring the saved policy.
+  if (!(assignment && retry) && !samePolicy(session, policy))
+    throw new Error("The OpenCode session agent, model or permissions changed.");
   await core("terminal.label", { terminal, labels: { "pbogut.oc.handoff": job.session } });
   return job.session;
 }
@@ -252,16 +288,17 @@ export async function deliver(sessionID, compare) {
       session.id !== sessionID || session.parentID || session.time?.archived)
     throw new Error("The OpenCode session moved.");
   if (![...inbox, ...first].some(m => m.id === id)) {
-    if (inbox.length || first.length || session.time?.busy) {
+    const policyChanged = !samePolicy(session, policy);
+    if (inbox.length || first.length || session.time?.busy || (key === "assignment" && policyChanged)) {
       await change(value => {
         const live = value.forks?.[record.id]?.[key];
         if (live?.session !== sessionID || live.state === "sent") return;
         live.state = "occupied";
         return live;
       });
-      throw new Error("This session is already in use. Close the tab and retry in a fresh session.");
+      throw new Error("This session changed or is already in use. Close the tab and retry in a fresh session.");
     }
-    if (!samePolicy(session, policy)) throw new Error("The OpenCode session agent or permissions changed.");
+    if (policyChanged) throw new Error("The OpenCode session agent or permissions changed.");
     // Looking up the OpenCode session takes several requests. A different
     // terminal may have reserved a child or archived this worktree meanwhile.
     const [active, latest] = await Promise.all([verify(), core("doc.get", { name })]);

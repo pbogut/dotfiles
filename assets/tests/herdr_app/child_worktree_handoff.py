@@ -21,7 +21,8 @@ class PermissionRequest(BaseHTTPRequestHandler):
     """Local provider. Its only response is a shell call that must require permission."""
 
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.requests.append((request["model"], request.get("reasoning_effort")))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -77,7 +78,14 @@ if (action === "api") {
     log({ prompt: { ...body, sessionID: JSON.parse(result).data.sessionID }, cwd: process.cwd() });
     if (existsSync(root + "/drop")) process.exit(1);
   } else assert.equal(method, "get");
-  process.stdout.write(result);
+  if (path === "/api/session/" + process.env.OPENCODE_SESSION_ID && existsSync(root + "/implicit")) {
+    // The running assistant message carries the effective agent and model.
+    const response = JSON.parse(result);
+    delete response.data.agent;
+    delete response.data.model;
+    if (readFileSync(root + "/implicit", "utf8") === "idle") response.data.time.idle = Date.now();
+    process.stdout.write(JSON.stringify(response));
+  } else process.stdout.write(result);
 } else {
   assert.equal(action, "--session");
   assert.equal(path, undefined);
@@ -151,18 +159,21 @@ def main(root):
     viewer["DISPLAY"] = ":" + display.stdout.readline().strip()
     process = server = None
     provider = ThreadingHTTPServer(("127.0.0.1", 0), PermissionRequest)
+    provider.requests = []
     threading.Thread(target=provider.serve_forever, daemon=True).start()
     try:
         config = Path(host["XDG_CONFIG_HOME"]) / "opencode"
         config.mkdir()
+        variants = [{"id": level, "body": {"reasoning_effort": level}} for level in ("medium", "high", "xhigh")]
         (config / "opencode.jsonc").write_text(json.dumps({
             "default_agent": "plan",
-            "model": "fixture/test", "permissions": [{"action": "shell", "resource": "*", "effect": "ask"}],
-            "providers": {"fixture": {
-                "name": "Fixture", "env": ["TEST_KEY"], "package": "@opencode/ai/providers/openai-compatible",
+            "agents": {"build": {"model": "fixture/other#xhigh"}, "reviewer": {"mode": "primary"}},
+            "model": "fixture/other#xhigh", "permissions": [{"action": "shell", "resource": "*", "effect": "ask"}],
+            "providers": {key: {
+                "name": key, "env": ["TEST_KEY"], "package": "@opencode/ai/providers/openai-compatible",
                 "settings": {"baseURL": f"http://127.0.0.1:{provider.server_port}/v1"},
-                "models": {"test": {"name": "Test"}},
-            }},
+                "models": {name: {"name": name, "variants": variants}},
+            } for key, name in (("fixture", "other"), ("project", "test"))},
         }))
         binary, password = shutil.which("opencode"), secrets.token_urlsafe(32)
         server = subprocess.Popen([binary, "serve", "--hostname", "127.0.0.1", "--port", "0"],
@@ -173,12 +184,18 @@ def main(root):
         (home / "server").write_text(json.dumps(dict(binary=binary, url=url, password=password)))
         policy = [{"action": "shell", "resource": "*", "effect": "ask"},
                   {"action": "edit", "resource": "*", "effect": "deny"}]
-        source_session = dict(id="ses_parent", agent="build", permissions=policy, location=dict(directory=str(parent)))
+        model = dict(providerID="project", id="test", variant="medium")
+        source_session = dict(id="ses_parent", agent="build", model=model, permissions=policy,
+                              location=dict(directory=str(parent)))
         call({**host, "OPENCODE_PASSWORD": password}, binary, "--server", url, "api", "post", "/api/session",
              "--data", json.dumps(source_session))
 
         def session_info(session):
             return json.loads(call(host, "opencode", "api", "get", f"/api/session/{session}"))["data"]
+
+        def change_reasoning(session, variant):
+            call({**host, "OPENCODE_PASSWORD": password}, binary, "--server", url, "api", "post",
+                 f"/api/session/{session}/model", "--data", json.dumps({"model": {**model, "variant": variant}}))
 
         def permissions(session):
             return json.loads(call(host, "opencode", "api", "get", f"/api/session/{session}/permission"))["data"]
@@ -206,6 +223,8 @@ def main(root):
                         context="Check discounts")
             assert delegate(task, "ses_other").returncode
             assert delegate({**task, "head": "0"*40}).returncode
+            for override in ({"agent": "missing"}, {"model": "fixture/missing"}, {"variant": "missing"}):
+                assert delegate({**task, **override}).returncode
             assert not document().get("pendingForks")
             empty = {k: v for k, v in task.items() if k not in ("task", "context")}
             empty.update(name="empty", purpose="Explore taxes")
@@ -222,12 +241,16 @@ def main(root):
             assignments = Path(host["XDG_STATE_HOME"]) / "herdr-app/assignments"
             assert [path.name for path in assignments.iterdir()] == [request["id"]]
             assert delegate({**task, "task": "Different work"}).returncode
+            assert delegate({**task, "variant": "high"}).returncode
             wait((home / "failure").exists, "Setup failed on the remote checkout")
             assert "setup" in tabs(child) and not prompts() and ui("status")["space"] == focus
             setup = next(t for t in space(child)["tabs"] if t["name"] == "setup")["terminals"][0]["terminal"]
             wait(lambda: json.loads(call(viewer, "hc", "get", setup, "--json"))["labels"].get("pbogut.setup.state")
                  == "failed", "Core has reported the failed setup")
             assert task["task"] not in json.dumps(document())
+            # Changing the parent after delegation must not change the queued assignment or its retries.
+            change_reasoning("ses_parent", "xhigh")
+            assert json.loads(delegate(task).stdout)["id"] == request["id"]
             (home / "retry").touch()
             (home / "drop").touch()
             ui("do", "space.select", "--id", space(child)["id"])
@@ -241,11 +264,14 @@ def main(root):
             assert pending[0]["action"] == "shell" and pending[0]["resources"] == ["touch marker"]
             session = session_info(visible["visible"])
             assert session["permissions"] == policy and session["agent"] == "build"
+            assert session.get("model") == model, session.get("model")
+            assert ("test", "medium") in provider.requests, provider.requests
             wait(lambda: document()["forks"][request["id"]]["assignment"]["state"] == "failed",
                  "A lost reply is visible and recoverable")
             assert {"shell", "oc-task"} <= set(tabs(child))
             (home / "drop").unlink()
-            # Recover a lost reply using the same session and message IDs.
+            # Recover a lost reply even if the user has since changed the child's model.
+            change_reasoning(visible["visible"], "xhigh")
             call(host, "hc", "send", visible["terminal"], "quit")
             wait(lambda: "oc-task" not in tabs(child), "Interrupted session closed")
             ui("do", "pbogut-tabs.new-child-worktree@" + source)
@@ -254,6 +280,7 @@ def main(root):
             call(viewer, "xdotool", "key", "Return")
             wait(lambda: document()["forks"][request["id"]]["assignment"]["state"] == "sent", "Delivery reconciled")
             assert events()[-1]["visible"] == visible["visible"] and len(prompts()) == 1
+            assert session_info(visible["visible"])["model"]["variant"] == "xhigh"
             assert not list((Path(host["XDG_STATE_HOME"]) / "herdr-app/assignments").iterdir())
             assert json.loads(delegate(task).stdout)["state"] == "sent"
             target = space(child)["id"]
@@ -288,7 +315,8 @@ def main(root):
             # The user typed in the new conversation before the handoff.
             # Leave their inbox alone and recover into a fresh session.
             (home / "occupy").touch()
-            occupied = json.loads(delegate({**task, "name": "other"}).stdout)
+            override = {**task, "name": "other", "agent": "reviewer", "model": "fixture/other"}
+            occupied = json.loads(delegate(override).stdout)
             other = Path(occupied["folder"])
             wait(lambda: document().get("forks", {}).get(occupied["id"], {}).get("assignment", {}).get("state")
                  == "occupied", "The handoff stopped for an unrelated message")
@@ -301,6 +329,9 @@ def main(root):
             ui("do", "pbogut-tabs.project@" + quote(json.dumps(reopen), safe=""))
             wait(lambda: len(prompts()) == 3, "Retry creates a clean conversation")
             assert prompts()[-1]["prompt"]["sessionID"] != first["visible"]
+            replacement = session_info(prompts()[-1]["prompt"]["sessionID"])
+            assert replacement["agent"] == "reviewer" and replacement["permissions"] == policy
+            assert replacement["model"] == dict(providerID="fixture", id="other", variant="xhigh")
             inbox = json.loads(call(host, "opencode", "api", "get", f"/api/session/{first['visible']}/inbox"))["data"]
             assert [item["payload"]["text"] for item in inbox] == ["Unrelated conversation"]
             # Delegate twice more from the actual child sessions, after waking
@@ -309,7 +340,15 @@ def main(root):
             source = child
             for name in ("round", "cents"):
                 nested = {**task, "name": name, "parentBranch": source.name, "task": f"Implement {name}"}
+                if name == "round":
+                    nested["variant"] = "high"
+                else:
+                    (home / "implicit").write_text("idle")
+                    assert delegate(nested, origin, source).returncode
+                    (home / "implicit").write_text("running")
+                before = len(provider.requests)
                 reply = delegate(nested, origin, source)
+                (home / "implicit").unlink(missing_ok=True)
                 assert reply.returncode == 0, reply.stderr
                 saved = json.loads(reply.stdout)
                 target = home / f"{source.name}--{name}"
@@ -327,6 +366,9 @@ def main(root):
                 origin = record["assignment"]["session"]
                 assert prompts()[-1]["cwd"] == str(target) and prompts()[-1]["prompt"]["sessionID"] == origin
                 assert nested["task"] in prompts()[-1]["prompt"]["text"]
+                session = session_info(origin)
+                assert session["agent"] == "build" and session["model"] == {**model, "variant": "high"}
+                wait(lambda: ("test", "high") in provider.requests[before:], f"Provider used high for {name}")
                 source = target
             helper = str(home / ".scripts/herdr-app-child-worktree")
             def invoke(action, **request):
@@ -370,7 +412,7 @@ def main(root):
             assert len(prompts()) == 7
             assert not any("unexpectedInput" in e for e in events())
             assert not ui("status")["errors"]
-            print("PASS: three remote delegation levels, collisions, archive and update guards, recovery and V2 permissions.")
+            print("PASS: nested delegation, agent and model overrides, reasoning, collisions, guards, recovery and permissions.")
     except Exception:
         print((root / "log").read_text()[-1500:])
         print(ui("status"), events(), tabs(child))
