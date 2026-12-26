@@ -136,7 +136,7 @@ cargo_git = [
   "https://github.com/pbogut/enrichmail.git",
   "https://github.com/pbogut/epub-normalize.git",
   "https://github.com/pbogut/omarchy-screensaver",
-  "https://github.com/pbogut/document-mcp.git",
+  "https://github.com/pbogut/project-mcp.git",
   "https://github.com/pbogut/vban-mini.git",
 ]
 cargo_nightly = [

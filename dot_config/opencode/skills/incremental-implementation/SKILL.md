@@ -20,11 +20,15 @@ Build in thin vertical slices. Implement one piece, test it, verify it, then exp
 
 ## Review policy
 
-Use the user's explicit review mode for this task, otherwise use `Review mode:`
-in the applicable project instructions, for example `Review mode: decisions`
-in `AGENTS.md`. Default to `autonomous`. Honor explicit review requests and
-required approval gates in every mode. Do not infer the mode from project size
-or from whether the agent can switch modes.
+Use the user's explicit review mode for this task first. Otherwise, call
+`config_get` on the `project` MCP server with `{"key":"review.mode"}`.
+Accept only `autonomous`, `decisions` or `manual` in the returned `value`.
+Default to `autonomous` if the key is absent, invalid or unavailable. Mention
+a failed lookup or invalid value so the user can correct it.
+
+This is a personal preference shared across worktrees. Never save a task
+override unless the user asks to make it the default for this repository.
+Honor explicit review requests and required approval gates in every mode.
 
 | Mode | After each verified increment |
 |---|---|

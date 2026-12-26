@@ -65,7 +65,7 @@ test now checks that path." Only claim a fix or check supported by evidence.
 
 ## Save and present
 
-Use the `document` MCP server in Plan or Build. On a default branch, confirm the
+Use the `project` MCP server in Plan or Build. On a default branch, confirm the
 session's task with `plan_read`. Use `plan_list` and `plan_select` to resume
 or name the task when needed. Other branches normally use one unnamed task.
 A report can exist without a plan. Never create a placeholder plan.

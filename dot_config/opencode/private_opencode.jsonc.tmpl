@@ -70,11 +70,11 @@
         "environment": {
           "OPENCODE_BROWSER_RUNTIME": "auto-update"
         }
+      },
+      "project": {
+        "type": "local",
+        "command": ["project-mcp"]
       }
-    },
-    "document": {
-      "type": "local",
-      "command": ["document-mcp"]
     },
     "savecraft": {
       "type": "remote",
@@ -86,7 +86,7 @@
     { "package": "@plannotator/opencode@latest", "options": { "workflow": "manual" } },
     "@slkiser/opencode-quota@latest",
     { "package": "file:///usr/lib/opencode-pocket/plugin" },
-    "github:pbogut/document-mcp#master::path:opencode",
+    "github:pbogut/project-mcp#master::path:opencode",
   ],
   "formatter": {
     // Adding a custom formatter enables the built-ins.
