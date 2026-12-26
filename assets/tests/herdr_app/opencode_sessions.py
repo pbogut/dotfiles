@@ -368,7 +368,8 @@ for await (const line of createInterface({ input: process.stdin })) {
             wait(lambda: not schedules(), "Visiting the returned space clears its bell")
             assert tabs() == running, "Unsnooze leaves running tabs alone"
             hook.write_text('pwd >> suspend.log\n')
-            palette("suspend space")
+            key("ctrl+g", "shift+z")
+            wait(lambda: "pbogut-spaces" in app("status")["overlays"], "Ctrl+G Z asks before suspending")
             call("herdr-app", "shot", str(root / "confirm-suspend.png"))
             key("c")
             wait(lambda: not json.loads(call("hc", "ls", "--json"))["terminals"], "Suspend in place")
@@ -399,7 +400,7 @@ for await (const line of createInterface({ input: process.stdin })) {
             wait(lambda: not rpc("doc.get", document)["value"].get("snoozes"), "Core clears the bell")
             assert [t["name"] for t in tabs()] == ["Suspended"]
             assert not tabs()[0]["terminals"] and len(launches()) == count + 2
-            palette("wake up space", dialog=False)
+            key("ctrl+g", "w")
             wait(lambda: len(launches()) == count + 4, "Only Wake up restarts the numbered slots")
             wait(restored_layout, "Wake up restores all tabs and their selection after expiry")
             assert not schedules()

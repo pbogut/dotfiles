@@ -459,7 +459,8 @@ exec node "$0.cjs" "$@"
             ui("do", "pbogut-tabs.remove-worktree@" + target)
             wait(lambda: "confirm" in ui("status")["overlays"], "Confirm removal of the local worktree and branch")
 
-        remove_prompt()
+        keys("ctrl+g", "shift+d")
+        wait(lambda: "confirm" in ui("status")["overlays"], "Ctrl+G D asks before removing the active worktree and branch")
         keys("Escape")
         assert tabs(scratch) == ["shell"] and scratch.exists() and not (repo / "cleanup.log").exists()
         if machine:

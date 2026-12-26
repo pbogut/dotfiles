@@ -173,8 +173,11 @@ test("prefix closes the native overlay before running each action", async () => 
     ["q", "tab.close", undefined], ["x", "pbogut-tabs.close-project", undefined],
     ["n", "pbogut-tabs.new-child-worktree", undefined],
     ["shift-n", "pbogut-tabs.new-sibling-worktree", undefined],
+    ["shift-d", "pbogut-tabs.remove-worktree", undefined],
     ["f", "pbogut-keys.folder-filter", undefined],
     ["shift-s", "pbogut-keys.snooze-current", undefined],
+    ["shift-z", "pbogut-tabs.suspend", undefined],
+    ["w", "pbogut-tabs.wake", undefined],
   ]) {
     const app = await fixture();
     app.key(key);
@@ -187,7 +190,7 @@ test("prefix closes the native overlay before running each action", async () => 
 test("removed prefix shortcuts do nothing, including navigation, copy, and numbers", async () => {
   const app = await fixture();
   for (const key of [
-    "y", "ctrl-y", "ctrl-k", "w", "ctrl-w", "b", "t", "ctrl-t",
+    "y", "ctrl-y", "ctrl-k", "d", "ctrl-w", "b", "t", "ctrl-t",
     "p", "]", "[", "ctrl-shift-d", "h", "j", "k", "l", "shift-x",
     "z", "shift-w", "shift-t", "?", "shift-/", "g", "ctrl-j",
     "tab", "shift-tab", "up", "down", "left", "right", "ctrl-c",

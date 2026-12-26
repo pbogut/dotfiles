@@ -328,11 +328,14 @@ export default class Shortcuts extends View {
         });
     }
     const t = theme();
+    const mode = props()?.mode,
+      sidebar = Object.hasOwn(pickers, mode),
+      space = mode === "spaces";
     const keycap = (key) =>
       h_flex()
         .h(22)
-        .min_w(22)
-        .px(5)
+        .min_w(sidebar ? 22 : 20)
+        .px(sidebar ? 5 : 3)
         .justify_center()
         .flex_shrink_0()
         .border_1()
@@ -342,9 +345,6 @@ export default class Shortcuts extends View {
         .text_color(t.accent)
         .text_size(12)
         .child(key);
-    const mode = props()?.mode,
-      sidebar = Object.hasOwn(pickers, mode),
-      space = mode === "spaces";
     const hint = (key, label) =>
       h_flex().gap(sidebar ? 6 : 4).flex_shrink_0().child(keycap(key)).child(div().child(label));
     const bar = h_flex()
@@ -403,17 +403,17 @@ export default class Shortcuts extends View {
           h_flex()
             .flex_1()
             .min_w(0)
-            .gap(8)
+            .gap(6)
             .overflow_hidden()
-            .child(hint("Ctrl+G", "send Ctrl+G"))
+            .child(hint("Ctrl+G", "send"))
             .child(hint("f", "folders"))
-            .child(hint("n", "new child"))
-            .child(hint("N", "new sibling"))
+            .child(hint("n/N", "child/sibling"))
+            .child(hint("D", "remove worktree + branch"))
             .child(hint("S", "snooze"))
-            .child(hint("v", "split right"))
-            .child(hint("s", "split down"))
-            .child(hint("c", "new tab"))
-            .child(hint("q", "close tab"))
+            .child(hint("Z", "suspend"))
+            .child(hint("w", "wake"))
+            .child(hint("v/s", "split →/↓"))
+            .child(hint("c/q", "tab +/−"))
             .child(hint("x", "close project")),
         ),
       )

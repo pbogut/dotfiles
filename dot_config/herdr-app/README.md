@@ -103,8 +103,11 @@ The controller shares `open-file.js` with `pbogut-links` the same way.
 | f | Open the shared folder filter |
 | v / s | Split right / down |
 | S (Shift+S) | Snooze the current space |
+| Z (Shift+Z) | Suspend the current space |
+| w | Wake up the current space |
 | n | [Create a child worktree](#create-a-child-worktree) in a new project space |
 | N (Shift+N) | New sibling under the current worktree's immediate parent |
+| D (Shift+D) | [Remove the current worktree and its local branch](#remove-a-worktree-and-branch) after confirmation |
 | x | Close project with teardown, or normally close an ordinary space |
 | Ctrl+G | Send Ctrl+G to the focused terminal |
 | Escape | Cancel |
