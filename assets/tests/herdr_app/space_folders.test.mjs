@@ -1064,7 +1064,17 @@ test("Use matching rules resets all local worktrees while retaining remote assig
     ["Compare with parent", "Update from parent", "Roll up to parent · feature/cart"]);
   popup.popup.choose(4);
   assert.equal(app.state.commands.at(-1).command, "pbogut-tabs.child-roll-up@linked");
+  const all = () => popup.popup.items().findIndex(item => item[0] === "Roll up all children");
+  assert.equal(all(), -1);
+  const nested = { space: "leaf", parentSpace: "linked" };
+  app.shared.set("pbogut.projects.forks", { child, nested });
+  popup.popup.choose(all());
+  assert.equal(app.state.commands.at(-1).command, "pbogut-tabs.child-roll-up-all@linked");
+  nested.archived = {};
+  assert.equal(all(), -1);
+  delete nested.archived;
   child.operation = { state: "waiting-for-parent" };
+  assert.equal(all(), -1);
   assert.deepEqual(Array.from(popup.popup.items().slice(3, 5), row => row[0]),
     ["Resume child worktree operation", "Abort child worktree operation"]);
   child.operation = { state: "parent-conflicts", parentStash: { oid: "stash" } };

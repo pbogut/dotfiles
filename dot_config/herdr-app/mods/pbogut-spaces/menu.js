@@ -213,7 +213,8 @@ export default class SpaceMenu {
         ? [["Remove worktree", "worktree", { space: id, action: "remove" }, "git-branch"]]
         : []),
     ];
-    const fork = Object.values(shared("pbogut.projects.forks") ?? {}).find(item => item.space === id);
+    const forks = Object.values(shared("pbogut.projects.forks") ?? {});
+    const fork = forks.find(item => item.space === id);
     const asleep = !!suspended()[id];
     const snoozed = isSnoozed(snoozes()[snoozeKey]);
     return [
@@ -240,6 +241,10 @@ export default class SpaceMenu {
       ] : []),
       ...(project && !fork?.archived && !fork?.operation && this.projectGit
         ? [["New child worktree", `pbogut-tabs.new-child-worktree@${id}`, {}, "git-branch"]]
+        : []),
+      ...(project && !asleep && !fork?.archived && !fork?.operation &&
+          forks.some(item => item.parentSpace === id && !item.archived)
+        ? [["Roll up all children", `pbogut-tabs.child-roll-up-all@${id}`, {}, "git-branch"]]
         : []),
       ...(project && this.projectLinked
         ? [["Remove worktree and branch", `pbogut-tabs.remove-worktree@${id}`, {}, "git-branch"]]

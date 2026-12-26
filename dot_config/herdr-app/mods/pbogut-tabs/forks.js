@@ -172,9 +172,38 @@ export function childSession(space, paths, record, action, focus) {
 
 export async function childAction(command, space, documents, available) {
   const [action, , operation, child] = command.split("@");
-  if (!space?.folder || !isProject(space, shared(fields.projects))) throw new Error("Select a child worktree.");
+  const batch = action === "child-roll-up-all";
+  if (!space?.folder || !isProject(space, shared(fields.projects)))
+    throw new Error(batch ? "Select a parent project." : "Select a child worktree.");
   const on = space.machine ?? null;
   const paths = await machinePaths(on, exec, { home: home(), appHome: appHome() });
+  if (batch) {
+    const request = await helper(paths, on, space.folder, "check-roll-up-all",
+      JSON.stringify({ space: bareId(space.id, on) }));
+    const live = spaces().find(s => s.id === space.id && s.folder === space.folder && (s.machine ?? null) === on);
+    if (!live || !isProject(live, shared(fields.projects)) || !available(live))
+      throw new Error("Open the parent project and wait for setup to finish.");
+    const token = encodeURIComponent(JSON.stringify(request));
+    if (!operation) {
+      openOverlay({
+        mod: "confirm", kind: "dialog", width: 540, height: 215,
+        props: {
+          title: "Roll up all children",
+          detail: `Review ${request.count} worktree${request.count === 1 ? "" : "s"} under ${request.branch}, children before their parents.\n` +
+            "Skip blocked worktrees. Archive integrated nested children and keep direct children active.",
+          command: { name: `pbogut-tabs.${action}@${space.id}@${token}` },
+        },
+      });
+      return;
+    }
+    if (operation !== token) throw new Error("The parent or child list changed. Confirm again.");
+    run("tab.new", {
+      name: "Roll up all children", space: live.id, folder: live.folder, focus: live.active,
+      argv: ["exec", "env", `HERDR_APP_HOME=${paths.appHome}`, `${paths.home}/.scripts/herdr-app-opencode`,
+        "--roll-up-all", JSON.stringify(request)],
+    });
+    return;
+  }
   const value = await documents.sync(on);
   const record = Object.values(value.forks ?? {}).find(f =>
     f.space === bareId(space.id, on) && f.folder === folderKey(space.folder));

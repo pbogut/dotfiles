@@ -45,6 +45,20 @@ fi
 exec node "$0.cjs" "$@"
 """)
         helper.chmod(0o700)
+        launcher = helper.parent / "herdr-app-opencode"
+        shutil.copyfile(ROOT / "dot_scripts/executable_herdr-app-opencode", launcher)
+        launcher.chmod(0o700)
+        env["PATH"] = f"{helper.parent}:{env['PATH']}"
+        reviewer = helper.parent / "opencode"
+        reviewer.write_text("""#!/bin/sh
+set -eu
+test "$1 $2 $3" = "run --agent build"
+check=$(herdr-app-child-worktree compare | jq -ce '
+    select(.operation.batch and .operation.state == "needs-verification") |
+    {operation: .operation.id, reviewedTip: .childTip, checks: [["test", "-f", "batch.txt"]]}')
+herdr-app-child-worktree verify-roll-up "$check" | jq -e '.state == "checks-passed"'
+""")
+        reviewer.chmod(0o700)
 
     def ui(*args):
         return app(viewer, *args)
@@ -437,6 +451,30 @@ exec node "$0.cjs" "$@"
              and row(grandchild).get("worktreeProgress") == "Archived",
              "Opening the archived project keeps its status and both links")
         assert not integrate("compare")["blockingChildren"]
+        # A dirty sibling sorts first. The remaining three levels should
+        # still reach the selected root, without stealing the leaf's focus.
+        lifecycle(grandchild, "reopen")
+        lifecycle(leaf, "reopen")
+        (leaf / "batch.txt").write_text("landed")
+        call(env, "git", "-C", str(leaf), "add", "batch.txt")
+        call(env, "git", "-C", str(leaf), "commit", "-m", "Batch")
+        ui("do", "space.select", "--id", space(leaf)["id"])
+        wait(lambda: space(leaf)["active"], "Select the leaf before requesting a parent batch")
+        ui("do", "pbogut-tabs.child-roll-up-all@" + reopened)
+        wait(lambda: "confirm" in ui("status")["overlays"], "Confirm recursive roll-up once")
+        keys("Return")
+        report = wait(lambda: next((t for t in space(parent)["tabs"] if t["name"] == "Roll up all children"),
+                                   None), "Open the summary tab in the selected parent")
+        terminal = report["terminals"][0]["terminal"]
+        summary = wait(lambda: (out if "Press Enter" in (out := call(viewer, "hc", "read", terminal)) else ""),
+                       "Finish the batch and leave the report open")
+        assert "3 rolled up, 0 already in parent, 1 skipped" in summary, summary
+        assert (parent / "batch.txt").read_text() == "landed"
+        assert (parent / "tax").read_text() == "incoming with workaround"
+        assert (sibling / "local").read_text() == "keep this" and space(leaf)["active"]
+        assert {f["name"] for f in records(env) if f.get("archived")} == {"round", "cents"}
+        call(viewer, "hc", "send", terminal, "")
+        wait(lambda: "Roll up all children" not in tabs(parent), "Dismiss the report")
         ui("do", "space.select", "--id", space(child)["id"])
         wait(lambda: space(child)["active"], "Return to the first child")
         # A fresh child can be removed without archiving. Keep the existing

@@ -198,6 +198,10 @@ async function main() {
     const { delegate } = await import(new URL("child-session.mjs", modules));
     return delegate(JSON.parse(readFileSync(0, "utf8")), inspect(), request => prepare(destination(request)), verifyReceipt);
   }
+  if (action === "check-roll-up-all" || action === "roll-up-all") {
+    const { rollUpAll } = await import(new URL("roll-up-all.mjs", modules));
+    return rollUpAll(action, JSON.parse(input), { checkout, verifyReceipt });
+  }
   const { integrate } = await import(new URL("child-worktree.mjs", modules));
   if (action === "launch" || action === "deliver") {
     const { launch, deliver, failedHandoff } = await import(new URL("child-session.mjs", modules));
@@ -209,7 +213,7 @@ async function main() {
       throw error;
     }
   }
-  if (!["compare", "update", "roll-up", "continue", "abort", "archive", "reopen",
+  if (!["compare", "update", "roll-up", "verify-roll-up", "continue", "abort", "archive", "reopen",
     "check-remove", "remove", "finish-remove"].includes(action))
     throw new Error("Unknown child worktree action.");
   return integrate(action, JSON.parse(input ?? "{}"), { checkout, checkoutIdentity, verifyCheckoutGone, worktrees, verifyReceipt });

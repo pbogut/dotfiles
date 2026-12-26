@@ -799,7 +799,7 @@ export default class Spaces extends View {
       mod: "pbogut-spaces",
       kind: "popup",
       width: child ? 360 : 240,
-      height: child ? 560 : 370,
+      height: child ? 590 : 400,
       props: { spaceMenu: { id: w.id, folderKey: this.folderKey(w), snoozeKey: snoozeKey(w) } },
     });
   }

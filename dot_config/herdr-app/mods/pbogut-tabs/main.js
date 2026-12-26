@@ -104,7 +104,7 @@ export default class NamedTabs extends View {
           if (id && id !== recent[0]) run("tab.select", { id });
           continue;
         }
-        if (/^child-(compare|update|roll-up|resume|abort|archive|reopen)(@|$)/.test(command)) {
+        if (/^child-(compare|update|roll-up|roll-up-all|resume|abort|archive|reopen)(@|$)/.test(command)) {
           const target = command.split("@")[1];
           const child = spaces().find(s => target === undefined ? s.active : s.id === target);
           cx.spawn(async () => {

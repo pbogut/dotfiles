@@ -19,7 +19,7 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 10_000));
 // Neither the command nor background programs started by its hooks inherit them.
 function run(cwd, argv, output, input) {
   const [command, ...args] = locks.length
-    ? ["sh", "-c", '(exec "$@") 3>&- 4>&- 5>&-; exit $?', "herdr", ...argv] : argv;
+    ? ["sh", "-c", '(exec "$@") 3>&- 4>&- 5>&- 6>&-; exit $?', "herdr", ...argv] : argv;
   return execFileSync(command, args, {
     cwd, encoding: "utf8", input, stdio: [input ? "pipe" : "ignore", output, output, ...locks], maxBuffer: 32 * 1024 * 1024,
   });
@@ -33,7 +33,7 @@ function gitDir(folder) {
   return git(folder, "rev-parse", "--absolute-git-dir");
 }
 
-async function locked(folder, role, run) {
+export async function locked(folder, role, run) {
   const fd = openSync(join(gitDir(folder), `herdr-${role}.lock`),
     constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   try {
@@ -71,8 +71,7 @@ function changes(folder) {
   return { tracked, untracked };
 }
 
-async function relationship() {
-  const folder = realpathSync(process.cwd());
+async function relationship(folder = realpathSync(process.cwd())) {
   const { value } = await core("doc.get", { name });
   const records = Object.entries(value?.forks ?? {}).filter(([, r]) => r.folder === folder);
   if (records.length !== 1) throw new Error("Run this at the root of a registered child worktree.");
@@ -217,6 +216,7 @@ function previewPicks(folder, onto, base, tip, check) {
     onto = tree;
     base = pick;
   }
+  return onto;
 }
 
 // A checkout can replace a directory by a file or vice versa.
@@ -734,6 +734,15 @@ async function prepare(record, checkout, op) {
   const base = git(folder, "merge-base", "--all", childTip, parentTip);
   if (!oid.test(base)) throw new Error("Expected one shared merge base.");
   const next = { ...op, base, parentTip, originalTip: childTip };
+  if (op.batch) {
+    // Detect ordinary conflicts before leaving a worktree in a rebase. Use
+    // the combined tree for the overlap check, including renamed paths.
+    const tree = base === parentTip ? childTip : previewPicks(folder, parentTip, base, childTip, path => {
+      throw new Error(`Rebase conflict at ${path}.`);
+    });
+    if (parentChanges({ ...record, operation: { parentTip, childTip: tree } })?.stash)
+      throw new Error("Local changes overlap the incoming work.");
+  }
   if (base === parentTip) {
     privateBranch(record, base, childTip);
     const ready = { ...next, state: "needs-verification", childTip };
@@ -761,8 +770,9 @@ function unchangedChild(record, checkout) {
 
 // Arguments and command errors can contain credentials. Share only program
 // names and outcomes. Only run checks supplied in this invocation.
-async function verify(record, checkout, checks, reviewedTip) {
+async function verify(record, checkout, checks, reviewedTip, batch = false) {
   const op = { ...record.operation };
+  delete op.batchChecks;
   if (reviewedTip) op.reviewRequired = true;
   const results = [];
   for (const [command, ...args] of checks) {
@@ -785,6 +795,12 @@ async function verify(record, checkout, checks, reviewedTip) {
     }
   }
   unchangedChild(record, checkout);
+  // The reviewer is still running. Neither a lost reply nor an interrupted
+  // review should leave a result that a later continue can fast-forward.
+  if (batch) {
+    await save(record, { ...op, batchChecks: results });
+    return { state: "checks-passed", childTip: op.childTip, checks: results };
+  }
   const verified = { ...op, checks: results, state: "verified" };
   if (op.action === "update") {
     const lastUpdate = { ...verified, state: "updated" };
@@ -813,11 +829,11 @@ async function complete(record, head) {
 
 // A reopened space can appear in the layout before its new ID reaches the
 // project document. Check both, plus terminals working in the checkout.
-async function parentBusy({ parentSpace, parentFolder, parentProject }) {
+async function parentBusy({ parentSpace, parentFolder, parentProject }, batchTerminal, integration) {
   const [{ value }, { terminals }] = await Promise.all([
     core("doc.get", { name: "herdr-app" }), core("terminal.list", {}),
   ]);
-  const spaces = new Set([parentSpace]);
+  const spaces = new Set(parentSpace ? [parentSpace] : []);
   const editors = new Set();
   for (const space of value?.spaces ?? []) {
     const path = space.folder?.replace(/\/+$/, "");
@@ -827,6 +843,10 @@ async function parentBusy({ parentSpace, parentFolder, parentProject }) {
   }
   const inside = path => path === parentFolder || path?.startsWith(`${parentFolder}/`);
   for (const { address, foreground, labels, cwd, status, records } of terminals) {
+    if (integration && ((integration.state === "starting" && integration.owner === address) ||
+        (foreground?.pid && integration.session && labels["pbogut.oc.session"] === integration.session &&
+        labels["pbogut.oc.session-pid"] === String(foreground.pid))))
+      return "An integration tab is already open.";
     const space = labels["herdr.space"];
     if (!spaces.has(space) && !inside(cwd) && !inside(foreground?.cwd)) continue;
     if (labels["pbogut.setup.state"] === "running" || labels["pbogut.teardown.state"] === "running" ||
@@ -834,6 +854,7 @@ async function parentBusy({ parentSpace, parentFolder, parentProject }) {
           !["success", "failed"].includes(labels["pbogut.task.state"])) ||
         [status, ...Object.values(records ?? {})].some(s => s && !["idle", "done"].includes(s.state)))
       return `The parent worktree has an active task or agent in ${address}.`;
+    if (batchTerminal && address === batchTerminal && space === parentSpace) continue;
     const program = foreground?.name;
     if (program === "nvim" || editors.has(labels["herdr.tab"])) {
       const env = { ...process.env };
@@ -1058,7 +1079,7 @@ async function stashAndMerge(record, checkout, local) {
 
 // The verified pair is durable before Git runs. If the reply is lost after
 // the merge, the next caller can reconcile it even after a sibling advances.
-async function fastForward(record, checkout) {
+async function fastForward(record, checkout, batch) {
   const { folder, parentFolder, operation: op } = record;
   const { value } = await core("doc.get", { name });
   const live = current(record, value);
@@ -1075,13 +1096,102 @@ async function fastForward(record, checkout) {
   idle(parentFolder);
   if (existsSync(join(record.commonDir, "refs/heads", `${record.parentBranch}.lock`)))
     throw new Retry("Git has locked the parent branch.");
-  const reason = await parentBusy(live);
+  const reason = await parentBusy(live, batch?.terminal);
   if (reason) throw new Retry(reason);
   if (unchangedChild(record, checkout) !== op.parentTip) throw new Retry("The parent advanced.");
   const local = parentChanges(record);
+  if (batch && local?.stash) throw new Error("Local changes overlap the incoming work.");
   if (local?.stash) return { result: await locked(record.commonDir, "stash", () =>
     stashAndMerge(record, checkout, local)) };
   return mergeParent(record, checkout, local ? "files" : "directories");
+}
+
+// A batch never takes over a pending operation. Release the child lock for
+// OpenCode to verify, then require the exact result before moving the parent.
+export function rollUpOne(snapshot, checkout, batch, review) {
+  return locked(snapshot.folder, "review", () => reviewChild(snapshot, checkout, batch, review));
+}
+
+async function reviewChild(snapshot, checkout, batch, review) {
+  const { folder, branch } = snapshot;
+  const ready = async (record, value) => {
+    if (record.archived || (record.assignment?.task && record.assignment.state !== "sent"))
+      throw new Error("Archived or awaiting assignment.");
+    for (const space of [record.space, record.parentSpace]) {
+      if (space && (value.suspended?.[space] || value.busy?.[space]?.until > Date.now()))
+        throw new Error("Project suspended or busy.");
+    }
+    if (Object.values(value.forks).some(f => f.parentFolder === record.parentFolder && f.operation?.parentStash))
+      throw new Error("Pending restoration of parent changes.");
+    const reason = await parentBusy({ parentFolder: folder, parentSpace: record.space }, null, record.integration);
+    if (reason) throw new Error(`${branch}: ${reason.replace("parent worktree", "child worktree")}`);
+  };
+  const start = await locked(folder, "child", async () => {
+    const { record, value } = await relationship(folder);
+    current(snapshot, value);
+    if (record.id !== snapshot.id || record.operation)
+      throw new Error("A child operation is already pending or the checkout changed.");
+    await ready(record, value);
+    const reason = await parentBusy(record, batch.terminal);
+    if (reason) throw new Error(reason);
+    return prepare(record, checkout, {
+      id: randomUUID(), action: "roll-up", attempt: 1, retries: 0, reviewRequired: true, batch: true,
+    });
+  });
+  if (start.state === "stopped") throw new Error("Rebase stopped. Inspect the child to resume or abort.");
+  const present = start.state === "already-in-parent";
+  let failure;
+  if (!present) {
+    if (start.state !== "needs-verification") throw new Error(`Unexpected state: ${start.state}.`);
+    try {
+      review(snapshot, start);
+    } catch (error) {
+      failure = error;
+    }
+  }
+  return locked(folder, "child", async () => {
+    const { record, value } = await relationship(folder);
+    const op = record.operation;
+    current({ ...snapshot, operation: op }, value);
+    if (record.id !== snapshot.id || (present ? op : op?.id !== start.id || op.childTip !== start.childTip))
+      throw new Error("The operation changed during review.");
+    if (!present) {
+      if (op.state === "verification-failed") throw new Error("Project checks failed.");
+      if (op.state !== "needs-verification" || !op.batch || op.parentTip !== start.parentTip)
+        throw new Error("The operation changed during review.");
+      const { batchChecks, ...pending } = op;
+      const accepted = { ...pending, checks: batchChecks, state: "verified" };
+      if (failure || !verified(accepted)) {
+        // A rebase needs its original range for the next review. Only
+        // discard a reservation when the batch left the branch untouched.
+        if (op.recoveryRef) {
+          if (batchChecks) await save(record, pending);
+          throw new Error(`${failure?.message ?? "Missing review."} Resume in the child to review the rebase.`);
+        }
+        await save(record, null);
+        throw failure ?? new Error("OpenCode did not verify the combined commit.");
+      }
+      await ready(record, value);
+      unchangedChild(record, checkout);
+      await save(record, accepted);
+      const outcome = await locked(record.parentFolder, "parent", () => fastForward(record, checkout, batch));
+      if (!outcome.head) throw new Error(outcome.reason);
+      await complete(record, outcome.head);
+    } else await ready(record, value);
+    const result = { state: present ? "already-in-parent" : "rolled-up" };
+    try {
+      const pair = tips(record, checkout);
+      if (pair.childTip !== start.childTip || !ancestor(folder, pair.childTip, pair.parentTip))
+        throw new Error("The child or parent changed. Compare again.");
+      if (batch.nested) {
+        await lifecycle(record, checkout, "archive", { child: snapshot.id });
+        result.archived = true;
+      }
+    } catch (error) {
+      result.reason = error.message;
+    }
+    return result;
+  });
 }
 
 async function finish(record, checkout, result, { checks, reviewedTip }) {
@@ -1140,8 +1250,7 @@ async function readRelationship(action, input) {
   }
 }
 
-export async function integrate(action, input, helpers) {
-  const { checkout, checkoutIdentity } = helpers;
+export function gitEnvironment() {
   if (Object.keys(process.env).some(k => ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"].includes(k)))
     throw new Error("Clear Git checkout overrides before working with child worktrees.");
@@ -1149,6 +1258,11 @@ export async function integrate(action, input, helpers) {
   process.env.GIT_TERMINAL_PROMPT = "0";
   delete process.env.GIT_SEQUENCE_EDITOR;
   delete process.env.GIT_EDITOR;
+}
+
+export async function integrate(action, input, helpers) {
+  const { checkout, checkoutIdentity } = helpers;
+  gitEnvironment();
   if (action === "check-remove" || action === "remove") process.env.GIT_NO_LAZY_FETCH = "1";
   if (action === "check-remove") return checkRemoval((await core("doc.get", { name })).value, input.space, helpers,
     { offerForce: input.offerForce });
@@ -1175,7 +1289,7 @@ export async function integrate(action, input, helpers) {
   let failed, fresh = rolling && verified(initial) && !!(checks || initial.freshChecks);
   if (input.rebaseOnly && (action !== "continue" || checks || !["stopped", "rebasing"].includes(initial?.state)))
     throw new Error("The rebase state changed. Compare again.");
-  if (reviewedTip !== undefined && (action !== "continue" || !checks ||
+  if (reviewedTip !== undefined && (!["continue", "verify-roll-up"].includes(action) || !checks ||
       !oid.test(reviewedTip) || reviewedTip !== initial?.childTip))
     throw new Error("Continue with checks and the exact child commit you reviewed. Compare again.");
   if ((input.restored !== undefined || input.restoreTip !== undefined) && !initial?.parentStash)
@@ -1183,6 +1297,12 @@ export async function integrate(action, input, helpers) {
 
   const attempt = async () => {
     const op = record.operation;
+    if (action === "verify-roll-up") {
+      if (!op?.batch || op.action !== "roll-up" || op.state !== "needs-verification" ||
+          input.operation !== op.id || !reviewedTip || record.archived)
+        throw new Error("Compare again. Expected the pending batch review and its exact commit.");
+      return verify(record, checkout, checks, reviewedTip, true);
+    }
     if (failed) {
       const result = { ...failed, retries };
       await save(record, result);
@@ -1247,6 +1367,16 @@ export async function integrate(action, input, helpers) {
         current(record, value);
         if (checkoutIdentity(record.folder) !== record.identity) throw new Error("The child worktree changed.");
         const op = record.operation;
+        if (op?.batch && action !== "verify-roll-up") {
+          // A manual resume or abort is safe after the batch releases this
+          // child. A concurrent caller must not take over a live review.
+          try {
+            await locked(record.folder, "review", () => {});
+          } catch (error) {
+            if (error instanceof Retry) throw new Error("A batch is reviewing this child worktree.");
+            throw error;
+          }
+        }
         if (rolling && op && (op.retries !== retries || op.state === "retry-limit" || op.retryLimit)) {
           const next = { ...op, retries };
           if (op.state === "retry-limit") next.state = "verified";

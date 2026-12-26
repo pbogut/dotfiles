@@ -84,6 +84,22 @@ Stop here for a creation request.
    have local edits. Only committed changes participate. Stop if the child
    branch is shared or the recorded relationship is in doubt.
 
+## Batch verification
+
+Only for a **Batch verification** request from **Roll up all children**,
+inspect both sides as above with `herdr-app-child-worktree compare` and
+stop on any mismatch in the supplied branches, operation ID or child tip.
+Require a clean child, `operation.batch: true`, `action: "roll-up"` and
+`state: "needs-verification"`. The helper already prepared the combined
+commit. Review it and the range diff as described under **Review and verify**.
+
+If the review passes, supply the exact ID, reviewed tip and meaningful
+project checks to `herdr-app-child-worktree verify-roll-up` using the JSON
+format shown for `continue`. Use only `compare` and `verify-roll-up` for
+this request. Stop and report the result or any blocker. Leave edits,
+conflicts and permission decisions to the user. The batch helper handles
+the fast-forward and any archive after you finish.
+
 ## Prepare one operation
 
 Start without checks so you can review the combined code first:

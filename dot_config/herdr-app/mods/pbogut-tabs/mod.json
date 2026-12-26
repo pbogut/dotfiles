@@ -33,6 +33,12 @@
       "words": "child worktree integrate OpenCode"
     },
     {
+      "command": "pbogut-tabs.child-roll-up-all",
+      "group": "Space",
+      "title": "Roll up all children",
+      "words": "parent worktrees nested descendants OpenCode"
+    },
+    {
       "command": "pbogut-tabs.child-resume",
       "group": "Space",
       "title": "Resume child worktree operation",

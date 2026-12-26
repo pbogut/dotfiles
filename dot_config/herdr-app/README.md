@@ -508,6 +508,35 @@ keep the checkmark. New child commits, local edits or untracked files clear
 it on the next Git refresh. The child stays open and still blocks its parent's
 integration until you archive or [remove it](#remove-a-worktree-and-branch).
 
+#### Roll up all children
+
+Right-click a parent project and choose **Roll up all children**, or use the
+command palette in that project. Confirm the parent branch and worktree count
+once. A tab in the parent shows progress and the final result for each branch.
+Press Enter to close the report.
+
+Herdr visits each registered child after its descendants. For example, starting
+in `cart`, it rolls `round` into `tax`, archives `round`, then rolls `tax` into
+`cart`. Direct children of the selected project stay active. A clean nested
+child whose commit is already in its parent can also be archived. Archiving
+keeps branches, checkouts and tabs. A later parent rebase can prevent reopening.
+
+Each new combination gets a separate `opencode run` review in the child.
+The helper requires passing project checks on the reviewed commit before
+advancing its immediate parent. It skips dirty children, overlapping parent
+edits, busy projects and pending operations. It leaves local edits in place
+and skips conflicts it detects during the preview. If `round` is blocked,
+`tax` stays pending while independent children of `tax` and `cart` can proceed.
+
+The batch uses the owning machine's OpenCode permissions. It stops waiting
+for an individual review after 15 minutes. If a review stops after a rebase,
+Herdr keeps the original commits available for comparison. Inspect any pending
+operation in that child and use **Resume child worktree operation** or
+**Abort child worktree operation**. Run the batch again to pick up remaining
+branches.
+
+#### Single-child operations
+
 Continue in the integration tab if it is still open. After closing that tab,
 use **Resume child worktree operation** to open a fresh Build session for the
 pending operation. **Abort child worktree operation** asks for confirmation
@@ -528,8 +557,9 @@ keeps its existing confirmation policy.
 Install the skill, commands and `herdr-subject` extension on the OpenCode
 machine. Each owning machine needs the updated `herdr-app-child-worktree`
 and `herdr-app-opencode` scripts and the matching `mods/pbogut-tabs` files,
-including `child-worktree.mjs`, `child-session.mjs`, `project-state.js`
-and `recovery.mjs`. Herdr's actions use OpenCode V2, `jq` and `less`.
+including `child-worktree.mjs`, `child-session.mjs`, `roll-up-all.mjs`,
+`project-state.js` and `recovery.mjs`. Herdr's actions use OpenCode V2,
+`jq` and `less`.
 To use the helper directly, run it from the child worktree root in the same
 Core session as Herdr:
 

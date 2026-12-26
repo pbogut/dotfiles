@@ -572,6 +572,35 @@ test("a competing reservation between preview and save prevents starting Git", a
   assert.deepEqual(app.creation.pendingForks[winner.folder], winner);
 });
 
+test("roll up all children confirms the selected remote parent and rejects stale previews", async () => {
+  const app = await fixture();
+  const selected = app.spaces[1];
+  Object.assign(selected, { id: "desk/two", machine: "desk" });
+  app.persisted.set("pbogut.projects.spaces", { one: true, "desk/two": true });
+  const preview = { branch: "cart", count: 3, folder: selected.folder, space: "two", digest: "old" };
+  app.creation.fork = (action, input, folder) => {
+    assert.equal(action, "check-roll-up-all");
+    assert.deepEqual(JSON.parse(input), { space: "two" });
+    assert.equal(folder, selected.folder);
+    return preview;
+  };
+  await app.command("child-roll-up-all@desk/two");
+  assert.match(app.overlays.at(-1).props.detail, /3 worktrees under cart.*\n.*Archive.*nested/);
+  preview.digest = "new";
+  await app.confirm();
+  assert.match(app.calls.at(-1)[1].body, /Confirm again/);
+  assert.ok(!app.calls.some(([name]) => name === "tab.new"));
+  await app.command("child-roll-up-all@desk/two");
+  await app.confirm();
+  const [name, tab] = app.calls.at(-1);
+  assert.equal(name, "tab.new");
+  assert.equal(tab.space, "desk/two");
+  assert.equal(tab.focus, false);
+  assert.equal(tab.folder, selected.folder);
+  assert.deepEqual(tab.argv.slice(-3, -1), ["/remote/home/.scripts/herdr-app-opencode", "--roll-up-all"]);
+  assert.deepEqual(JSON.parse(tab.argv.at(-1)), preview);
+});
+
 test("child worktree actions bind the selected project, parent and interrupted operation", async () => {
   const app = await fixture();
   const fork = { id: "uuid", space: "two", parentSpace: "one", folder: "/project two",

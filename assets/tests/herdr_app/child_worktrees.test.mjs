@@ -632,6 +632,158 @@ test("an already applied patch stops instead of silently dropping a child commit
 
 const checks = [["git", "diff", "--exit-code", "HEAD"]];
 
+function batchProject(t) {
+  const repo = project(t);
+  const { root, folder, options, doc, run } = repo;
+  markProject(doc, options, "parent", folder, [{ id: repo.child.space, folder: repo.child.folder }]);
+  // Substitute only the model. The real helper verifies the combined commit
+  // and must leave the parent in place until the review process has exited.
+  writeFileSync(join(root, "opencode"), `#!/usr/bin/env node
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const args = process.argv.slice(2);
+assert.deepEqual(args.slice(0, 3), ["run", "--agent", "build"]);
+assert(!args.includes("--auto"));
+const prompt = args.at(-1);
+assert.match(prompt, /Batch verification/);
+const expected = JSON.parse(prompt.split("Expected data: ")[1]);
+const helper = (action, input = {}) => JSON.parse(execFileSync(process.execPath,
+  [${JSON.stringify(script)}, action, JSON.stringify(input)], { stdio: "pipe" }));
+const { operation: op, branch, parentBranch, parentTip } = helper("compare");
+assert.deepEqual(expected, { branch, parentBranch, operation: op.id, reviewedTip: op.childTip });
+if (branch.endsWith("--no-review")) process.exit(0);
+const input = { operation: op.id, reviewedTip: op.childTip, checks: ${JSON.stringify(checks)} };
+assert.throws(() => helper("verify-roll-up", { ...input, reviewedTip: parentTip }));
+if (branch.endsWith("--fails")) input.checks = [["test", "-f", "missing"]];
+helper("verify-roll-up", input);
+if (branch.endsWith("--crash")) {
+  assert.equal(helper("compare").operation.state, "needs-verification");
+  assert.throws(() => helper("continue", input), /batch is reviewing/);
+  process.exit(1);
+}
+assert.equal(helper("compare").parentTip, parentTip);
+`, { mode: 0o700 });
+  options.env.PATH = `${root}:${options.env.PATH}`;
+  const preview = (space = "parent", cwd = folder) => run("check-roll-up-all", { space }, cwd);
+  const batch = (request = preview()) => run("roll-up-all", request, request.folder);
+  return { ...repo, preview, batch };
+}
+
+test("batch rolls up grandchildren first, archives only nested work and reviews each new combination", t => {
+  const { register, child, commit, git, folder, doc, batch, invoke } = batchProject(t);
+  const middle = register("rate", child);
+  const deep = register("round", middle);
+  const empty = register("empty", child);
+  const sibling = register("another");
+  commit(sibling.folder, "other");
+  commit(deep.folder, "cents");
+  commit(child.folder, "tax");
+  const results = batch();
+  assert.deepEqual(results.map(r => [r.branch, r.state, !!r.archived]), [
+    [sibling.branch, "rolled-up", false], [empty.branch, "already-in-parent", true],
+    [deep.branch, "rolled-up", true], [middle.branch, "rolled-up", true], [child.branch, "rolled-up", false],
+  ], JSON.stringify(results));
+  assert.equal(git(folder, "log", "-3", "--format=%s"), "cents\ntax\nother");
+  const { forks } = doc().value;
+  for (const { id } of [deep, empty, middle]) assert.ok(forks[id].archived);
+  for (const { id } of [child, sibling]) assert.ok(!forks[id].archived);
+  assert.ok(invoke("compare").lastRollUp.checks[0].passed);
+  assert.deepEqual(batch().map(r => r.state), ["already-in-parent", "already-in-parent"]);
+});
+
+test("batch skips blocked children, dependent parents and failed reviews while independent work lands", t => {
+  const { child, register, commit, invoke, git, folder, batch, prepare } = batchProject(t);
+  const dirty = register("dirty", child);
+  const ok = register("ok", child);
+  const busy = register("busy");
+  const crash = register("crash");
+  const failed = register("fails");
+  const skipped = register("no-review");
+  const last = register("z");
+  writeFileSync(join(dirty.folder, "note"), "local");
+  const pending = prepare("wip", invoke("inspect"));
+  commit(ok.folder, "ok");
+  commit(busy.folder, "busy");
+  const operation = invoke("update", {}, busy);
+  commit(crash.folder, "interrupted");
+  commit(failed.folder, "fails");
+  commit(skipped.folder, "missing");
+  commit(last.folder, "last");
+  const results = batch();
+  const row = f => results.find(r => r.branch === f.branch);
+  assert.match(row(dirty).reason, /Uncommitted work/);
+  assert.match(row(pending).reason, /Pending creation/);
+  assert.match(row(child).reason, /dirty.*wip/);
+  assert.equal(row(ok).archived, true);
+  assert.match(row(busy).reason, /already pending/);
+  assert.deepEqual(invoke("compare", {}, busy).operation, operation);
+  assert.match(row(crash).reason, /review failed/);
+  assert.equal(invoke("compare", {}, crash).operation, undefined);
+  assert.match(row(failed).reason, /checks failed/);
+  assert.match(row(skipped).reason, /did not verify/);
+  assert.equal(invoke("compare", {}, skipped).operation, undefined);
+  assert.equal(row(last).state, "rolled-up");
+  assert.equal(git(folder, "log", "-2", "--format=%s"), "last\nLocal work");
+  assert.equal(readFileSync(join(dirty.folder, "note"), "utf8"), "local");
+});
+
+test("batch skips conflicts and overlapping edits without starting a rebase or stashing", t => {
+  const { child, register, commit, git, folder, batch, invoke, preview } = batchProject(t);
+  const stale = preview();
+  const overlap = register("overlap");
+  const last = register("z");
+  assert.throws(() => batch(stale), /list changed/);
+  commit(child.folder, "tracked", "tax");
+  commit(folder, "tracked", "receipt");
+  commit(overlap.folder, "draft");
+  writeFileSync(join(folder, "draft"), "keep me");
+  commit(last.folder, "last");
+  const results = batch();
+  assert.match(results[0].reason, /overlap/);
+  assert.match(results[1].reason, /Rebase conflict/);
+  assert.equal(results[2].state, "rolled-up");
+  assert.equal(git(folder, "stash", "list"), "");
+  assert.equal(readFileSync(join(folder, "draft"), "utf8"), "keep me");
+  for (const f of [child, overlap]) assert.equal(invoke("compare", {}, f).operation, undefined);
+});
+
+test("batch stops at the selected parent and ignores archived and unrelated registrations", t => {
+  const { child, register, commit, git, folder, batch, preview, invoke, doc, parent } = batchProject(t);
+  const sibling = register("outside");
+  const active = register("active", child);
+  const archived = register("done", child);
+  invoke("archive", {}, archived);
+  const snapshot = doc();
+  snapshot.value.projects[child.space] = true;
+  assert.ok(doc(snapshot).version);
+  commit(sibling.folder, "outside");
+  const tip = commit(active.folder, "inside");
+  const request = preview(child.space, child.folder);
+  assert.throws(() => preview("parent", child.folder), /no longer matches/);
+  assert.equal(request.count, 1);
+  assert.deepEqual(batch(request), [{ branch: active.branch, parentBranch: child.branch, state: "rolled-up" }]);
+  assert.equal(git(child.folder, "rev-parse", "HEAD"), tip);
+  assert.equal(git(folder, "rev-parse", "HEAD"), parent.head);
+  assert.deepEqual(invoke("compare").blockingChildren, [active.branch]);
+  assert.ok(invoke("compare", {}, archived).archived);
+  assert.ok(!invoke("compare", {}, sibling).lastRollUp);
+});
+
+test("a reviewer crash after rebase preserves the range for manual review and cannot advance the parent", t => {
+  const { register, commit, git, folder, batch, invoke } = batchProject(t);
+  const child = register("crash");
+  const original = commit(child.folder, "new");
+  const parent = commit(folder, "checkpoint");
+  assert.match(batch()[0].reason, /Resume in the child/);
+  const { operation, rangeDiff } = invoke("compare", {}, child);
+  assert.equal(operation.originalTip, original);
+  assert.equal(git(child.folder, "rev-parse", operation.recoveryRef), original);
+  assert.ok(rangeDiff.includes("new"));
+  assert.equal(operation.batchChecks, undefined);
+  assert.equal(invoke("continue", { operation: operation.id }, child).state, "needs-verification");
+  assert.equal(git(folder, "rev-parse", "HEAD"), parent);
+});
+
 test("direct creation requires the live reservation and the registered parent branch and receipt", t => {
   const { child, invoke, git, doc, parent } = project(t);
   const request = { parent: invoke("inspect"), name: "next" };
