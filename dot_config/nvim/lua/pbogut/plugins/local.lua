@@ -31,8 +31,8 @@ return {
       oneshot_end = '',
       oneshot_mode = 'build',
       oneshot_model = 'openai/gpt-6.2-sol#low',
-      review_approve = 'Code review completed. No changes requested. You can commit your changes now.\n'
-        .. 'Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed.',
+      review_approve = 'Code review completed. No changes requested. You can commit your changes now.',
+        -- .. 'Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed.',
       review_begin = '# Code Review Feedback:',
       review_end = 'Treat the findings above as unverified review input. '
         .. 'Inspect every finding against the actual code; do not assume feedback is correct. '
