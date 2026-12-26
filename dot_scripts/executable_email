@@ -5,6 +5,9 @@
 # date:   01/03/2019
 #=================================================
 if [[ "$1" =~ ^mailto: ]]; then
+    net.donnybeelo.Convey "$1" &
+    focus-or-exec net.donnybeelo.Convey net.donnybeelo.Convey
+elif false; then
     mailto_url="$1"
 
     #Strip off the protocol
@@ -32,7 +35,7 @@ elif [[ -f "$1" ]]; then
     cmd='neomutt -a "'"$1"'"'
     terminal --class "mutt" -t "Mutt - Emails" -e zsh -ic "$cmd"
 else
-    # $TERMINAL -t "EMAIL_MUTT" -e zsh -ic neomutt \
-    focus-or-exec "^.*\.mutt$" \
-        terminal --class "mutt" -t "Mutt - Emails" -e zsh -ic neomutt
+    focus-or-exec net.donnybeelo.Convey net.donnybeelo.Convey
+    # focus-or-exec "^.*\.mutt$" \
+    #     terminal --class "mutt" -t "Mutt - Emails" -e zsh -ic neomutt
 fi
