@@ -54,7 +54,7 @@ Saving a report requires no mode switch or extra approval.
 
 | Mode | After each verified increment |
 |---|---|
-| `autonomous` | Continue with agreed work unless blocked or approval is required. |
+| `autonomous` | Continue with agreed work unless blocked or approval is required. Demonstrate the outcome at final handoff. |
 | `decisions` | Get an independent decision review of each increment. Pause for unresolved choices before later work depends on them. |
 | `manual` | Follow [Human review](#human-review) and wait for explicit acceptance before the next increment. |
 
