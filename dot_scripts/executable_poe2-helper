@@ -26,10 +26,17 @@ EOF
 }
 
 # Keep the classifier explanation visible even if sending the item fails.
+classifier_action=
 notice_prefix=
 notice_ms=3000
 notify() {
-    notify-send -t "$notice_ms" "PoE 2 · OpenCode" "$notice_prefix$1" || true
+    local title="PoE 2 · OpenCode"
+    local -a icon=()
+    if [[ -n $classifier_action ]]; then
+        title="$classifier_action · PoE 2"
+        icon=(--app-icon "$HOME/Icons/custom/poe2-${classifier_action,,}.svg")
+    fi
+    notify-send -t "$notice_ms" "${icon[@]}" -- "$title" "$notice_prefix$1" || true
 }
 
 fail() {
@@ -133,7 +140,7 @@ queue_item() {
 }
 
 copy_item() {
-    local owner item verdict decision
+    local owner item details
     [[ -n ${GAME_DISPLAY:-} ]] || fail "Use steam-game --bind or set GAME_DISPLAY."
 
     # Own the empty clipboard until the game replaces it. Never reuse a previous item.
@@ -148,21 +155,21 @@ copy_item() {
     [[ $item == 'Item Class: '* && $item == *$'\nRarity: '* ]] || fail "No PoE item on the clipboard."
 
     # Only the validated classifier output can decide whether to skip AI.
-    if verdict=$(classify_item "$item" | jq -Rrs '@html'); then
+    if details=$(classify_item "$item" | jq -Rrs '@html'); then
         notice_ms=5000
-        decision=${verdict%%$'\n'*}
-        verdict="$decision: ${verdict#*$'\n'}"
-        case $decision in
+        classifier_action=${details%%$'\n'*}
+        details=${details#*$'\n'}
+        case $classifier_action in
             DISENCHANT | VENDOR | SALVAGE)
-                notify "$verdict"
+                notify "$details"
                 return
                 ;;
         esac
     else
-        verdict="ERROR: $verdict"
+        classifier_action=ERROR
         notice_ms=10000
     fi
-    notice_prefix=$verdict$'\n'
+    notice_prefix=$details$'\n'
 
     if [[ $append == yes ]]; then
         queue_item "$item"

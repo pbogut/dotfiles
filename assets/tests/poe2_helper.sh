@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-helper=$(realpath "$(dirname "$0")/../../dot_scripts/executable_poe2-helper")
+root=$(realpath "$(dirname "$0")/../..")
+helper="$root/dot_scripts/executable_poe2-helper"
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
 export HOME="$fixture" XDG_RUNTIME_DIR="$fixture" GAME_DISPLAY=:test POE2_OPENCODE_SESSION=test
@@ -44,30 +45,48 @@ mktemp() {
 	command mktemp "$@"
 }
 notify-send() {
+	local icon=
 	printf '%s\n' "$2" >"$HOME/duration"
-	printf '%s\n' "${!#}" >"$HOME/notification"
+	shift 2
+	if [[ $1 == --app-icon ]]; then
+		icon=$2
+		shift 2
+	fi
+	if [[ $1 == -- ]]; then shift; fi
+	printf '%s' "$icon" >"$HOME/icon"
+	printf '%s\n' "$1" >"$HOME/title"
+	printf '%s\n' "$2" >"$HOME/notification"
 }
 export -f xdotool mktemp notify-send
 export classifier_result classifier_status=0
+
+check_header() {
+	local icon="Icons/custom/poe2-${1,,}.svg"
+	[[ $(<"$HOME/title") == "$1 · PoE 2" ]]
+	[[ $(<"$HOME/icon") == "$HOME/$icon" && -s $root/$icon ]]
+}
 
 review='[{"action":"REVIEW","name":"Test Ring","rule":"protected.incomplete","reasons":["Incomplete or unrecognised item data"]}]'
 classifier_result=$review
 bash "$helper" --copy-item --append
 [[ $(<"$HOME/classified") == "$clipboard" && $(<"$items") == "$clipboard" && ! -e $HOME/sent ]]
-[[ $(<"$HOME/notification") == $'REVIEW: Test Ring\nIncomplete or unrecognised item data\nItems queued for AI: 1' ]]
+check_header REVIEW
+[[ $(<"$HOME/notification") == $'Test Ring\nIncomplete or unrecognised item data\nItems queued for AI: 1' ]]
 [[ $(<"$HOME/duration") == 5000 ]]
 cp "$items" "$HOME/original"
 
 # Even a repeated copy goes through the classifier before checking the queue.
 bash "$helper" --copy-item --append
 [[ $(<"$HOME/classified") == "$clipboard"$'\n'"$clipboard" ]]
-[[ $(<"$HOME/notification") == REVIEW:*'Already queued. Total items: 1' && ! -e $HOME/sent ]]
+check_header REVIEW
+[[ $(<"$HOME/notification") == *'Already queued. Total items: 1' && ! -e $HOME/sent ]]
 cmp "$items" "$HOME/original"
 
 check_local() {
 	rm -f "$HOME/notification"
 	bash "$helper" --copy-item "$@"
-	[[ $(<"$HOME/notification") == "$action: Test Ring"$'\nFirst reason\nSecond reason' ]]
+	check_header "$action"
+	[[ $(<"$HOME/notification") == $'Test Ring\nFirst reason\nSecond reason' ]]
 	[[ $(<"$HOME/duration") == 5000 ]]
 	[[ ! -e $HOME/sent ]]
 	cmp "$items" "$HOME/original"
@@ -84,6 +103,7 @@ done
 rm "$HOME/classified"
 bash "$helper" --send
 [[ ! -e $items && ! -e $HOME/classified ]]
+[[ $(<"$HOME/title") == "PoE 2 · OpenCode" && ! -s $HOME/icon ]]
 [[ $(<"$HOME/duration") == 3000 ]]
 [[ $(jq -r .text "$HOME/sent") == "List of the items I collected."$'\n\n'"$clipboard" ]]
 rm "$HOME/sent"
@@ -96,9 +116,11 @@ bash "$helper" --copy-item --append
 [[ $(<"$items") == "$variant"$'\n\n'"$clipboard" ]]
 cp "$items" "$HOME/pair"
 clipboard=$variant bash "$helper" --copy-item --append
-[[ $(<"$HOME/notification") == REVIEW:*'Already queued. Total items: 2' ]]
+check_header REVIEW
+[[ $(<"$HOME/notification") == *'Already queued. Total items: 2' ]]
 classifier_status=1 bash "$helper" --copy-item --append
-[[ $(<"$HOME/notification") == ERROR:*'Already queued. Total items: 2' && ! -e $HOME/sent ]]
+check_header ERROR
+[[ $(<"$HOME/notification") == *'Already queued. Total items: 2' && ! -e $HOME/sent ]]
 cmp "$items" "$HOME/pair"
 bash "$helper" --clear
 bash "$helper" --copy-item --append
@@ -106,25 +128,25 @@ cmp "$items" "$HOME/original"
 bash "$helper" --clear
 
 check_review() {
-	local expected=$1 previous=$'Item Class: Boots\nRarity: Rare\nPrevious item' ms=10000
+	local expected=$1 previous=$'Item Class: Boots\nRarity: Rare\nPrevious item' ms=10000 verdict=ERROR
 	shift
-	if [[ $classifier_result == "$review" ]]; then ms=5000; fi
+	if [[ $classifier_result == "$review" ]]; then
+		verdict=REVIEW
+		ms=5000
+	fi
 	printf '%s\n\n' "$previous" >"$items"
 	bash "$helper" --copy-item --append
+	check_header "$verdict"
 	[[ $(<"$items") == "$previous"$'\n\n'"$clipboard" && ! -e $HOME/sent ]]
 	[[ $(<"$HOME/notification") == *"$expected"*'Items queued for AI: 2' ]]
 	[[ $(<"$HOME/duration") == "$ms" ]]
 	cp "$items" "$HOME/before-send"
 	bash "$helper" --copy-item "$@"
+	check_header "$verdict"
 	cmp "$items" "$HOME/before-send"
 	[[ $(jq -r .text "$HOME/sent") == "${2:-Here is the item.}"$'\n\n'"$clipboard" ]]
 	[[ $(<"$HOME/notification") == *"$expected"*'Item sent to your Ranger session.' ]]
 	[[ $(<"$HOME/duration") == "$ms" ]]
-	if [[ $classifier_result == "$review" ]]; then
-		[[ $(<"$HOME/notification") == REVIEW:* ]]
-	else
-		[[ $(<"$HOME/notification") == ERROR:* ]]
-	fi
 	rm "$HOME/sent" "$items"
 }
 
@@ -153,7 +175,8 @@ classifier_status=1
 export classifier_stderr='Cannot load <test.toml> & rules'
 check_review "Cannot load &lt;test.toml&gt; &amp; rules"
 if delivery_failed=yes bash "$helper" --copy-item; then exit 1; fi
-[[ $(<"$HOME/notification") == ERROR:*'Cannot load'*'Could not confirm delivery.'* ]]
+check_header ERROR
+[[ $(<"$HOME/notification") == *'Cannot load'*'Could not confirm delivery.'* ]]
 rm "$HOME/sent"
 classifier_stderr=
 classifier_status=124
