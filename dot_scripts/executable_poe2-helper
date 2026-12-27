@@ -17,12 +17,16 @@ poe2-helper --send [--prompt TEXT]          Send collected items and screenshots
 poe2-helper --clear                         Discard collected items and screenshots
 
 DISENCHANT, VENDOR and SALVAGE only show a notification. REVIEW and classifier
-errors use the selected send or append action. Sending requires POE2_OPENCODE_SESSION.
+errors show the reason alongside the send or queue status.
+Sending requires POE2_OPENCODE_SESSION.
 EOF
 }
 
+# Keep the classifier explanation visible even if sending the item fails.
+notice_prefix=
+notice_ms=3000
 notify() {
-    notify-send -t 3000 "PoE 2 · OpenCode" "$1" || true
+    notify-send -t "$notice_ms" "PoE 2 · OpenCode" "$notice_prefix$1" || true
 }
 
 fail() {
@@ -75,8 +79,38 @@ screen_shot() {
     fail "Timed out waiting for a Gamescope screenshot."
 }
 
+classify_item() (
+    # Keep warnings separate from JSON, but include stderr on failure.
+    errors=$(mktemp "$state/classifier-XXXXXXXX") || exit 1
+    trap 'rm -f -- "$errors"' EXIT
+    result=$(PATH="$PATH:$HOME/.cargo/bin" timeout 2 poe2-classifier --json <<< "$1" 2> "$errors") || {
+        status=$?
+        if ((status == 124)); then
+            echo "poe2-classifier timed out after 2 seconds."
+        else
+            echo "poe2-classifier exited with status $status."
+        fi
+        cat "$errors"
+        exit 1
+    }
+
+    jq -ers '
+        if length != 1 or (.[0] | type != "array" or length != 1)
+        then error("Expected one classifier result") else .[0][0] end
+        | if (.action | IN("REVIEW", "DISENCHANT", "VENDOR", "SALVAGE") | not)
+          then error("Unknown classifier action: \(.action)")
+          elif (.name | type != "string" or length == 0)
+          then error("Missing classifier item name")
+          elif (.reasons | type != "array" or any(.[]; type != "string"))
+          then error("Invalid classifier reasons")
+          else .action, .name, .reasons[] end' <<< "$result" || {
+        cat "$errors"
+        exit 1
+    }
+)
+
 copy_item() {
-    local owner item verdict
+    local owner item verdict decision
     [[ -n ${GAME_DISPLAY:-} ]] || fail "Use steam-game --bind or set GAME_DISPLAY."
 
     # Own the empty clipboard until the game replaces it. Never reuse a previous item.
@@ -90,22 +124,23 @@ copy_item() {
     item=${item//$'\r'/}
     [[ $item == 'Item Class: '* && $item == *$'\nRarity: '* ]] || fail "No PoE item on the clipboard."
 
-    # Only a single successful local verdict can skip AI review.
-    if verdict=$(PATH="$PATH:$HOME/.cargo/bin" timeout 2 poe2-classifier --json <<< "$item" |
-        jq -ers '
-            select(length == 1) | .[0]
-            | select(type == "array" and length == 1) | .[0]
-            | select(.action == "DISENCHANT" or .action == "VENDOR" or .action == "SALVAGE")
-            | select(.name | type == "string" and length > 0)
-            | select(.reasons | type == "array" and all(.[]; type == "string"))
-            | ["\(.action): \(.name)", .reasons[]] | join("\n") | @html'); then
-        notify "$verdict"
-        return
+    if verdict=$(classify_item "$item" 2>&1 | jq -Rrs '@html'); then
+        decision=${verdict%%$'\n'*}
+        verdict="$decision: ${verdict#*$'\n'}"
+        if [[ $decision != REVIEW ]]; then
+            notify "$verdict"
+            return
+        fi
+        notice_ms=5000
+    else
+        verdict="ERROR: $verdict"
+        notice_ms=10000
     fi
+    notice_prefix=$verdict$'\n'
 
     if [[ $append == yes ]]; then
-        printf '%s\n\n' "$item" >> "$items"
-        notify "Items collected: $(grep -c '^Item Class:' "$items")"
+        printf '%s\n\n' "$item" >> "$items" || fail "Could not queue the item for AI."
+        notify "Items queued for AI: $(grep -c '^Item Class:' "$items")"
     else
         require_session
         send "${prompt:-Here is the item.}"$'\n\n'"$item"

@@ -21,6 +21,9 @@ cat >"$HOME/bin/poe2-classifier" <<'EOF'
 #!/usr/bin/env bash
 [[ $* == --json ]] || exit 1
 cat >> "$HOME/classified"
+if [[ -n ${classifier_stderr:-} ]]; then
+    printf '%s\n' "$classifier_stderr" >&2
+fi
 printf '%s\n' "$classifier_result"
 exit "$classifier_status"
 EOF
@@ -28,23 +31,31 @@ cat >"$HOME/.local/share/mise/shims/opencode" <<'EOF'
 #!/usr/bin/env bash
 [[ $3 == /api/session/test/prompt ]] || exit 1
 printf '%s\n' "$5" >> "$HOME/sent"
+[[ ${delivery_failed:-no} == no ]] || exit 1
 echo '{"data":{"sessionID":"test"}}'
 EOF
 chmod +x "$HOME/bin/"* "$HOME/.local/share/mise/shims/opencode"
 xdotool() { :; }
-notify-send() { printf '%s\n' "${!#}" >"$HOME/notification"; }
+notify-send() {
+	printf '%s\n' "$2" >"$HOME/duration"
+	printf '%s\n' "${!#}" >"$HOME/notification"
+}
 export -f xdotool notify-send
 export classifier_result classifier_status=0
 
-classifier_result='[{"action":"REVIEW","name":"Test Ring","reasons":["Check it"]}]'
+review='[{"action":"REVIEW","name":"Test Ring","rule":"protected.incomplete","reasons":["Incomplete or unrecognised item data"]}]'
+classifier_result=$review
 bash "$helper" --copy-item --append
 [[ $(<"$HOME/classified") == "$clipboard" && $(<"$items") == "$clipboard" && ! -e $HOME/sent ]]
+[[ $(<"$HOME/notification") == $'REVIEW: Test Ring\nIncomplete or unrecognised item data\nItems queued for AI: 1' ]]
+[[ $(<"$HOME/duration") == 5000 ]]
 cp "$items" "$HOME/original"
 
 check_local() {
 	rm -f "$HOME/notification"
 	bash "$helper" --copy-item "$@"
 	[[ $(<"$HOME/notification") == "$action: Test Ring"$'\nFirst reason\nSecond reason' ]]
+	[[ $(<"$HOME/duration") == 3000 ]]
 	[[ ! -e $HOME/sent ]]
 	cmp "$items" "$HOME/original"
 }
@@ -52,7 +63,7 @@ check_local() {
 for action in DISENCHANT VENDOR SALVAGE; do
 	classifier_result='[{"name":"Test Ring","action":"'"$action"'","reasons":["First reason","Second reason"]}]'
 	check_local --prompt "Check this"
-	check_local --append
+	classifier_stderr="Harmless warning" check_local --append
 	POE2_OPENCODE_SESSION='' check_local
 done
 
@@ -64,24 +75,48 @@ bash "$helper" --send
 rm "$HOME/sent"
 
 check_review() {
+	local expected=$1 previous=$'Item Class: Boots\nRarity: Rare\nPrevious item' ms=10000
+	shift
+	if [[ $classifier_result == "$review" ]]; then ms=5000; fi
+	printf '%s\n\n' "$previous" >"$items"
 	bash "$helper" --copy-item --append
-	[[ $(<"$items") == "$clipboard" && ! -e $HOME/sent ]]
-	rm "$items"
+	[[ $(<"$items") == "$previous"$'\n\n'"$clipboard" && ! -e $HOME/sent ]]
+	[[ $(<"$HOME/notification") == *"$expected"*'Items queued for AI: 2' ]]
+	[[ $(<"$HOME/duration") == "$ms" ]]
+	cp "$items" "$HOME/before-send"
 	bash "$helper" --copy-item "$@"
+	cmp "$items" "$HOME/before-send"
 	[[ $(jq -r .text "$HOME/sent") == "${2:-Here is the item.}"$'\n\n'"$clipboard" ]]
-	rm "$HOME/sent"
+	[[ $(<"$HOME/notification") == *"$expected"*'Item sent to your Ranger session.' ]]
+	[[ $(<"$HOME/duration") == "$ms" ]]
+	if [[ $classifier_result == "$review" ]]; then
+		[[ $(<"$HOME/notification") == REVIEW:* ]]
+	else
+		[[ $(<"$HOME/notification") == ERROR:* ]]
+	fi
+	rm "$HOME/sent" "$items"
 }
 
+classifier_result=$review
+check_review "Incomplete or unrecognised item data" --prompt "Check this"
 local_result='{"action":"VENDOR","name":"Test Ring","reasons":["Discard"]}'
-for classifier_result in \
-	'[{"action":"REVIEW"}]' 'invalid' '[]' '[{"action":"UNKNOWN"}]' \
-	'[{"action":"SALVAGE","reasons":["Missing name"]}]' \
-	'[{"action":"VENDOR","name":"Test Ring","reasons":[1]}]' \
-	"[$local_result,$local_result]"; do
-	check_review --prompt "Check this"
+for classifier_result in '[]' "[$local_result,$local_result]"; do
+	check_review "Expected one classifier result" --prompt "Check this"
 done
+classifier_result='[{"action":"UNKNOWN"}]' check_review "Unknown classifier action: UNKNOWN"
+classifier_result='[{"action":"SALVAGE","reasons":["Missing name"]}]' check_review "Missing classifier item name"
+classifier_result='[{"action":"VENDOR","name":"Test Ring","reasons":[1]}]' check_review "Invalid classifier reasons"
+classifier_result=invalid classifier_stderr="Truncated response" check_review "Truncated response"
+[[ $(<"$HOME/notification") == *'parse error'* ]]
 
 # A failed command takes precedence over any verdict it printed.
 classifier_result="[$local_result]"
 classifier_status=1
-check_review
+export classifier_stderr='Cannot load <test.toml> & rules'
+check_review "Cannot load &lt;test.toml&gt; &amp; rules"
+if delivery_failed=yes bash "$helper" --copy-item; then exit 1; fi
+[[ $(<"$HOME/notification") == ERROR:*'Cannot load'*'Could not confirm delivery.'* ]]
+rm "$HOME/sent"
+classifier_stderr=
+classifier_status=124
+check_review "timed out after 2 seconds"
