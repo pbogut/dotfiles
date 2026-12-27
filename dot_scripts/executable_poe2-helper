@@ -12,7 +12,7 @@ usage() {
 poe2-helper --screen-shot [--prompt TEXT]   Send a Gamescope screenshot
 poe2-helper --screen-shot --append          Collect a screenshot without sending
 poe2-helper --copy-item [--prompt TEXT]     Classify the hovered item and send it if needed
-poe2-helper --copy-item --append            Classify and collect items that need review
+poe2-helper --copy-item --append            Classify and collect unique items for review
 poe2-helper --send [--prompt TEXT]          Send collected items and screenshots together
 poe2-helper --clear                         Discard collected items and screenshots
 
@@ -109,6 +109,23 @@ classify_item() (
     }
 )
 
+queue_item() {
+    local item=$1 duplicate=false label="Items queued for AI"
+    if [[ -s $items ]]; then
+        # A blank line separates items only when the next item header follows.
+        duplicate=$(jq -Rs --arg item "$item" '
+            rtrimstr("\n\n") | split("\n\n(?=Item Class: )"; "") | any(. == $item)
+        ' "$items") || fail "Could not read the item queue."
+    fi
+
+    if [[ $duplicate == true ]]; then
+        label="Already queued. Total items"
+    else
+        printf '%s\n\n' "$item" >> "$items" || fail "Could not queue the item for AI."
+    fi
+    notify "$label: $(grep -c '^Item Class:' "$items")"
+}
+
 copy_item() {
     local owner item verdict decision
     [[ -n ${GAME_DISPLAY:-} ]] || fail "Use steam-game --bind or set GAME_DISPLAY."
@@ -139,8 +156,7 @@ copy_item() {
     notice_prefix=$verdict$'\n'
 
     if [[ $append == yes ]]; then
-        printf '%s\n\n' "$item" >> "$items" || fail "Could not queue the item for AI."
-        notify "Items queued for AI: $(grep -c '^Item Class:' "$items")"
+        queue_item "$item"
     else
         require_session
         send "${prompt:-Here is the item.}"$'\n\n'"$item"

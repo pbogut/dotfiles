@@ -51,6 +51,12 @@ bash "$helper" --copy-item --append
 [[ $(<"$HOME/duration") == 5000 ]]
 cp "$items" "$HOME/original"
 
+# Even a repeated copy goes through the classifier before checking the queue.
+bash "$helper" --copy-item --append
+[[ $(<"$HOME/classified") == "$clipboard"$'\n'"$clipboard" ]]
+[[ $(<"$HOME/notification") == REVIEW:*'Already queued. Total items: 1' && ! -e $HOME/sent ]]
+cmp "$items" "$HOME/original"
+
 check_local() {
 	rm -f "$HOME/notification"
 	bash "$helper" --copy-item "$@"
@@ -73,6 +79,23 @@ bash "$helper" --send
 [[ ! -e $items && ! -e $HOME/classified ]]
 [[ $(jq -r .text "$HOME/sent") == "List of the items I collected."$'\n\n'"$clipboard" ]]
 rm "$HOME/sent"
+
+# The same name can have different stats, including text after a blank line.
+classifier_result=$review
+variant=$clipboard$'\n\n+5 to Dexterity'
+clipboard=$variant bash "$helper" --copy-item --append
+bash "$helper" --copy-item --append
+[[ $(<"$items") == "$variant"$'\n\n'"$clipboard" ]]
+cp "$items" "$HOME/pair"
+clipboard=$variant bash "$helper" --copy-item --append
+[[ $(<"$HOME/notification") == REVIEW:*'Already queued. Total items: 2' ]]
+classifier_status=1 bash "$helper" --copy-item --append
+[[ $(<"$HOME/notification") == ERROR:*'Already queued. Total items: 2' && ! -e $HOME/sent ]]
+cmp "$items" "$HOME/pair"
+bash "$helper" --clear
+bash "$helper" --copy-item --append
+cmp "$items" "$HOME/original"
+bash "$helper" --clear
 
 check_review() {
 	local expected=$1 previous=$'Item Class: Boots\nRarity: Rare\nPrevious item' ms=10000
