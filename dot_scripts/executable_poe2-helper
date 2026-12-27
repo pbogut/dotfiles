@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Keep Steam's overlay out of the helper's child processes.
+unset LD_PRELOAD
+
 session=${POE2_OPENCODE_SESSION:-}
 opencode="$HOME/.local/share/mise/shims/opencode"
 state="$XDG_RUNTIME_DIR/poe2-helper"
@@ -81,7 +84,10 @@ screen_shot() {
 
 classify_item() (
     # Keep warnings separate from JSON, but include stderr on failure.
-    errors=$(mktemp "$state/classifier-XXXXXXXX") || exit 1
+    errors=$(mktemp "$state/classifier-XXXXXXXX") || {
+        echo "Could not create a temporary file for classifier diagnostics."
+        exit 1
+    }
     trap 'rm -f -- "$errors"' EXIT
     result=$(PATH="$PATH:$HOME/.cargo/bin" timeout 2 poe2-classifier --json <<< "$1" 2> "$errors") || {
         status=$?
@@ -103,7 +109,7 @@ classify_item() (
           then error("Missing classifier item name")
           elif (.reasons | type != "array" or any(.[]; type != "string"))
           then error("Invalid classifier reasons")
-          else .action, .name, .reasons[] end' <<< "$result" || {
+          else .action, .name, .reasons[] end' <<< "$result" 2>> "$errors" || {
         cat "$errors"
         exit 1
     }
@@ -141,13 +147,16 @@ copy_item() {
     item=${item//$'\r'/}
     [[ $item == 'Item Class: '* && $item == *$'\nRarity: '* ]] || fail "No PoE item on the clipboard."
 
-    if verdict=$(classify_item "$item" 2>&1 | jq -Rrs '@html'); then
+    # Only the validated classifier output can decide whether to skip AI.
+    if verdict=$(classify_item "$item" | jq -Rrs '@html'); then
         decision=${verdict%%$'\n'*}
         verdict="$decision: ${verdict#*$'\n'}"
-        if [[ $decision != REVIEW ]]; then
-            notify "$verdict"
-            return
-        fi
+        case $decision in
+            DISENCHANT | VENDOR | SALVAGE)
+                notify "$verdict"
+                return
+                ;;
+        esac
         notice_ms=5000
     else
         verdict="ERROR: $verdict"

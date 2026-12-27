@@ -36,11 +36,18 @@ echo '{"data":{"sessionID":"test"}}'
 EOF
 chmod +x "$HOME/bin/"* "$HOME/.local/share/mise/shims/opencode"
 xdotool() { :; }
+mktemp() {
+	if [[ -n ${overlay_warning:-} ]]; then
+		printf '%s\n' "$overlay_warning" >&2
+		[[ ! -v LD_PRELOAD ]] || return 1
+	fi
+	command mktemp "$@"
+}
 notify-send() {
 	printf '%s\n' "$2" >"$HOME/duration"
 	printf '%s\n' "${!#}" >"$HOME/notification"
 }
-export -f xdotool notify-send
+export -f xdotool mktemp notify-send
 export classifier_result classifier_status=0
 
 review='[{"action":"REVIEW","name":"Test Ring","rule":"protected.incomplete","reasons":["Incomplete or unrecognised item data"]}]'
@@ -122,6 +129,13 @@ check_review() {
 
 classifier_result=$review
 check_review "Incomplete or unrecognised item data" --prompt "Check this"
+
+# Steam can print loader diagnostics from a helper process before the verdict.
+overlay_warning="ERROR: ld.so: object 'gameoverlayrenderer.so' from LD_PRELOAD cannot be preloaded (wrong ELF class: ELFCLASS32): ignored." \
+	LD_PRELOAD='' check_review "Incomplete or unrecognised item data" 2>"$HOME/overlay.log"
+[[ $(<"$HOME/notification") != *gameoverlayrenderer* ]]
+grep -q gameoverlayrenderer "$HOME/overlay.log"
+
 local_result='{"action":"VENDOR","name":"Test Ring","reasons":["Discard"]}'
 for classifier_result in '[]' "[$local_result,$local_result]"; do
 	check_review "Expected one classifier result" --prompt "Check this"
