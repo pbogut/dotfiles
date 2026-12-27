@@ -149,6 +149,7 @@ copy_item() {
 
     # Only the validated classifier output can decide whether to skip AI.
     if verdict=$(classify_item "$item" | jq -Rrs '@html'); then
+        notice_ms=5000
         decision=${verdict%%$'\n'*}
         verdict="$decision: ${verdict#*$'\n'}"
         case $decision in
@@ -157,7 +158,6 @@ copy_item() {
                 return
                 ;;
         esac
-        notice_ms=5000
     else
         verdict="ERROR: $verdict"
         notice_ms=10000

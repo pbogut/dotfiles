@@ -68,7 +68,7 @@ check_local() {
 	rm -f "$HOME/notification"
 	bash "$helper" --copy-item "$@"
 	[[ $(<"$HOME/notification") == "$action: Test Ring"$'\nFirst reason\nSecond reason' ]]
-	[[ $(<"$HOME/duration") == 3000 ]]
+	[[ $(<"$HOME/duration") == 5000 ]]
 	[[ ! -e $HOME/sent ]]
 	cmp "$items" "$HOME/original"
 }
@@ -84,6 +84,7 @@ done
 rm "$HOME/classified"
 bash "$helper" --send
 [[ ! -e $items && ! -e $HOME/classified ]]
+[[ $(<"$HOME/duration") == 3000 ]]
 [[ $(jq -r .text "$HOME/sent") == "List of the items I collected."$'\n\n'"$clipboard" ]]
 rm "$HOME/sent"
 
