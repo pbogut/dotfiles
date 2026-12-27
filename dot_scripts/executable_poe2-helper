@@ -11,12 +11,13 @@ usage() {
     cat << 'EOF'
 poe2-helper --screen-shot [--prompt TEXT]   Send a Gamescope screenshot
 poe2-helper --screen-shot --append          Collect a screenshot without sending
-poe2-helper --copy-item [--prompt TEXT]     Send the hovered item
-poe2-helper --copy-item --append            Collect an item without sending
+poe2-helper --copy-item [--prompt TEXT]     Classify the hovered item and send it if needed
+poe2-helper --copy-item --append            Classify and collect items that need review
 poe2-helper --send [--prompt TEXT]          Send collected items and screenshots together
 poe2-helper --clear                         Discard collected items and screenshots
 
-Sending requires POE2_OPENCODE_SESSION to be exported.
+DISENCHANT, VENDOR and SALVAGE only show a notification. REVIEW and classifier
+errors use the selected send or append action. Sending requires POE2_OPENCODE_SESSION.
 EOF
 }
 
@@ -28,6 +29,10 @@ fail() {
     echo "$1" >&2
     notify "$1"
     exit 1
+}
+
+require_session() {
+    [[ -n $session ]] || fail "Export POE2_OPENCODE_SESSION in ~/.profile.local before sending."
 }
 
 send() {
@@ -71,7 +76,7 @@ screen_shot() {
 }
 
 copy_item() {
-    local owner item
+    local owner item verdict
     [[ -n ${GAME_DISPLAY:-} ]] || fail "Use steam-game --bind or set GAME_DISPLAY."
 
     # Own the empty clipboard until the game replaces it. Never reuse a previous item.
@@ -85,10 +90,24 @@ copy_item() {
     item=${item//$'\r'/}
     [[ $item == 'Item Class: '* && $item == *$'\nRarity: '* ]] || fail "No PoE item on the clipboard."
 
+    # Only a single successful local verdict can skip AI review.
+    if verdict=$(PATH="$PATH:$HOME/.cargo/bin" timeout 2 poe2-classifier --json <<< "$item" |
+        jq -ers '
+            select(length == 1) | .[0]
+            | select(type == "array" and length == 1) | .[0]
+            | select(.action == "DISENCHANT" or .action == "VENDOR" or .action == "SALVAGE")
+            | select(.name | type == "string" and length > 0)
+            | select(.reasons | type == "array" and all(.[]; type == "string"))
+            | ["\(.action): \(.name)", .reasons[]] | join("\n") | @html'); then
+        notify "$verdict"
+        return
+    fi
+
     if [[ $append == yes ]]; then
         printf '%s\n\n' "$item" >> "$items"
         notify "Items collected: $(grep -c '^Item Class:' "$items")"
     else
+        require_session
         send "${prompt:-Here is the item.}"$'\n\n'"$item"
         notify "Item sent to your Ranger session."
     fi
@@ -151,8 +170,8 @@ done
 if [[ -n $prompt && ($append == yes || $action == --clear) ]]; then
     fail "Use --prompt when sending."
 fi
-if [[ $append == no && $action != --clear && -z $session ]]; then
-    fail "Export POE2_OPENCODE_SESSION in ~/.profile.local before sending."
+if [[ $append == no && ($action == --screen-shot || $action == --send) ]]; then
+    require_session
 fi
 
 cd "$HOME/Wiki/games/poe2"
