@@ -12,8 +12,11 @@ fi
 
 session=${POE2_OPENCODE_SESSION:-}
 opencode="$HOME/.local/share/mise/shims/opencode"
+classifier=/storage/projects/github.com/pbogut/poe2-classifier/master/target/release/poe2-classifier
+[[ -x $classifier ]] || classifier=poe2-classifier
 state="$XDG_RUNTIME_DIR/poe2-helper"
-items="$state/items.txt"
+items="$state/items.jsonl"
+legacy_items="$state/items.txt"
 screenshots="$state/screenshots.txt"
 
 usage() {
@@ -26,7 +29,8 @@ poe2-helper --send [--prompt TEXT]          Send collected items and screenshots
 poe2-helper --clear                         Discard collected items and screenshots
 
 DISENCHANT, VENDOR and SALVAGE only show a notification. REVIEW and classifier
-errors show the reason alongside the send or queue status.
+errors show the reason alongside the send or queue status. Reviews include
+the original classification ID when available for feedback.
 Sending requires POE2_OPENCODE_SESSION. Set POE2_CHARACTER_PROFILE to use a
 classifier profile. Both can be set in ~/.config/poe2-helper.env.
 EOF
@@ -105,7 +109,7 @@ classify_item() (
         exit 1
     }
     trap 'rm -f -- "$errors"' EXIT
-    result=$(PATH="$PATH:$HOME/.cargo/bin" timeout 2 poe2-classifier --json \
+    result=$(PATH="$PATH:$HOME/.cargo/bin" timeout 2 "$classifier" --json \
         ${POE2_CHARACTER_PROFILE:+--profile "$POE2_CHARACTER_PROFILE"} <<< "$1" 2> "$errors") || {
         status=$?
         if ((status == 124)); then
@@ -117,7 +121,12 @@ classify_item() (
         exit 1
     }
 
-    jq -ers '
+    # The CLI can emit an ID even if the history write failed.
+    logged=true
+    if grep -q '^Could not save classifier history:' "$errors"; then
+        logged=false
+    fi
+    jq -ces --arg text "$1" --argjson logged "$logged" '
         if length != 1 or (.[0] | type != "array" or length != 1)
         then error("Expected one classifier result") else .[0][0] end
         | if (.action | IN("REVIEW", "DISENCHANT", "VENDOR", "SALVAGE") | not)
@@ -126,31 +135,66 @@ classify_item() (
           then error("Missing classifier item name")
           elif (.reasons | type != "array" or any(.[]; type != "string"))
           then error("Invalid classifier reasons")
-          else .action, .name, .reasons[] end' <<< "$result" 2>> "$errors" || {
+          elif (.rule | type != "string" or length == 0)
+          then error("Missing classifier rule")
+          else {text: $text, name, action, rule, reasons, id} end
+        | if $logged and (.id | type == "string" and test("^[0-7][0-9A-HJKMNP-TV-Z]{25}$"))
+          then . else .id = null end' <<< "$result" 2>> "$errors" || {
         cat "$errors"
         exit 1
     }
 )
 
-queue_item() {
-    local item=$1 duplicate=false label="Items queued for AI"
-    if [[ -s $items ]]; then
-        # A blank line separates items only when the next item header follows.
-        duplicate=$(jq -Rs --arg item "$item" '
-            rtrimstr("\n\n") | split("\n\n(?=Item Class: )"; "") | any(. == $item)
-        ' "$items") || fail "Could not read the item queue."
+queue_rows() {
+    # Carry pending copies from the old text queue through the next successful send.
+    if [[ -s $legacy_items ]]; then
+        jq -Rsc 'rtrimstr("\n\n") | split("\n\n(?=Item Class: )"; "")[]
+            | {text: ., id: null, action: "UNTRACKED"}' "$legacy_items" || return 1
     fi
+    if [[ -s $items ]]; then
+        cat "$items"
+    fi
+}
 
-    if [[ $duplicate == true ]]; then
+format_items() {
+    jq -ers '
+        if length == 0 or any(.text | type != "string" or length == 0)
+        then error("Invalid item queue") end
+        | map("Classifier: \({id, action, rule, reasons} | tojson)\n\(.text)")
+        | join("\n\n")'
+}
+
+queue_item() {
+    local row=$1 summary mode count pending label="Items queued for AI"
+    summary=$(queue_rows | jq -rs --argjson row "$row" '
+        (map(select(.text == $row.text)) | first) as $old
+        | [if $old == null then "append"
+           elif $old.id == null and $row.id != null then "replace"
+           else "duplicate" end, length] | @tsv
+    ') || fail "Could not read the item queue."
+    read -r mode count <<< "$summary"
+    if [[ $mode == replace ]]; then
+        # A successful retry replaces the entire untracked copy, in place.
+        pending=$(mktemp "$state/items-XXXXXXXX") || fail "Could not create the item queue."
+        if ! queue_rows | jq -c --argjson row "$row" '
+            if .text == $row.text then $row else . end
+        ' > "$pending" || ! mv -- "$pending" "$items"; then
+            rm -f -- "$pending"
+            fail "Could not update the item queue."
+        fi
+        rm -f -- "$legacy_items"
+        label="Updated queued item. Total items"
+    elif [[ $mode == duplicate ]]; then
         label="Already queued. Total items"
     else
-        printf '%s\n\n' "$item" >> "$items" || fail "Could not queue the item for AI."
+        printf '%s\n' "$row" >> "$items" || fail "Could not queue the item for AI."
+        count=$((count + 1))
     fi
-    notify "$label: $(grep -c '^Item Class:' "$items")"
+    notify "$label: $count"
 }
 
 copy_item() {
-    local owner item details
+    local owner item row details formatted
     [[ -n ${GAME_DISPLAY:-} ]] || fail "Use steam-game --bind or set GAME_DISPLAY."
 
     # Own the empty clipboard until the game replaces it. Never reuse a previous item.
@@ -165,9 +209,9 @@ copy_item() {
     [[ $item == 'Item Class: '* && $item == *$'\nRarity: '* ]] || fail "No PoE item on the clipboard."
 
     # Only the validated classifier output can decide whether to skip AI.
-    if details=$(classify_item "$item" | jq -Rrs '@html'); then
-        classifier_action=${details%%$'\n'*}
-        details=${details#*$'\n'}
+    if row=$(classify_item "$item"); then
+        classifier_action=$(jq -r '.action' <<< "$row")
+        details=$(jq -r '(.name, .reasons[]) | @html' <<< "$row")
         case $classifier_action in
             DISENCHANT | VENDOR | SALVAGE)
                 notify "$details"
@@ -176,23 +220,29 @@ copy_item() {
         esac
     else
         classifier_action=ERROR
+        details=$(jq -Rrs '@html' <<< "$row")
+        row=$(jq -nc --arg text "$item" '{text: $text, id: null, action: "ERROR"}')
     fi
     notice_prefix=$details$'\n'
 
     if [[ $append == yes ]]; then
-        queue_item "$item"
+        queue_item "$row"
     else
         require_session
-        send "${prompt:-Here is the item.}"$'\n\n'"$item"
+        formatted=$(format_items <<< "$row") || fail "Could not format the item."
+        send "${prompt:-Here is the item.}"$'\n\n'"$formatted"
         notify "Item sent to your Ranger session."
     fi
 }
 
 send_collected() {
-    local text shot
-    if [[ -s $items && ${#shots[@]} -gt 0 ]]; then
+    local text shot formatted=
+    if [[ -s $items || -s $legacy_items ]]; then
+        formatted=$(queue_rows | format_items) || fail "Could not read the item queue."
+    fi
+    if [[ -n $formatted && ${#shots[@]} -gt 0 ]]; then
         text="Here are the items and screenshots I collected."
-    elif [[ -s $items ]]; then
+    elif [[ -n $formatted ]]; then
         text="List of the items I collected."
     elif ((${#shots[@]})); then
         text="Here are the screenshots I collected."
@@ -201,14 +251,14 @@ send_collected() {
     fi
 
     text=${prompt:-$text}
-    if [[ -s $items ]]; then
-        text+=$'\n\n'"$(< "$items")"
+    if [[ -n $formatted ]]; then
+        text+=$'\n\n'"$formatted"
     fi
     for shot in "${shots[@]}"; do
         [[ -s $shot ]] || fail "A collected screenshot is missing. Use --clear to discard the collection."
     done
     send "$text" "${shots[@]}"
-    rm -f -- "$items" "$screenshots"
+    rm -f -- "$items" "$legacy_items" "$screenshots"
     notify "Collection sent to your Ranger session."
 }
 
@@ -271,7 +321,7 @@ case $action in
     --copy-item) copy_item ;;
     --send) send_collected ;;
     --clear)
-        rm -f -- "$items" "$screenshots" "${shots[@]}"
+        rm -f -- "$items" "$legacy_items" "$screenshots" "${shots[@]}"
         notify "Collection cleared."
         ;;
 esac
