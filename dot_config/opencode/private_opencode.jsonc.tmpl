@@ -84,9 +84,9 @@
   "plugins": [
     "-opencode.fork-notice",
     { "package": "@plannotator/opencode@latest", "options": { "workflow": "manual" } },
-    "@slkiser/opencode-quota@latest",
+    { "package": "github:pbogut/project-mcp#master::path:opencode" },
+    { "package": "@slkiser/opencode-quota@latest" },
     { "package": "file:///usr/lib/opencode-pocket/plugin" },
-    "github:pbogut/project-mcp#master::path:opencode",
   ],
   "formatter": {
     // Adding a custom formatter enables the built-ins.
