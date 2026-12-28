@@ -35,15 +35,17 @@ EOF
 # Keep the classifier explanation visible even if sending the item fails.
 classifier_action=
 notice_prefix=
-notice_ms=3000
 notify() {
     local title="PoE 2 · OpenCode"
-    local -a icon=()
+    local -a options=()
     if [[ -n $classifier_action ]]; then
         title="$classifier_action · PoE 2"
-        icon=(--app-icon "$HOME/Icons/custom/poe2-${classifier_action,,}.svg")
+        [[ $classifier_action == REVIEW ]] || options+=(-t 10000)
+        options+=(--app-icon "$HOME/Icons/custom/poe2-${classifier_action,,}.svg")
+    else
+        options=(-t 3000)
     fi
-    notify-send -t "$notice_ms" "${icon[@]}" -- "$title" "$notice_prefix$1" || true
+    notify-send "${options[@]}" -- "$title" "$notice_prefix$1" || true
 }
 
 fail() {
@@ -164,7 +166,6 @@ copy_item() {
 
     # Only the validated classifier output can decide whether to skip AI.
     if details=$(classify_item "$item" | jq -Rrs '@html'); then
-        notice_ms=5000
         classifier_action=${details%%$'\n'*}
         details=${details#*$'\n'}
         case $classifier_action in
@@ -175,7 +176,6 @@ copy_item() {
         esac
     else
         classifier_action=ERROR
-        notice_ms=10000
     fi
     notice_prefix=$details$'\n'
 

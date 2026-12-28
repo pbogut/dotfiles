@@ -51,9 +51,12 @@ mktemp() {
 	command mktemp "$@"
 }
 notify-send() {
-	local icon=
-	printf '%s\n' "$2" >"$HOME/duration"
-	shift 2
+	local icon='' duration=default
+	if [[ $1 == -t ]]; then
+		duration=$2
+		shift 2
+	fi
+	printf '%s\n' "$duration" >"$HOME/duration"
 	if [[ $1 == --app-icon ]]; then
 		icon=$2
 		shift 2
@@ -67,9 +70,11 @@ export -f xdotool mktemp notify-send
 export classifier_result classifier_status=0
 
 check_header() {
-	local icon="Icons/custom/poe2-${1,,}.svg"
+	local icon="Icons/custom/poe2-${1,,}.svg" duration=10000
+	if [[ $1 == REVIEW ]]; then duration=default; fi
 	[[ $(<"$HOME/title") == "$1 · PoE 2" ]]
 	[[ $(<"$HOME/icon") == "$HOME/$icon" && -s $root/$icon ]]
+	[[ $(<"$HOME/duration") == "$duration" ]]
 }
 
 review='[{"action":"REVIEW","name":"Test Ring","rule":"protected.incomplete","reasons":["Incomplete or unrecognised item data"]}]'
@@ -78,7 +83,6 @@ bash "$helper" --copy-item --append
 [[ $(<"$HOME/classified") == "$clipboard" && $(<"$items") == "$clipboard" && ! -e $HOME/sent ]]
 check_header REVIEW
 [[ $(<"$HOME/notification") == $'Test Ring\nIncomplete or unrecognised item data\nItems queued for AI: 1' ]]
-[[ $(<"$HOME/duration") == 5000 ]]
 cp "$items" "$HOME/original"
 
 # Even a repeated copy goes through the classifier before checking the queue.
@@ -93,7 +97,6 @@ check_local() {
 	bash "$helper" --copy-item "$@"
 	check_header "$action"
 	[[ $(<"$HOME/notification") == $'Test Ring\nFirst reason\nSecond reason' ]]
-	[[ $(<"$HOME/duration") == 5000 ]]
 	[[ ! -e $HOME/sent ]]
 	cmp "$items" "$HOME/original"
 }
@@ -134,25 +137,22 @@ cmp "$items" "$HOME/original"
 bash "$helper" --clear
 
 check_review() {
-	local expected=$1 previous=$'Item Class: Boots\nRarity: Rare\nPrevious item' ms=10000 verdict=ERROR
+	local expected=$1 previous=$'Item Class: Boots\nRarity: Rare\nPrevious item' verdict=ERROR
 	shift
 	if [[ $classifier_result == "$review" ]]; then
 		verdict=REVIEW
-		ms=5000
 	fi
 	printf '%s\n\n' "$previous" >"$items"
 	bash "$helper" --copy-item --append
 	check_header "$verdict"
 	[[ $(<"$items") == "$previous"$'\n\n'"$clipboard" && ! -e $HOME/sent ]]
 	[[ $(<"$HOME/notification") == *"$expected"*'Items queued for AI: 2' ]]
-	[[ $(<"$HOME/duration") == "$ms" ]]
 	cp "$items" "$HOME/before-send"
 	bash "$helper" --copy-item "$@"
 	check_header "$verdict"
 	cmp "$items" "$HOME/before-send"
 	[[ $(jq -r .text "$HOME/sent") == "${2:-Here is the item.}"$'\n\n'"$clipboard" ]]
 	[[ $(<"$HOME/notification") == *"$expected"*'Item sent to your Ranger session.' ]]
-	[[ $(<"$HOME/duration") == "$ms" ]]
 	rm "$HOME/sent" "$items"
 }
 
