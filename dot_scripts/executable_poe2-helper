@@ -4,6 +4,12 @@ set -euo pipefail
 # Keep Steam's overlay out of the helper's child processes.
 unset LD_PRELOAD
 
+config="$HOME/.config/poe2-helper.env"
+if [[ -f "$config" ]]; then
+    # shellcheck disable=SC1090
+    source "$config"
+fi
+
 session=${POE2_OPENCODE_SESSION:-}
 opencode="$HOME/.local/share/mise/shims/opencode"
 state="$XDG_RUNTIME_DIR/poe2-helper"
@@ -21,7 +27,8 @@ poe2-helper --clear                         Discard collected items and screensh
 
 DISENCHANT, VENDOR and SALVAGE only show a notification. REVIEW and classifier
 errors show the reason alongside the send or queue status.
-Sending requires POE2_OPENCODE_SESSION.
+Sending requires POE2_OPENCODE_SESSION. Set POE2_CHARACTER_PROFILE to use a
+classifier profile. Both can be set in ~/.config/poe2-helper.env.
 EOF
 }
 
@@ -46,7 +53,7 @@ fail() {
 }
 
 require_session() {
-    [[ -n $session ]] || fail "Export POE2_OPENCODE_SESSION in ~/.profile.local before sending."
+    [[ -n $session ]] || fail "POE2_OPENCODE_SESSION is empty"
 }
 
 send() {
@@ -96,7 +103,8 @@ classify_item() (
         exit 1
     }
     trap 'rm -f -- "$errors"' EXIT
-    result=$(PATH="$PATH:$HOME/.cargo/bin" timeout 2 poe2-classifier --json <<< "$1" 2> "$errors") || {
+    result=$(PATH="$PATH:$HOME/.cargo/bin" timeout 2 poe2-classifier --json \
+        ${POE2_CHARACTER_PROFILE:+--profile "$POE2_CHARACTER_PROFILE"} <<< "$1" 2> "$errors") || {
         status=$?
         if ((status == 124)); then
             echo "poe2-classifier timed out after 2 seconds."

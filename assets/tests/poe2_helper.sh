@@ -7,8 +7,9 @@ fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
 export HOME="$fixture" XDG_RUNTIME_DIR="$fixture" GAME_DISPLAY=:test POE2_OPENCODE_SESSION=test
 export PATH="$HOME/bin:$PATH"
-mkdir -p "$HOME/bin" "$HOME/Wiki/games/poe2" "$HOME/.local/share/mise/shims"
-touch "$HOME/.profile.local"
+unset POE2_CHARACTER_PROFILE
+export expected_profile=
+mkdir -p "$HOME/bin" "$HOME/.config" "$HOME/Wiki/games/poe2" "$HOME/.local/share/mise/shims"
 items="$HOME/poe2-helper/items.txt"
 export clipboard=$'Item Class: Rings\nRarity: Rare\nTest Ring'
 
@@ -20,7 +21,12 @@ fi
 EOF
 cat >"$HOME/bin/poe2-classifier" <<'EOF'
 #!/usr/bin/env bash
-[[ $* == --json ]] || exit 1
+[[ $1 == --json ]] || exit 1
+if [[ -n $expected_profile ]]; then
+    [[ $# == 3 && $2 == --profile && $3 == "$expected_profile" ]] || exit 1
+else
+    [[ $# == 1 ]] || exit 1
+fi
 cat >> "$HOME/classified"
 if [[ -n ${classifier_stderr:-} ]]; then
     printf '%s\n' "$classifier_stderr" >&2
@@ -152,6 +158,19 @@ check_review() {
 
 classifier_result=$review
 check_review "Incomplete or unrecognised item data" --prompt "Check this"
+
+# An empty profile behaves like an unset one. Keep paths with spaces intact.
+POE2_CHARACTER_PROFILE='' check_review "Incomplete or unrecognised item data"
+profile="$HOME/Wiki/games/poe2/my ranger.toml"
+POE2_CHARACTER_PROFILE="$profile" expected_profile="$profile" check_review "Incomplete or unrecognised item data"
+
+# The optional config can supply both settings without exporting them.
+cat >"$HOME/.config/poe2-helper.env" <<'EOF'
+POE2_OPENCODE_SESSION=test
+POE2_CHARACTER_PROFILE="$HOME/Wiki/games/poe2/ranger.toml"
+EOF
+POE2_OPENCODE_SESSION='' expected_profile="$HOME/Wiki/games/poe2/ranger.toml" check_review "Incomplete or unrecognised item data"
+rm "$HOME/.config/poe2-helper.env"
 
 # Steam can print loader diagnostics from a helper process before the verdict.
 overlay_warning="ERROR: ld.so: object 'gameoverlayrenderer.so' from LD_PRELOAD cannot be preloaded (wrong ELF class: ELFCLASS32): ignored." \
