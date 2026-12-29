@@ -171,6 +171,42 @@ test("force removal compares raw filenames and status before discarding changes"
   assert.ok(existsSync(file(255)));
 });
 
+test("removal rejects a branch switch during the preview before teardown", t => {
+  const { folder, root, run, git, doc, options } = fixture(t);
+  const linked = join(root, "topic");
+  git(folder, "worktree", "add", "-b", "topic", linked);
+  git(folder, "remote", "add", "origin", folder);
+  markProject(doc, options, "topic", linked);
+  const preview = () => run("check-remove", { space: "topic", offerForce: true }, linked);
+  assert.equal(preview().branch, "topic");
+  options.env.LINKED = linked;
+  git(folder, "config", "remote.origin.uploadpack", 'git -C "$LINKED" switch -q -c other && exec git-upload-pack');
+  assert.throws(preview, /checkout changed/);
+  assert.equal(git(linked, "branch", "--show-current"), "other");
+});
+
+test("force removal compares the advertised origin tip even when fetch fails", t => {
+  const { folder, root, run, git, doc, options } = fixture(t);
+  const linked = join(root, "topic"), origin = join(root, "remote");
+  git(folder, "worktree", "add", "-b", "topic", linked);
+  git(folder, "clone", folder, origin);
+  git(folder, "remote", "add", "origin", origin);
+  markProject(doc, options, "topic", linked);
+  writeFileSync(join(root, "git"), `#!/bin/sh
+if [ "$1" = fetch ]; then exit 1; fi
+exec /usr/bin/git "$@"
+`, { mode: 0o700 });
+  options.env.PATH = `${root}:${options.env.PATH}`;
+  const advance = () => git(origin, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+    "commit", "--allow-empty", "-m", "remote work");
+  advance();
+  const preview = run("check-remove", { space: "topic", offerForce: true }, linked);
+  assert.ok(preview.warnings[0].includes(git(origin, "rev-parse", "HEAD")));
+  advance();
+  assert.throws(() => run("remove", { ...preview, force: true }, linked), /changed/);
+  assert.ok(existsSync(linked));
+});
+
 test("force removal rechecks ignored nested checkouts after contacting origin", t => {
   const { folder, root, run, git, doc, options } = fixture(t);
   const linked = join(root, "topic");
@@ -224,6 +260,8 @@ test("force removal detects newly hidden files and releases the reservation afte
   commit(child.folder, "more");
   const preview = () => invoke("check-remove", { space: child.space, offerForce: true });
   git(child.folder, "update-index", "--assume-unchanged", "tracked");
+  assert.throws(() => invoke("check-remove", { space: child.space }), error =>
+    error.stderr.trim() === `Cannot verify hidden index changes in ${child.folder}.`);
   const before = preview();
   git(child.folder, "update-index", "--assume-unchanged", "more");
   writeFileSync(join(child.folder, "more"), "keep");
