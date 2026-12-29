@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { closeOverlay, notify, run, setShared, spaces, theme } from "herdr";
+import { closeOverlay, notify, panes, run, setShared, spaces, theme } from "herdr";
 import SnoozeCalendar from "./snooze-calendar.js";
 import { assignHints } from "./hints.js";
 import { openSnoozePicker } from "./open-snooze.js";
@@ -127,8 +127,30 @@ export class ConfirmSnooze {
 }
 
 export class Suspended {
-  constructor(id) {
+  constructor(id, cx) {
     this.id = id;
+    this.handle = cx.focus_handle();
+  }
+
+  wakeButton(space, saved, t) {
+    const active = () => panes().some(p => p.focused && p.tab === saved.tab && p.mod === "pbogut-spaces");
+    const restore = () => wake(space.id);
+    return h_flex().id("snooze-wake").items_center().justify_between()
+      .rounded(6).px(12).py(8).bg(t.selected).cursor_pointer()
+      .hover((el) => el.bg(t.hover)).on_click(restore)
+      .track_focus(this.handle)
+      // Herdr retains the pane between visits. Focus after the button is laid out each time.
+      .on_size_change(() => {
+        if (active()) this.handle.focus();
+      })
+      .on_key_down((event, cx) => {
+        if (event.keystroke !== "w" || event.is_held || !active()) return;
+        cx.stop_propagation();
+        restore();
+      })
+      .child("Wake up")
+      .child(div().px(4).rounded(3).border_1().border_color(t.border)
+        .text_size(11).text_color(t.accent).child("w"));
   }
 
   render() {
@@ -145,9 +167,7 @@ export class Suspended {
         .when(saved, (el) => el
           .child(div().text_color(t.muted).child(until || "Suspended"))
           .child(tabList(saved.tabs, t))
-          .child(div().id("snooze-wake").rounded(6).px(12).py(8).bg(t.selected).cursor_pointer()
-            .hover((el) => el.bg(t.hover)).on_click(() => wake(space.id))
-            .child("Wake up"))));
+          .child(this.wakeButton(space, saved, t))));
   }
 }
 

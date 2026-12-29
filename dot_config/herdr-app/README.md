@@ -1126,8 +1126,8 @@ or wake another project without switching spaces, right-click it in the
 sidebar and choose **Suspend** or **Wake up**.
 
 **Suspend** keeps the worktree in its current folder and preserves any snooze
-deadline. Only **Wake up** reopens suspended tabs. You can visit a suspended
-space to see its saved tabs and use the **Wake up** button there.
+deadline. Visiting a suspended space shows its saved tabs. Press `w` on the
+**Suspended** tab or click **Wake up** to reopen them.
 
 Herdr automatically suspends projects after 24 hours of inactivity. It checks
 once when the layout and terminals load at startup, then hourly. The project

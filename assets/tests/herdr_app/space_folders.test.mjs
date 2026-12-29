@@ -1393,8 +1393,22 @@ test("the visible Suspended tab wakes its own core when a second machine has the
     "desk/s1": { tab: "desk/placeholder", tabs: [] },
   });
   app.state.overlays.push({ props: { suspendedSpace: "s1" } });
-  find(app.popup().render(app.cx), "snooze-wake").attrs.on_click[0]();
-  assert.equal(app.state.commands.at(-1).command, "pbogut-tabs.restore@desk/s1");
+  const button = find(app.popup().render(app.cx), "snooze-wake");
+  assert.equal(button.nodes[0], "Wake up");
+  assert.equal(button.nodes[1].nodes[0], "w");
+  assert.ok(button.nodes[1].attrs.border_1);
+  const press = (keystroke, is_held = false) => button.attrs.on_key_down[0]({ keystroke, is_held }, app.cx);
+  app.state.panes = [{ tab: "desk/placeholder", focused: true, terminal: "shell" }];
+  press("w");
+  app.state.panes = [{ tab: "desk/placeholder", focused: true, mod: "pbogut-spaces" }];
+  press("shift-w");
+  press("ctrl-w");
+  press("w", true);
+  assert.deepEqual(app.state.commands, []);
+  press("w");
+  assert.deepEqual(app.state.commands.map(c => c.command), ["pbogut-tabs.restore@desk/s1"]);
+  button.attrs.on_click[0]();
+  assert.deepEqual(app.state.commands.map(c => c.command), ["pbogut-tabs.restore@desk/s1", "pbogut-tabs.restore@desk/s1"]);
 });
 
 test("timed and manual returns keep their bell until the actual space is focused", async () => {

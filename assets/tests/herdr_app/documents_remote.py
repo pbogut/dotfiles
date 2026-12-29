@@ -102,8 +102,13 @@ def main(root):
         wait(lambda: not doc(host).get("busy"), "Suspend releases claim")
         assert not doc(viewer).get("projects")
         call(viewer, "xdotool", "windowfocus", viewer["WINDOW"])
-        app(viewer, "do", "space.select", "--id", remote)
-        app(viewer, "do", "pbogut-tabs.wake")
+        previous = app(viewer, "status")["space"]
+        # A retained pane must take keyboard focus again on the second visit.
+        # Wait for each frame: space.select returns before the button is laid out.
+        for target in (remote, previous, remote):
+            app(viewer, "do", "space.select", "--id", target)
+            call(viewer, "herdr-app", "shot", str(root / "visit.png"))
+        call(viewer, "xdotool", "key", "w")
         wait(lambda: [t["name"] for t in tabs(host)] == ["shell", "shell-2"], "Remote wake restores host tabs")
         wait(lambda: not shared(host, "pbogut.spaces.suspended"), "Host clears stale snapshot")
         wait(lambda: not doc(host).get("busy"), "Wake releases claim")

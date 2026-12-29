@@ -215,7 +215,7 @@ export function tone(t, status) {
 export default class Spaces extends View {
   init(_props, cx) {
     if (props()?.suspendedSpace) {
-      this.popup = new Suspended(props().suspendedSpace);
+      this.popup = new Suspended(props().suspendedSpace, cx);
       return;
     }
     if (props()?.confirmSnooze) {
