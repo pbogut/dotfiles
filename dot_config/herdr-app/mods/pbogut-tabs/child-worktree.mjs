@@ -1,7 +1,7 @@
 // Runs on the owning machine, from the child root. Core IDs are already local.
 import { execFileSync, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, openSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, constants, existsSync, openSync, readdirSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { core } from "./recovery.mjs";
@@ -55,9 +55,14 @@ async function locked(folder, role, run) {
   }
 }
 
-function changes(folder) {
-  const entries = git(folder, "--no-optional-locks", "status", "--porcelain=v1", "-z",
+function porcelain(folder, quoted = false) {
+  return git(folder, "--no-optional-locks", ...(quoted ? ["-c", "core.quotePath=true"] : []),
+    "status", "--porcelain=v1", ...(quoted ? [] : ["-z"]),
     "--no-renames", "--untracked-files=all", "--ignore-submodules=none");
+}
+
+function changes(folder) {
+  const entries = porcelain(folder);
   const tracked = [], untracked = [];
   for (const entry of entries.split("\0").filter(Boolean)) {
     if (entry.startsWith("?? ")) untracked.push(entry.slice(3));
@@ -172,9 +177,14 @@ function ancestor(folder, base, tip) {
   }
 }
 
-function visibleIndex(folder) {
-  if (/^[a-zS] /m.test(git(folder, "ls-files", "-v")))
-    throw new Error(`Cannot verify hidden index changes in ${folder}.`);
+function reject(message) {
+  throw new Error(message);
+}
+
+function visibleIndex(folder, report = reject) {
+  const hidden = git(folder, "-c", "core.quotePath=true", "ls-files", "-v")
+    .split("\n").filter(line => /^[a-zS] /.test(line));
+  if (hidden.length) report(`Cannot verify hidden index changes in ${folder}: ${JSON.stringify(hidden)}`);
 }
 
 function localPaths({ tracked, untracked }) {
@@ -308,16 +318,21 @@ async function lifecycle(record, checkout, action, input) {
 // Bare clones need not have origin/HEAD, and a cached symref can be stale.
 // Fetch missing objects without updating tracking refs or the user's FETCH_HEAD.
 function originDefault(folder) {
+  // Bound the whole network process group, including Git's transport, even
+  // when the outer shell is holding a worktree lock for the final check.
+  // SIGTERM can end Git before a transport holding its output pipes exits.
+  const remoteGit = (...args) => run(folder, ["timeout", "-s", "KILL", "12s", "git", ...args], "pipe");
+  let branch;
   try {
-    const remote = git(folder, "ls-remote", "--symref", "origin", "HEAD");
-    const branch = /^ref: refs\/heads\/(.+)\tHEAD$/m.exec(remote)?.[1];
+    const remote = remoteGit("ls-remote", "--symref", "origin", "HEAD");
+    branch = /^ref: refs\/heads\/(.+)\tHEAD$/m.exec(remote)?.[1];
     const tip = /^([0-9a-f]+)\tHEAD$/m.exec(remote)?.[1];
     if (!branch || !oid.test(tip)) throw new Error();
     if (!pseudoRef(folder, `${tip}^{commit}`))
-      git(folder, "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--refmap=", "origin", tip);
+      remoteGit("fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--refmap=", "origin", tip);
     return { branch, tip };
   } catch {
-    throw new Error("Cannot verify the default branch on origin. Check the remote and connection.");
+    return { branch, tip: null };
   }
 }
 
@@ -335,7 +350,39 @@ async function staleRegistration(value, child, space) {
   return { id: child.id, identity: child.identity, space: child.space };
 }
 
-async function checkRemoval(value, space, { checkout, worktrees, verifyReceipt, verifyCheckoutGone }, token) {
+function nestedRepository(folder) {
+  // Bare repositories can own other worktrees. Let find pass the original
+  // path bytes to the shell, even when the directory name isn't UTF-8.
+  return run(folder, ["find", ".", "-mindepth", "2", "(", "-name", ".git", "-o",
+    "-name", "HEAD", "-exec", "sh", "-c",
+    'dir=${1%/*}; test -f "$dir/commondir" || { test -d "$dir/objects" && test -d "$dir/refs"; }',
+    "herdr", "{}", ";", ")", "-print", "-quit"], "pipe");
+}
+
+function checkBranchUse({ commonDir, branch }, rows, except) {
+  const ref = `refs/heads/${branch}`;
+  if (rows.some(row => row[0] !== except && row.includes(`branch ${ref}`)))
+    throw new Error("The branch is checked out elsewhere.");
+  // Rebase and bisect detach HEAD. Git's update-ref does not enforce the
+  // protection that branch -D normally provides for these operations.
+  const linked = join(commonDir, "worktrees");
+  const ids = existsSync(linked) ? readdirSync(linked, { encoding: "buffer" }) : [];
+  const dirs = ids.map(id => Buffer.concat([Buffer.from(`${linked}/`), id]));
+  for (const dir of [Buffer.from(commonDir), ...dirs]) {
+    for (const file of ["rebase-merge/head-name", "rebase-apply/head-name", "rebase-merge/update-refs", "BISECT_START"]) {
+      const path = Buffer.concat([dir, Buffer.from(`/${file}`)]);
+      if (!existsSync(path)) continue;
+      const refs = readFileSync(path, "utf8").split("\n");
+      if (refs.includes(ref) || (file === "BISECT_START" && refs.includes(branch)))
+        throw new Error(`${branch} is in use by a rebase or bisect.`);
+    }
+  }
+}
+
+async function checkRemoval(value, space, { checkout, worktrees, verifyReceipt, verifyCheckoutGone }, { token, offerForce }) {
+  const warnings = [];
+  // Older viewers only understand a successful check as proof of a merge.
+  const warn = offerForce === true ? message => warnings.push(message) : reject;
   const owner = value?.busy?.[space];
   if (value?.projects?.[space] !== true ||
       (token ? owner?.token !== token || owner.until <= Date.now() : owner?.until > Date.now()))
@@ -346,13 +393,6 @@ async function checkRemoval(value, space, { checkout, worktrees, verifyReceipt, 
   const row = rows.find(r => r[0] === `worktree ${folder}`);
   if (row === rows[0] || gitDir(folder) === commonDir)
     throw new Error("Only linked worktrees can be removed.");
-  // An ignored directory can hide even a dirty worktree of a different repo.
-  if (rows.some(([path]) => path.startsWith(`worktree ${folder}/`)) ||
-      run(folder, ["find", ".", "-mindepth", "2", "-name", ".git", "-print", "-quit"], "pipe"))
-    throw new Error("Another Git checkout is inside this checkout. Move or remove it first.");
-  if (row.some(field => /^locked( |$)/.test(field)) ||
-      rows.some(r => r !== row && r.includes(`branch refs/heads/${branch}`)))
-    throw new Error("The worktree is locked or the branch is checked out elsewhere.");
   const records = forkRecords(value);
   const dependent = records.find(f => f.parentIdentity === identity || f.parentFolder === folder ||
     (f.commonDir === commonDir && f.parentBranch === branch));
@@ -376,17 +416,42 @@ async function checkRemoval(value, space, { checkout, worktrees, verifyReceipt, 
   }
   if (child && !staleChild) {
     target = child.parentBranch;
-    tip = parentHead(child, checkout);
+    try {
+      tip = parentHead(child, checkout);
+    } catch {
+      tip = null;
+      warn(`Cannot verify parent ${target} at ${child.parentFolder}. The parent worktree or branch changed or is missing.`);
+    }
   } else {
     const remote = originDefault(folder);
     if (branch === remote.branch) throw new Error("Cannot remove the default branch.");
-    target = `origin/${remote.branch}`;
+    target = remote.branch ? `origin/${remote.branch}` : null;
     tip = remote.tip;
+    if (!tip) warn("Cannot verify the default branch on origin. Check the remote and connection.");
   }
+  // Refresh after network I/O. A new checkout may be hidden in an ignored directory.
+  const latest = worktrees(folder);
+  checkBranchUse(tree, latest, `worktree ${folder}`);
+  const lock = latest.find(r => r[0] === `worktree ${folder}`)?.find(field => /^locked( |$)/.test(field));
+  if (lock) warn(`The worktree is locked${lock === "locked" ? "" : `: ${JSON.stringify(lock.slice(7))}`}.`);
   idle(folder);
-  clean(folder);
-  if (!ancestor(folder, head, tip)) throw new Error(`${branch} is not merged into ${target}.`);
+  if (offerForce === true) {
+    // Keep status codes and Git's byte escapes in the confirmation. Distinct
+    // non-UTF-8 paths can otherwise decode to the same replacement character.
+    const status = porcelain(folder, true);
+    if (status) warn(`Uncommitted work:\n${status}`);
+    visibleIndex(folder, warn);
+  } else clean(folder);
+  if (tip && !ancestor(folder, head, tip)) warn(`${branch} is not merged into ${target}.`);
+  if (latest.some(([path]) => path.startsWith(`worktree ${folder}/`)) || nestedRepository(folder))
+    throw new Error("Another Git repository is inside this checkout. Move or remove it first.");
+  // Compare every path and the entire lock reason. Only the viewer needs text.
   return { ...tree, space, child: staleChild ? null : child?.id ?? null, target, targetTip: tip,
+    ...(warnings.length && {
+      warningHash: createHash("sha256").update(JSON.stringify(warnings)).digest("hex"),
+      ...(!token && { warnings: warnings.map(message => message.length > 500 ? `${message.slice(0, 500)}…` : message) }),
+    }),
+    ...(lock && { locked: true }),
     ...(staleChild && { staleChild }) };
 }
 
@@ -446,7 +511,9 @@ async function recoverRemoval({ space }, helpers) {
   return { state: "removed", branch };
 }
 
-async function removeWorktree(request, helpers) {
+async function removeWorktree({ force = false, warnings, ...request }, helpers) {
+  if (force !== false && (force !== true || !request.warningHash))
+    throw new Error("Force removal needs a fresh preview of the failed checks.");
   const { space, child, folder, branch, head, commonDir, target, targetTip } = request;
   const token = randomUUID();
   // Serialize with integration, and reserve the checkout on Core so that
@@ -472,17 +539,19 @@ async function removeWorktree(request, helpers) {
     let started = false;
     try {
       const { value } = await core("doc.get", { name });
-      if (!isDeepStrictEqual(request, await checkRemoval(value, space, helpers, token)) || !unchangedCheckout(request, helpers))
+      const current = await checkRemoval(value, space, helpers, { token, offerForce: force });
+      if (!isDeepStrictEqual(request, current) || !unchangedCheckout(request, helpers))
         throw new Error("The confirmed worktree or merge target changed. Check it again.");
       process.chdir(commonDir);
       started = true;
-      git(commonDir, "worktree", "remove", "--", folder);
+      // Git requires two --force flags to remove a locked worktree.
+      const flags = force ? (request.locked ? ["--force", "--force"] : ["--force"]) : [];
+      git(commonDir, "worktree", "remove", ...flags, "--", folder);
       // Check both local refs in one transaction. branch -d would check the
       // upstream, which need not be the merge target.
       const ref = `refs/heads/${branch}`;
-      if (helpers.worktrees(commonDir).some(row => row.includes(`branch ${ref}`)))
-        throw new Error(`${branch} is now checked out elsewhere.`);
-      const verify = child ? `verify refs/heads/${target} ${targetTip}\n` : "";
+      checkBranchUse(request, helpers.worktrees(commonDir));
+      const verify = child && targetTip ? `verify refs/heads/${target} ${targetTip}\n` : "";
       run(commonDir, ["git", "update-ref", "--no-deref", "--stdin"], "pipe", `${verify}delete ${ref} ${head}\n`);
       if (branchConfig(commonDir, branch))
         git(commonDir, "config", "--local", "--remove-section", `branch.${branch}`);
@@ -490,11 +559,14 @@ async function removeWorktree(request, helpers) {
     } catch (error) {
       if (started) {
         // Git can fail after unlinking files or the administrative directory.
-        // Release the reservation only if the original checkout is intact.
+        // Release the reservation only if the same checkout and preview
+        // remain. This cannot tell whether Git removed any ignored files.
         let intact = false;
         try {
-          clean(folder);
-          intact = unchangedCheckout(request, helpers);
+          process.chdir(folder);
+          const { value } = await core("doc.get", { name });
+          const retry = await checkRemoval(value, space, helpers, { token, offerForce: force });
+          intact = isDeepStrictEqual(request, retry) && unchangedCheckout(request, helpers);
         } catch {}
         if (!intact)
           throw new Error(`Removal interrupted. Check the checkout, local branch ${branch} and Core registration for ${space}: ${error.message}`);
@@ -1074,7 +1146,9 @@ export async function integrate(action, input, helpers) {
   process.env.GIT_TERMINAL_PROMPT = "0";
   delete process.env.GIT_SEQUENCE_EDITOR;
   delete process.env.GIT_EDITOR;
-  if (action === "check-remove") return checkRemoval((await core("doc.get", { name })).value, input.space, helpers);
+  if (action === "check-remove" || action === "remove") process.env.GIT_NO_LAZY_FETCH = "1";
+  if (action === "check-remove") return checkRemoval((await core("doc.get", { name })).value, input.space, helpers,
+    { offerForce: input.offerForce });
   if (action === "remove") return removeWorktree(input, helpers);
   if (action === "finish-remove") return recoverRemoval(input, helpers);
   const { checks, reviewedTip } = input;

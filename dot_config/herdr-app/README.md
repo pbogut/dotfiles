@@ -945,29 +945,42 @@ the teardown script does so.
 In the Spaces context menu, **git** opens Herdr's built-in **New worktree**
 and **Open worktree** actions. It also offers **Remove worktree** in ordinary
 linked spaces. These actions follow the terminal's directory. Click **Back**
-or press Left or Escape to return to the project and child worktree actions.
+or press Left to return to the project and child worktree actions. Escape
+closes the menu.
 
 Right-click a linked project worktree in Spaces or open the command palette
 and choose **Remove worktree and branch**. Check the folder, local branch
 and merge target before confirming. Herdr uses the project's configured
 folder on its own machine, even if a terminal has changed directories.
 
-- A registered child's immediate parent must contain the child commit.
+- For normal removal, a registered child's immediate parent must contain the child commit.
   The parent can be entirely local.
 - For other worktrees, Herdr checks the current default branch on `origin`.
-  This requires a connection to the remote. Herdr refuses to remove the
-  default branch or the primary checkout.
+  A live lookup protects the default branch. Herdr ignores cached `origin/HEAD`
+  and always refuses to remove the primary checkout.
 
 If you recreate a worktree at the same path on the same branch and open it
 in a new space, Herdr checks it against `origin` once it verifies the old
 checkout and space are gone. The confirmation says it will also clear the
 old child registration. Cancelling leaves the registration intact.
 
-The worktree must be clean, including untracked files. Finish pending
-operations and remove children first, including closed and archived children.
-Move any nested Git checkouts out of the worktree before removing it.
-Git must be able to trace the branch tip in the target's history. A squash
-merge alone won't pass that check.
+Normal removal requires a clean, unlocked worktree and a branch tip in the
+target's history. A squash merge alone won't pass that check.
+
+If a check finds local changes, hidden index entries, a Git worktree lock or
+unmerged commits, Herdr shows the reasons and offers **Force remove**. You also
+get this option if the recorded parent changed or disappeared, or Herdr can't
+verify `origin`'s default branch. Each `ls-remote` or `fetch` has a 12-second
+timeout. Check the folder and branch carefully, especially offline.
+Click **Force remove** or press `f` to discard local changes, untracked and
+ignored files and delete the local branch. Escape cancels. Enter only confirms
+normal removal.
+
+Finish pending operations and remove children first, including closed and
+archived children. Move nested Git repositories out of the worktree. Even with
+force, Herdr refuses to remove a branch in use elsewhere or a different checkout.
+It rechecks the branch tip and Git status, including paths beyond the displayed
+list. Force discards further edits that leave a file's status unchanged.
 
 Confirming closes the project's tabs and runs its interactive `teardown`
 hook if configured. Keep Git cleanup out of that hook, since **Close project**
@@ -978,7 +991,8 @@ On success Herdr removes the checkout, deletes its local branch, clears the
 registration on the owning Core and closes the space. Remote branches stay
 intact. Git also removes ignored files in the checkout, so copy any you want
 to keep first. Each owning machine needs the updated
-`herdr-app-child-worktree` script, `pbogut-tabs` mod and `find`.
+`herdr-app-child-worktree` script, `pbogut-tabs` mod, `find` and GNU `timeout`.
+The viewing machine needs both updated mods, `pbogut-tabs` and `pbogut-spaces`.
 
 If Git removed the checkout but the last step failed, check the local
 branch and the error in the teardown tab. Once the checkout, local branch

@@ -117,6 +117,50 @@ export class FolderFilter {
   }
 }
 
+// Enter confirms ordinary removal. Require a deliberate choice for data loss.
+export class ForceRemoval {
+  constructor(props, cx) {
+    this.request = props.forceRemoval;
+    this.overlay = props.overlay;
+    this.handle = cx.focus_handle();
+    this.handle.focus();
+  }
+
+  choose(force) {
+    if (this.closed) return;
+    this.closed = true;
+    closeOverlay(this.overlay);
+    if (force) run(this.request.command, {});
+  }
+
+  render() {
+    const t = theme();
+    const { folder, branch, target, warnings, detail } = this.request;
+    const button = (id, label, force) =>
+      h_flex().id(id).h(32).px(12).rounded(6).items_center().cursor_pointer()
+        .bg(t.raised).hover(el => el.bg(t.hover)).text_color(force ? t.blocked : t.foreground)
+        .on_click(() => this.choose(force)).child(label);
+    return v_flex()
+      .id("force-removal").track_focus(this.handle).size_full().min_h(0)
+      .p(18).gap(12).bg(t.popover).text_color(t.foreground).text_size(13)
+      .on_key_down((event, cx) => {
+        cx.stop_propagation();
+        if (event.is_held) return;
+        if (event.key === "escape") this.choose(false);
+        else if (event.keystroke === "f") this.choose(true);
+      })
+      .child(div().text_size(15).font_semibold().child("Force remove worktree and branch?"))
+      .child(div().flex_1().min_h(0).overflow_y_scrollbar()
+        .child(`${folder}\nDelete local branch ${branch}.\n` +
+          (target ? `Merge target: ${target}\n` : "") + `\n${warnings.join("\n")}`))
+      .child(div().text_color(t.muted).child(detail))
+      .child(div().text_color(t.blocked).child("This discards local changes. You may lose unmerged commits."))
+      .child(h_flex().justify_end().gap(8)
+        .child(button("cancel", "Cancel · Esc", false))
+        .child(button("force-remove", "Force remove · F", true)));
+  }
+}
+
 export default class SpaceMenu {
   constructor(props, cx) {
     this.target = props.spaceMenu;
@@ -266,7 +310,7 @@ export default class SpaceMenu {
         else if (event.key === "up") this.at = (this.at + list.length - 1) % list.length;
         else if (event.key === "enter" || (event.key === "right" && list[this.at]?.[1] === "git"))
           this.choose(this.at, list);
-        else if (this.inGit && (event.key === "left" || event.key === "escape")) this.choose(0, list);
+        else if (this.inGit && event.key === "left") this.choose(0, list);
         else if (event.key === "escape") closeOverlay(this.overlay);
         else return;
         cx.notify();

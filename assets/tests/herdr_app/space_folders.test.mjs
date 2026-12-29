@@ -1083,7 +1083,7 @@ test("Use matching rules resets all local worktrees while retaining remote assig
   assert.equal(app.state.overlays.at(-1).props.action, "open");
 });
 
-test("git submenu supports clicks, arrows and Escape and targets the original space", async () => {
+test("git submenu supports clicks and arrows and targets the original space", async () => {
   const space = { id: "desk/topic", folder: "/repo/topic", machine: "desk" };
   const app = await sidebar([space]);
   app.state.exec = async (_cmd, args) => ({ code: 0, stdout: args.includes("--git-common-dir") ? "/repo/.git" : space.folder });
@@ -1098,12 +1098,11 @@ test("git submenu supports clicks, arrows and Escape and targets the original sp
   click("git");
   assert.deepEqual(Array.from(menu.items(), row => row[0]), ["Back", "New worktree", "Open worktree", "Remove worktree"]);
   click("Back");
-  for (const [open, back] of [["right", "left"], ["enter", "escape"]]) {
-    assert.equal(menu.at, index("git"));
-    key(open);
-    assert.equal(menu.at, index("New worktree"));
-    key(back);
-  }
+  assert.equal(menu.at, index("git"));
+  key("right");
+  assert.equal(menu.at, index("New worktree"));
+  key("left");
+  assert.equal(menu.at, index("git"));
   assert.equal(app.state.overlays.length, 1);
   key("enter");
   key("down");
@@ -1113,6 +1112,25 @@ test("git submenu supports clicks, arrows and Escape and targets the original sp
   assert.equal(last.mod, "worktree");
   assert.equal(last.props.space, space.id);
   assert.equal(last.props.action, "remove");
+});
+
+test("force removal requires a click or a fresh F keystroke, and Escape cancels", async () => {
+  const app = await sidebar([]);
+  const command = "pbogut-tabs.remove-worktree@desk/child@token";
+  const forceRemoval = { folder: "/repo", branch: "topic", warnings: ["Unmerged"], command };
+  app.state.overlays.push({ props: { forceRemoval } });
+  const open = () => app.popup().render(app.cx);
+  const key = (el, key, held = false) => el.attrs.on_key_down[0]({ key, keystroke: key, is_held: held }, app.cx);
+  const cancelled = open();
+  key(cancelled, "enter");
+  key(cancelled, "f", true);
+  key(cancelled, "escape");
+  key(cancelled, "f");
+  find(open(), "cancel").attrs.on_click[0]();
+  assert.deepEqual(app.state.commands, []);
+  find(open(), "force-remove").attrs.on_click[0]();
+  key(open(), "f");
+  assert.deepEqual(app.state.commands.map(call => call.command), [command, command]);
 });
 
 test("New child worktree stays available when the terminal leaves the remote project folder", async () => {

@@ -99,7 +99,7 @@ export default class ProjectClose {
         );
         if (remove) {
           const result = await exec(`${paths.home}/.scripts/herdr-app-child-worktree`, [
-            "check-remove", JSON.stringify({ space: bareId(space.id, space.machine) }),
+            "check-remove", JSON.stringify({ space: bareId(space.id, space.machine), offerForce: true }),
           ], { cwd: space.folder, on: space.machine, timeout: 60000 });
           if (result.code !== 0) throw new Error(result.stderr.trim() || "Could not check the worktree.");
           job.request = JSON.parse(result.stdout);
@@ -109,6 +109,10 @@ export default class ProjectClose {
             if (preview?.token !== confirmation || preview.space !== space.id ||
                 !equal(preview.request, job.request) || !equal(preview.teardown, config.teardown))
               throw new Error("The project changed. Choose Remove worktree and branch again.");
+            if (preview.request.warnings?.length) {
+              job.request.force = true;
+              delete job.request.warnings;
+            }
           }
         }
         if (this.jobs.get(space.id) !== job) return;
@@ -122,17 +126,21 @@ export default class ProjectClose {
             this.hook(current, "teardown", "running")))
           throw new Error("The project changed or a hook started. Check the worktree again.");
         if (remove && !confirmed) {
-          const { folder, branch, target, staleChild } = job.request;
+          const { folder, branch, target, staleChild, warnings } = job.request;
+          const command = `pbogut-tabs.remove-worktree@${space.id}@${job.token}`;
+          const detail = (staleChild ? "Also clear the previous checkout's child registration.\n" : "") +
+            `Close all tabs${config.teardown ? " and run teardown" : ""}. Git removes ignored files too.\n` +
+            "Remote branches stay intact.";
           this.preview = { ...job, teardown: config.teardown };
-          openOverlay({
+          openOverlay(warnings?.length ? {
+            mod: "pbogut-spaces", kind: "dialog", width: 610, height: 390,
+            props: { forceRemoval: { folder, branch, target, warnings, detail, command } },
+          } : {
             mod: "confirm", kind: "dialog", width: 580, height: staleChild ? 295 : 245,
             props: {
               title: "Remove worktree and branch?",
-              detail: `${folder}\nDelete local branch ${branch}, merged into ${target}.\n` +
-                (staleChild ? "Also clear the previous checkout's child registration.\n" : "") +
-                `Close all tabs${config.teardown ? " and run teardown" : ""}. Git removes ignored files too.\n` +
-                "Remote branches stay intact.",
-              command: { name: `pbogut-tabs.remove-worktree@${space.id}@${job.token}` },
+              detail: `${folder}\nDelete local branch ${branch}, merged into ${target}.\n${detail}`,
+              command: { name: command },
             },
           });
           this.jobs.delete(space.id);

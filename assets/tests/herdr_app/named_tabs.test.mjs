@@ -2191,12 +2191,41 @@ test("worktree removal checks a remote project twice and keeps the selected targ
   assert.match(detail, /\/project two.*cart--tax.*into cart.*teardown.*Remote branches stay intact/s);
   await app.confirm();
   await settle(app);
-  assert.deepEqual(checks, Array(2).fill(["check-remove", { space: "two" }, space.folder]));
+  assert.deepEqual(checks, Array(2).fill(["check-remove", { space: "two", offerForce: true }, space.folder]));
   assert.equal(app.sends.length, 1);
+  assert.doesNotMatch(app.sends[0].command, /"force":true/);
   assert.match(app.sends[0].command, /HERDR_APP_HOME=\/remote\/app.*'cleanup.sh'.*"branch":"cart--tax"/);
   assert.deepEqual(space.tabs.map(t => t.name), ["teardown"]);
   teardownResult(app, space, "success");
   assert.deepEqual(app.spaces.map(s => s.id), ["one"]);
+});
+
+test("only the confirmation of the same warnings can force removal through teardown", async () => {
+  const app = await fixture();
+  const before = structuredClone(app.spaces);
+  const preview = { folder: "/project two", branch: "cart--tax", warnings: ["Uncommitted work", "Not merged"] };
+  app.creation.fork = () => preview;
+  app.files.set("/project two/herdr-project.json", withTeardown("cleanup.sh"));
+  await app.command("remove-worktree@two");
+  const dialog = app.overlays.pop();
+  assert.equal(dialog.mod, "pbogut-spaces");
+  const { command, warnings, detail, folder, branch } = dialog.props.forceRemoval;
+  assert.deepEqual(warnings, preview.warnings);
+  assert.equal(folder, preview.folder);
+  assert.equal(branch, preview.branch);
+  assert.match(detail, /teardown.*Remote branches stay intact/s);
+  assert.deepEqual(app.spaces, before);
+  preview.warnings.push("Now locked");
+  await app.command(command.slice("pbogut-tabs.".length));
+  assert.match(app.calls.at(-1)[1].body, /project changed/);
+  assert.deepEqual(app.spaces, before);
+  assert.equal(app.sends.length, 0);
+  await app.command("remove-worktree@two");
+  await app.command(app.overlays.pop().props.forceRemoval.command.slice("pbogut-tabs.".length));
+  await settle(app);
+  assert.equal(app.sends.length, 1);
+  assert.match(app.sends[0].command, /'cleanup.sh'.*"branch":"cart--tax".*"force":true/);
+  assert.deepEqual(app.spaces[0], before[0]);
 });
 
 test("removal discloses a previous checkout's registration and rechecks it before teardown", async () => {

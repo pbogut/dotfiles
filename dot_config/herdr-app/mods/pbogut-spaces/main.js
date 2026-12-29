@@ -38,7 +38,7 @@ import {
   nestWorktrees,
   orderFolders,
 } from "./folders.js";
-import SpaceMenu, { FolderFilter } from "./menu.js";
+import SpaceMenu, { FolderFilter, ForceRemoval } from "./menu.js";
 import {
   RETURNED, ConfirmSnooze, Suspended, SnoozePicker, isSnoozed, openSnoozePicker, refreshSnoozes,
   returnBell, sleepIcon, snoozeClock, snoozeTooltip, snoozes,
@@ -228,6 +228,10 @@ export default class Spaces extends View {
     }
     if (props()?.spaceMenu) {
       this.popup = new SpaceMenu(props(), cx);
+      return;
+    }
+    if (props()?.forceRemoval) {
+      this.popup = new ForceRemoval(props(), cx);
       return;
     }
     if (props()?.snooze) {

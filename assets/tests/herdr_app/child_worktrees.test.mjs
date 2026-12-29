@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -112,6 +112,184 @@ test("removal uses the immediate parent, including an archived child, and releas
   assert.ok(!doc().value.forks[leaf.id]);
   assert.ok(!existsSync(join(child.commonDir, `herdr-fork-${leaf.id}`)));
   assert.notEqual(register("receipt", child).id, leaf.id);
+});
+
+test("force removal requires an explicit confirmation of the locked, dirty, unmerged child", t => {
+  const { child, folder, git, invoke, commit, doc, options } = project(t);
+  markProject(doc, options, child.space, child.folder);
+  const input = { space: child.space, offerForce: true };
+  const parent = git(folder, "rev-parse", "HEAD");
+  const plain = invoke("check-remove", input);
+  assert.throws(() => invoke("remove", { ...plain, force: true }), /preview/);
+  commit(child.folder, "local");
+  writeFileSync(join(child.folder, "tracked"), "modified");
+  writeFileSync(join(child.folder, "draft"), "unsaved");
+  git(folder, "worktree", "lock", "--reason", "keep for later", child.folder);
+  const preview = invoke("check-remove", input);
+  assert.match(preview.warnings.join("\n"), /locked.*keep for later.*Uncommitted.*tracked.*draft.*not merged/s);
+  assert.throws(() => invoke("remove", preview), /locked/);
+  assert.equal(readFileSync(join(child.folder, "draft"), "utf8"), "unsaved");
+  const confirmed = { ...preview, force: true };
+  commit(child.folder, "newer");
+  assert.throws(() => invoke("remove", confirmed), /changed/);
+  assert.ok(existsSync(child.folder));
+  invoke("remove", { ...invoke("check-remove", input), force: true });
+  assert.ok(!existsSync(child.folder));
+  assert.equal(git(folder, "branch", "--list", child.branch), "");
+  assert.equal(git(folder, "rev-parse", "HEAD"), parent);
+  assert.ok(!doc().value.forks[child.id]);
+});
+
+test("force removal notices untracked paths beyond the displayed list", t => {
+  const { child, invoke, doc, options } = project(t);
+  markProject(doc, options, child.space, child.folder);
+  for (let i = 0; i < 10; i++) writeFileSync(join(child.folder, `${i}-${"a".repeat(80)}`), "");
+  const preview = () => invoke("check-remove", { space: child.space, offerForce: true });
+  const before = preview();
+  writeFileSync(join(child.folder, "z-draft"), "keep");
+  const after = preview();
+  assert.deepEqual(before.warnings, after.warnings);
+  assert.notEqual(before.warningHash, after.warningHash);
+  assert.throws(() => invoke("remove", { ...before, force: true }), /changed/);
+  assert.equal(readFileSync(join(child.folder, "z-draft"), "utf8"), "keep");
+});
+
+test("force removal compares raw filenames and status before discarding changes", t => {
+  const { child, invoke, doc, options } = project(t);
+  markProject(doc, options, child.space, child.folder);
+  const preview = () => invoke("check-remove", { space: child.space, offerForce: true });
+  const file = byte => Buffer.concat([Buffer.from(`${child.folder}/draft`), Buffer.from([byte])]);
+  writeFileSync(file(254), "first");
+  const before = preview();
+  renameSync(file(254), file(255));
+  assert.throws(() => invoke("remove", { ...before, force: true }), /changed/);
+  const tracked = join(child.folder, "tracked");
+  writeFileSync(tracked, "modified");
+  const modified = preview();
+  rmSync(tracked);
+  assert.throws(() => invoke("remove", { ...modified, force: true }), /changed/);
+  assert.ok(existsSync(file(255)));
+});
+
+test("force removal rechecks ignored nested checkouts after contacting origin", t => {
+  const { folder, root, run, git, doc, options } = fixture(t);
+  const linked = join(root, "topic");
+  git(folder, "worktree", "add", "-b", "topic", linked);
+  git(folder, "remote", "add", "origin", folder);
+  writeFileSync(join(folder, ".git/info/exclude"), "ignored/\n");
+  writeFileSync(join(linked, "draft"), "unsaved");
+  markProject(doc, options, "topic", linked);
+  const request = run("check-remove", { space: "topic", offerForce: true }, linked);
+  options.env.NESTED = join(linked, "ignored", ".git");
+  git(folder, "config", "remote.origin.uploadpack", 'mkdir -p "$NESTED"; exec git-upload-pack');
+  assert.throws(() => run("remove", { ...request, force: true }, linked), /inside this checkout/);
+  assert.ok(existsSync(options.env.NESTED));
+});
+
+test("force removal protects a nested bare repository and its external linked checkout", t => {
+  const { root, child, folder, git, invoke, doc, options } = project(t);
+  markProject(doc, options, child.space, child.folder);
+  writeFileSync(join(child.folder, "draft"), "unsaved");
+  writeFileSync(join(child.commonDir, "info/exclude"), "vendor.git/\n");
+  const preview = invoke("check-remove", { space: child.space, offerForce: true });
+  const bare = join(child.folder, "vendor.git"), external = join(root, "external");
+  git(folder, "clone", "--bare", folder, bare);
+  git(bare, "worktree", "add", "-b", "vendor", external);
+  const head = git(external, "rev-parse", "HEAD");
+  assert.throws(() => invoke("remove", { ...preview, force: true }), /inside this checkout/);
+  assert.equal(git(external, "rev-parse", "HEAD"), head);
+  git(bare, "worktree", "remove", external);
+  renameSync(bare, Buffer.concat([Buffer.from(bare), Buffer.from([255])]));
+  assert.throws(() => invoke("check-remove", { space: child.space, offerForce: true }), /inside this checkout/);
+});
+
+test("force removal refuses a primary branch in use even when HEAD is detached", t => {
+  const { root, folder, git, run, doc, options } = fixture(t);
+  const linked = join(root, "duplicate");
+  git(folder, "worktree", "add", "--force", linked, "feature/cart");
+  markProject(doc, options, "duplicate", linked);
+  const preview = () => run("check-remove", { space: "duplicate", offerForce: true }, linked);
+  assert.throws(() => git(folder, "rebase", "--root", "--exec", "false"));
+  assert.equal(git(folder, "branch", "--show-current"), "");
+  assert.throws(preview, /in use by a rebase/);
+  git(folder, "rebase", "--abort");
+  git(folder, "bisect", "start");
+  git(folder, "switch", "--detach");
+  assert.throws(preview, /bisect/);
+});
+
+test("force removal detects newly hidden files and releases the reservation after a clean failure", t => {
+  const { root, child, invoke, commit, git, doc, options } = project(t);
+  markProject(doc, options, child.space, child.folder);
+  commit(child.folder, "more");
+  const preview = () => invoke("check-remove", { space: child.space, offerForce: true });
+  git(child.folder, "update-index", "--assume-unchanged", "tracked");
+  const before = preview();
+  git(child.folder, "update-index", "--assume-unchanged", "more");
+  writeFileSync(join(child.folder, "more"), "keep");
+  assert.throws(() => invoke("remove", { ...before, force: true }), /changed/);
+  writeFileSync(join(child.folder, "draft"), "unsaved");
+  const request = preview();
+  assert.match(request.warnings.join("\n"), /hidden index.*more.*tracked/);
+  writeFileSync(join(root, "git"), `#!/bin/sh
+if [ "$1 $2" = "worktree remove" ]; then echo "refused by Git" >&2; exit 1; fi
+exec /usr/bin/git "$@"
+`, { mode: 0o700 });
+  options.env.PATH = `${root}:${options.env.PATH}`;
+  assert.throws(() => invoke("remove", { ...request, force: true }), /refused by Git/);
+  assert.deepEqual(preview(), request);
+  assert.ok(!doc().value.removals[child.space]);
+});
+
+test("force removal stops a stuck Git transport even if it ignores TERM", t => {
+  const { folder, root, run, git, doc, options } = fixture(t);
+  const linked = join(root, "topic");
+  git(folder, "worktree", "add", "-b", "topic", linked);
+  git(folder, "remote", "add", "origin", folder);
+  markProject(doc, options, "topic", linked);
+  // Shorten the actual GNU timeout, keeping Git's transport and pipes intact.
+  writeFileSync(join(root, "timeout"), '#!/bin/bash\nexec /usr/bin/timeout "${@/12s/1s}"\n', { mode: 0o700 });
+  options.env.PATH = `${root}:${options.env.PATH}`;
+  options.env.RESULT = join(root, "transport");
+  git(folder, "config", "remote.origin.uploadpack",
+    'trap "" TERM; echo started > "$RESULT"; sleep 4; echo survived > "$RESULT" #');
+  const preview = run("check-remove", { space: "topic", offerForce: true }, linked);
+  assert.match(preview.warnings[0], /Cannot verify/);
+  assert.equal(readFileSync(options.env.RESULT, "utf8").trim(), "started");
+});
+
+test("force removal works without the recorded parent checkout", t => {
+  const { child, register, invoke, git, doc, options, folder } = project(t);
+  const leaf = register("scratch", child);
+  markProject(doc, options, leaf.space, leaf.folder);
+  git(folder, "worktree", "remove", child.folder);
+  const preview = invoke("check-remove", { space: leaf.space, offerForce: true }, leaf);
+  assert.match(preview.warnings[0], /Cannot verify parent.*missing/);
+  invoke("remove", { ...preview, force: true }, leaf);
+  assert.deepEqual(doc().value.forks, { [child.id]: child });
+  assert.ok(git(folder, "branch", "--list", child.branch));
+  assert.equal(git(folder, "branch", "--list", leaf.branch), "");
+});
+
+test("force removal works offline but refuses the primary checkout, a shared branch or a known default", t => {
+  const { root, folder, git, run, doc, options } = fixture(t);
+  const linked = join(root, "other checkout"), other = join(root, "shared");
+  git(folder, "worktree", "add", "-b", "other", linked);
+  markProject(doc, options, "topic", linked);
+  const preview = (cwd = linked) => run("check-remove", { space: "topic", offerForce: true }, cwd);
+  assert.throws(() => preview(folder), /linked worktrees/);
+  const offline = preview();
+  assert.match(offline.warnings[0], /Cannot verify the default branch on origin/);
+  const remove = () => run("remove", { ...offline, force: true }, linked);
+  git(folder, "worktree", "add", "--force", other, "other");
+  assert.throws(remove, /checked out elsewhere/);
+  git(folder, "worktree", "remove", other);
+  git(folder, "remote", "add", "origin", linked);
+  assert.throws(remove, /Cannot remove the default branch/);
+  git(folder, "remote", "remove", "origin");
+  remove();
+  assert.ok(!existsSync(linked));
+  assert.equal(git(folder, "branch", "--list", "other"), "");
 });
 
 test("removal of a regular worktree uses the live origin default and preserves the remote branch", t => {

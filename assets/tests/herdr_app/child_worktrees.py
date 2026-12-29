@@ -455,9 +455,10 @@ exec node "$0.cjs" "$@"
                 'echo "$PWD" >> "$HERDR_PROJECT_DIR/cleanup.log"\n'
                 'if [[ ! -e ../retried ]]; then touch draft ../retried; fi\n')
 
-        def remove_prompt(target=scratch_id):
+        def remove_prompt(target=scratch_id, force=False):
             ui("do", "pbogut-tabs.remove-worktree@" + target)
-            wait(lambda: "confirm" in ui("status")["overlays"], "Confirm removal of the local worktree and branch")
+            dialog = "pbogut-spaces" if force else "confirm"
+            wait(lambda: dialog in ui("status")["overlays"], "Confirm removal of the local worktree and branch")
 
         keys("ctrl+g", "shift+d")
         wait(lambda: "confirm" in ui("status")["overlays"], "Ctrl+G D asks before removing the active worktree and branch")
@@ -478,10 +479,19 @@ exec node "$0.cjs" "$@"
             keys("alt+k")
             wait(lambda: "shell" in tabs(scratch), "Open a shell to inspect the failed removal")
             assert git("branch", "--list", scratch.name)
-            (scratch / "draft").unlink()
+        else:
+            call(env, "git", "-C", str(scratch), *author, "commit", "--allow-empty", "-m", "Unmerged work")
+            git("worktree", "lock", "--reason", "local scratch", str(scratch))
+            (scratch / "draft").write_text("discard")
+        remove_prompt(force=True)
+        call(viewer, "herdr-app", "shot", str(root / f"force-remove-{machine or 'local'}.png"))
+        keys("Return", "Escape")
+        wait(lambda: not ui("status")["overlays"], "Cancel force removal")
+        assert (scratch / "draft").exists() and git("branch", "--list", scratch.name)
+        assert any(f.get("space") == bare_id for f in records(env))
         ui("do", "space.select", "--id", space(child)["id"])
-        remove_prompt()
-        keys("Return")
+        remove_prompt(force=True)
+        keys("f")
         wait(lambda: not scratch.exists() and not space(scratch), "Remove the worktree and close only its space")
         assert not git("branch", "--list", scratch.name) and space(child)["active"]
         assert not any(f["folder"] == str(scratch) for f in records(env))
