@@ -27,6 +27,11 @@
     url = "https://github.com/pbogut/mpvDLNA.git"
     refreshPeriod = "168h"
 
+[".config/nvim/queries/blood/highlights.scm"]
+    type = "file"
+    url = "https://raw.githubusercontent.com/anomalyco/blood/dev/editors/nvim/queries/blood/highlights.scm"
+    refreshPeriod = "168h"
+
 # Herdr 0.9.5, OpenCode integration version 13. Update all three pins together.
 [".config/opencode/herdr-tui-session.js"]
     type = "file"

@@ -39,7 +39,17 @@ return {
     end,
     init = function()
       local no_highlight = { markdown = true }
-      local no_indent = { blade = true }
+      local no_indent = { blade = true, blood = true }
+
+      -- The grammar bundles Zed queries. Chezmoi supplies the Neovim highlights separately.
+      vim.api.nvim_create_autocmd('User', {
+        pattern = 'TSUpdate',
+        callback = function()
+          require('nvim-treesitter.parsers').blood = {
+            install_info = { url = 'https://github.com/anomalyco/tree-sitter-blood' },
+          }
+        end,
+      })
 
       -- enable highlighting for all buffers
       vim.api.nvim_create_autocmd('FileType', {
@@ -67,6 +77,7 @@ return {
             'awk',
             'bash',
             'blade',
+            'blood',
             'c',
             'clojure',
             'cmake',

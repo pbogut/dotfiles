@@ -2,6 +2,7 @@
 -- vim.g.did_load_filetypes = 0
 vim.filetype.add({
   extension = {
+    blood = 'blood',
     conf = 'conf',
     env = 'dotenv',
     keymap = 'devicetree',
