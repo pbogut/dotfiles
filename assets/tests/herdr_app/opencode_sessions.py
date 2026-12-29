@@ -142,7 +142,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         process = subprocess.Popen(["herdr-app"], env=env, stdout=log, stderr=log)
         window = call("xdotool", "search", "--sync", "--pid", str(process.pid)).splitlines()[0]
         call("xdotool", "windowfocus", window)
-        app("do", "layout.switch", "--name", "pbogut")
+        # Reselecting the active layout clears keyboard focus on the restored Suspended tab.
+        if app("status")["layout"] != "pbogut":
+            app("do", "layout.switch", "--name", "pbogut")
         return process
 
     def key(*keys):
@@ -400,7 +402,7 @@ for await (const line of createInterface({ input: process.stdin })) {
             wait(lambda: not rpc("doc.get", document)["value"].get("snoozes"), "Core clears the bell")
             assert [t["name"] for t in tabs()] == ["Suspended"]
             assert not tabs()[0]["terminals"] and len(launches()) == count + 2
-            key("ctrl+g", "w")
+            key("w")
             wait(lambda: len(launches()) == count + 4, "Only Wake up restarts the numbered slots")
             wait(restored_layout, "Wake up restores all tabs and their selection after expiry")
             assert not schedules()

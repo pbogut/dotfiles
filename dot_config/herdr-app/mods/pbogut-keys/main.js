@@ -411,7 +411,6 @@ export default class Shortcuts extends View {
             .child(hint("D", "remove worktree + branch"))
             .child(hint("S", "snooze"))
             .child(hint("Z", "suspend"))
-            .child(hint("w", "wake"))
             .child(hint("v/s", "split →/↓"))
             .child(hint("c/q", "tab +/−"))
             .child(hint("x", "close project")),
