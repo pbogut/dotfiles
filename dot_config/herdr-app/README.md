@@ -942,6 +942,11 @@ the teardown script does so.
 
 ### Remove a worktree and branch
 
+In the Spaces context menu, **git** opens Herdr's built-in **New worktree**
+and **Open worktree** actions. It also offers **Remove worktree** in ordinary
+linked spaces. These actions follow the terminal's directory. Click **Back**
+or press Left or Escape to return to the project and child worktree actions.
+
 Right-click a linked project worktree in Spaces or open the command palette
 and choose **Remove worktree and branch**. Check the folder, local branch
 and merge target before confirming. Herdr uses the project's configured

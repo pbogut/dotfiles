@@ -122,6 +122,7 @@ export default class SpaceMenu {
     this.target = props.spaceMenu;
     this.overlay = props.overlay;
     this.at = 0;
+    this.inGit = false;
     this.git = null;
     this.handle = cx.focus_handle();
     this.handle.focus();
@@ -160,6 +161,14 @@ export default class SpaceMenu {
     const { id, folderKey, snoozeKey } = this.target;
     const assigned = folderKey && (shared(ASSIGNMENTS) ?? {})[folderKey] !== undefined;
     const project = shared("pbogut.projects.spaces")?.[id] === true;
+    if (this.inGit) return [
+      ["Back", "back", {}, "back"],
+      ["New worktree", "worktree", { space: id, action: "new" }, "git-branch"],
+      ["Open worktree", "worktree", { space: id, action: "open" }, "git-branch"],
+      ...(!project && this.git === "linked"
+        ? [["Remove worktree", "worktree", { space: id, action: "remove" }, "git-branch"]]
+        : []),
+    ];
     const fork = Object.values(shared("pbogut.projects.forks") ?? {}).find(item => item.space === id);
     const asleep = !!suspended()[id];
     const snoozed = isSnoozed(snoozes()[snoozeKey]);
@@ -188,18 +197,10 @@ export default class SpaceMenu {
       ...(project && !fork?.archived && !fork?.operation && this.projectGit
         ? [["New child worktree", `pbogut-tabs.new-child-worktree@${id}`, {}, "git-branch"]]
         : []),
-      ...(this.git
-        ? [
-            ["New worktree", "worktree", { space: id, action: "new" }, "git-branch"],
-            ["Open worktree", "worktree", { space: id, action: "open" }, "git-branch"],
-          ]
-        : []),
       ...(project && this.projectLinked
         ? [["Remove worktree and branch", `pbogut-tabs.remove-worktree@${id}`, {}, "git-branch"]]
         : []),
-      ...(!project && this.git === "linked"
-        ? [["Remove worktree", "worktree", { space: id, action: "remove" }, "git-branch"]]
-        : []),
+      ...(this.git ? [["git", "git", {}, "git-branch"]] : []),
       ...(snoozed && project && asleep ? [["Change snooze", "snooze", {}, "clock"]] : []),
       snoozed ? ["Unsnooze now", "unsnooze", {}, "clock"] : ["Snooze", "snooze", {}, "clock"],
       ...(project ? [
@@ -214,6 +215,11 @@ export default class SpaceMenu {
     // A timer can expire between rendering the menu and handling the click.
     const item = list[index];
     if (!item) return;
+    if (item[1] === "git" || item[1] === "back") {
+      this.inGit = item[1] === "git";
+      this.at = this.inGit ? 1 : this.items().findIndex(row => row[1] === "git");
+      return;
+    }
     closeOverlay(this.overlay);
     if (item[1] === "folder.reset") {
       const assignments = { ...(shared(ASSIGNMENTS) ?? {}) };
@@ -258,7 +264,9 @@ export default class SpaceMenu {
       .on_key_down((event, cx) => {
         if (event.key === "down") this.at = (this.at + 1) % list.length;
         else if (event.key === "up") this.at = (this.at + list.length - 1) % list.length;
-        else if (event.key === "enter") this.choose(this.at, list);
+        else if (event.key === "enter" || (event.key === "right" && list[this.at]?.[1] === "git"))
+          this.choose(this.at, list);
+        else if (this.inGit && (event.key === "left" || event.key === "escape")) this.choose(0, list);
         else if (event.key === "escape") closeOverlay(this.overlay);
         else return;
         cx.notify();
@@ -280,9 +288,12 @@ export default class SpaceMenu {
                 .text_color(t.foreground)
                 .when(index === this.at, (el) => el.bg(t.selected))
                 .hover((el) => el.bg(t.hover))
-                .on_click(() => this.choose(index, list))
+                .on_click((_event, cx) => {
+                  this.choose(index, list);
+                  if (item[1] === "git" || item[1] === "back") cx.notify();
+                })
                 .child(
-                  svg(`mods/${icons}/${item[3]}.svg`)
+                  (item[3] === "back" ? div().child("‹") : svg(`mods/${icons}/${item[3]}.svg`))
                     .size(14)
                     .flex_none()
                     .text_color(t.muted),
@@ -297,7 +308,7 @@ export default class SpaceMenu {
                   div()
                     .text_size(11)
                     .text_color(t.dim)
-                    .child(shortcut?.keys ?? ""),
+                    .child(item[1] === "git" ? "▸" : shortcut?.keys ?? ""),
                 ),
             );
         }),

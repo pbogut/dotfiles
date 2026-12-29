@@ -1043,7 +1043,7 @@ test("Use matching rules resets all local worktrees while retaining remote assig
   const popup = app.popup();
   await app.flush();
   assert.deepEqual(Array.from(popup.popup.items(), item => item[0]), [
-    "Use matching rules", "Rename", "New child worktree", "New worktree", "Open worktree", "Remove worktree and branch", "Snooze", "Suspend", "Keep awake", "Close",
+    "Use matching rules", "Rename", "New child worktree", "Remove worktree and branch", "git", "Snooze", "Suspend", "Keep awake", "Close",
   ]);
   popup.render(app.cx).attrs.on_key_down[0]({ key: "enter" }, app.cx);
   assert.deepEqual(spaces.map(s => app.view.folderFor(s)), ["work", "work", "personal"]);
@@ -1074,13 +1074,45 @@ test("Use matching rules resets all local worktrees while retaining remote assig
   child.archived = { childTip: "tip", parentTip: "tip" };
   assert.ok(popup.popup.items().some(row => row[0] === "Reopen child worktree"));
   assert.ok(popup.popup.items().every(row => !["New child worktree", "Update from parent"].includes(row[0])));
-  popup.popup.choose(popup.popup.items().findIndex(item => item[0] === "Open worktree"));
-  assert.equal(app.state.overlays.at(-1).mod, "worktree");
-  assert.equal(app.state.overlays.at(-1).props.action, "open");
   popup.popup.choose(popup.popup.items().findIndex(item => item[0] === "Remove worktree and branch"));
   assert.equal(app.state.commands.at(-1).command, "pbogut-tabs.remove-worktree@linked");
-  app.shared.set("pbogut.projects.spaces", {});
-  assert.ok(popup.popup.items().some(row => row[0] === "Remove worktree" && row[1] === "worktree"));
+  popup.popup.choose(popup.popup.items().findIndex(item => item[0] === "git"));
+  assert.deepEqual(Array.from(popup.popup.items(), item => item[0]), ["Back", "New worktree", "Open worktree"]);
+  popup.popup.choose(2);
+  assert.equal(app.state.overlays.at(-1).mod, "worktree");
+  assert.equal(app.state.overlays.at(-1).props.action, "open");
+});
+
+test("git submenu supports clicks, arrows and Escape and targets the original space", async () => {
+  const space = { id: "desk/topic", folder: "/repo/topic", machine: "desk" };
+  const app = await sidebar([space]);
+  app.state.exec = async (_cmd, args) => ({ code: 0, stdout: args.includes("--git-common-dir") ? "/repo/.git" : space.folder });
+  app.view.menu(space);
+  const view = app.popup();
+  await app.flush();
+  const menu = view.popup;
+  const index = label => menu.items().findIndex(item => item[0] === label);
+  const click = label => find(view.render(app.cx), `space-menu-${index(label)}`).attrs.on_click[0]({}, app.cx);
+  const key = key => view.render(app.cx).attrs.on_key_down[0]({ key }, app.cx);
+  assert.equal(index("Remove worktree"), -1);
+  click("git");
+  assert.deepEqual(Array.from(menu.items(), row => row[0]), ["Back", "New worktree", "Open worktree", "Remove worktree"]);
+  click("Back");
+  for (const [open, back] of [["right", "left"], ["enter", "escape"]]) {
+    assert.equal(menu.at, index("git"));
+    key(open);
+    assert.equal(menu.at, index("New worktree"));
+    key(back);
+  }
+  assert.equal(app.state.overlays.length, 1);
+  key("enter");
+  key("down");
+  key("down");
+  key("enter");
+  const last = app.state.overlays.at(-1);
+  assert.equal(last.mod, "worktree");
+  assert.equal(last.props.space, space.id);
+  assert.equal(last.props.action, "remove");
 });
 
 test("New child worktree stays available when the terminal leaves the remote project folder", async () => {
@@ -1095,7 +1127,7 @@ test("New child worktree stays available when the terminal leaves the remote pro
   await app.flush();
   assert.ok(menu.items().some(row => row[1] === "pbogut-tabs.new-child-worktree@desk/main"));
   assert.ok(menu.items().some(row => row[1] === "pbogut-tabs.remove-worktree@desk/main"));
-  assert.ok(menu.items().every(row => row[1] !== "worktree"));
+  assert.ok(menu.items().every(row => row[1] !== "worktree" && row[1] !== "git"));
 });
 
 test("an in-flight drop is discarded if its space closes before repository resolution", async () => {
