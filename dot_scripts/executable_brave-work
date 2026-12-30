@@ -22,6 +22,7 @@ exec "${launcher[@]}" \
     --class=brave-work \
     --user-data-dir="$HOME/.config/BraveSoftware/Work/" \
     --profile-directory=Work \
+    --load-extension="$HOME/.local/share/syncmark/extension" \
     --remote-debugging-address=127.0.0.1 \
     --remote-debugging-port=9224 \
     "$@"
