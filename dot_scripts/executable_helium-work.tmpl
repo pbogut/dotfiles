@@ -18,5 +18,5 @@ exec "${launcher[@]}" \
     --class=helium-work \
     --user-data-dir="$HOME/.config/helium-work" \
     --profile-directory=Default \
-    --load-extension="$HOME/.local/share/syncmark/extension" \
+{{- template "chrome-extension-flag" . }}
     "$@"

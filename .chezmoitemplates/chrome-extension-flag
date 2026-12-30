@@ -1,0 +1,8 @@
+{{- $paths := list -}}
+{{- range $name, $_ := .chrome.extensions -}}
+    {{- $path := includeTemplate "chrome-extension-path" $name -}}
+    {{- $paths = append $paths (printf "$HOME/%s" $path) -}}
+{{- end -}}
+{{- with $paths }}
+    --load-extension="{{ join "," . }}" \
+{{- end -}}

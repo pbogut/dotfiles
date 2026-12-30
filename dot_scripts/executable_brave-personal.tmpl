@@ -22,7 +22,7 @@ exec "${launcher[@]}" \
     --class=brave-personal \
     --user-data-dir="$HOME/.config/BraveSoftware/Personal/" \
     --profile-directory=Personal \
-    --load-extension="$HOME/.local/share/syncmark/extension" \
+{{- template "chrome-extension-flag" . }}
     --remote-debugging-address=127.0.0.1 \
     --remote-debugging-port=9223 \
     "$@"

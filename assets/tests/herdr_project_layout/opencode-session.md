@@ -1,6 +1,6 @@
 # OpenCode 2 reporting to Herdr
 
-The integration files are pinned in `.chezmoiexternal.toml` to Herdr 0.9.5,
+The integration files are pinned in `.chezmoiexternal.toml.tmpl` to Herdr 0.9.5,
 commit `2ecf19a92fc3a7fff75b6ce3655ef04f4625ec01`, integration version 13.
 Update the three URLs together when upgrading the integration.
 

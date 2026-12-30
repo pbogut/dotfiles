@@ -17,12 +17,14 @@
     stripComponents = 1
     refreshPeriod = "168h"
 
-[".local/share/syncmark/extension"]
+{{ range $name, $url := .chrome.extensions -}}
+["{{ template "chrome-extension-path" $name }}"]
     type = "archive"
-    url = "https://github.com/pbogut/syncmark/releases/latest/download/syncmark-chromium.zip"
+    url = {{ $url | quote }}
     exact = true
     refreshPeriod = "24h"
 
+{{ end -}}
 [".zshrc.d/plugins/zsh-autosuggestions"]
     type = "git-repo"
     url = "https://github.com/zsh-users/zsh-autosuggestions.git"
