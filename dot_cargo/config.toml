@@ -10,3 +10,6 @@ git-fetch-with-cli = true
 
 [profile.dev]
 codegen-units = 16
+
+[install]
+root = "/home/pbogut/.local"
