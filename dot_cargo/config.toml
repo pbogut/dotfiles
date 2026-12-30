@@ -2,5 +2,11 @@
 linker = "/usr/bin/x86_64-w64-mingw32-gcc"
 ar = "/usr/bin/x86_64-w64-mingw32-ar"
 
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=native"]
+
 [net]
 git-fetch-with-cli = true
+
+[profile.dev]
+codegen-units = 16
