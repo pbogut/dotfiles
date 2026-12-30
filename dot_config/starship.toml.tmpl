@@ -94,6 +94,13 @@ command = 'echo $LF_LEVEL'
 style = 'bold blue'
 when = "[[ -n $LF_LEVEL ]]"
 
+[custom.blood]
+symbol = ' '
+format = '[$symbol(v$output )]($style)'
+command = "blood --version 2>/dev/null | awk '/^blood / {print $2}'"
+detect_extensions = ['blood']
+style = 'bold red'
+
 [custom.elixir]
 symbol = ' '
 format = '[$symbol(v$output )]($style)'
