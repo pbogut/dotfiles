@@ -29,11 +29,12 @@ from it. Keep the original agreement visible when requirements change.
 Save every implementation decision when made. Record who made the choice,
 what prompted it, its rationale, trade-offs and effect. Include assumptions,
 implicit defaults, alternatives considered and references to files or
-symbols. Mark later changes to a decision and explain what superseded it.
+symbols. Append corrections as new entries. Identify the earlier decision
+and explain what superseded it.
 
 Before correcting a confirmed issue, save the observed behaviour, expected
-behaviour, location and consequence. Update that entry with the resolution
-and verification. Keep the evidence even if the final diff hides the issue.
+behaviour, location and consequence. Append the resolution and verification
+with a reference to the issue. Keep the evidence even if the final diff hides it.
 After each increment, save what changed, review outcomes, checks and commit
 IDs or outstanding edits. Keep secrets out of the report.
 
@@ -94,15 +95,31 @@ session's task with `plan_read`. Use `plan_list` and `plan_select` to resume
 or name the task when needed. Other branches normally use one unnamed task.
 A report can exist without a plan. Never create a placeholder plan.
 
-1. Read `document_read` with `{"key":"implementation-report","details":true}`.
-   Pass `name` for named tasks when needed. A null overview means no report.
-2. Use `document_update` with the returned `remote`, `branch`, `name` if
-   present, `key` and `revision`. Copy the revision even for a missing
-   document. Supply a nonempty `overview` of at most 2,000 characters and
-   full Markdown in `details`. Save quietly. On conflict, confirm the task,
-   reread and reconcile. Never overwrite another task or carry an old draft
-   into a reused task name.
-3. When presenting, call `document_read` with the saved key, task name if
+When rereading, match the saved `remote`, `branch`, `name` and `key`. If
+the latest revision changed, check that `document_read` can still read
+the previous saved revision of that key and task with `details: false`.
+This catches an archive followed by reuse of the task name. If the check
+fails, the identity differs or a previously missing report changed, stop
+and re-establish the task before writing. Never transfer an old draft to
+a new task.
+
+1. Start with `document_read` for `{"key":"implementation-report"}`. Pass
+   `name` for named tasks when needed. A null overview means no report.
+   On resume, request `details: true` and read the full report.
+2. Save quietly with `document_append`. Copy `remote`, `branch`, `name` if
+   present, `key` and `revision` from the last document response, even for
+   a missing report. Include a nonempty `overview` of at most 2,000 characters
+   on creation. Send only the new Markdown in `details` for each decision,
+   issue, resolution or progress entry. Reuse the returned metadata for the
+   next append without rereading the report. If the outcome is uncertain,
+   check the saved text before retrying to avoid duplicate entries.
+3. To assemble the final report, call `document_read` with `details: true`
+   and check continuity as above. Use `document_update` with the verified
+   latest identity and revision, an updated `overview` and the complete
+   Markdown in `details`. If an older server lacks `document_append`, use
+   this full read and update for each save as well. On conflict, repeat
+   the checks and reconcile changes.
+4. When presenting, call `document_read` with the saved key, task name if
    present, exact saved `revision` and `details: true`. Verify the identity
    and revision, then print the complete Markdown in chat, including the
    summary and any diagram. Never silently substitute
