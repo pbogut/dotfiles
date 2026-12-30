@@ -10,7 +10,7 @@ const ok = (stdout) => ({ code: 0, stdout, stderr: "" });
 const settle = () => new Promise(setImmediate);
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
-async function fixture(active = null) {
+async function fixture(active = null, props = {}) {
   const calls = [], reads = [], commands = [], requests = [];
   const context = vm.createContext({});
   const spaces = [
@@ -29,7 +29,7 @@ async function fixture(active = null) {
       v_virtual_list() {}, VirtualListScrollHandle: { new: () => ({ scroll_to_item() {} }) }, Scrollbar: {} }),
     herdr: mock({
       appHome: () => "/local/app", home: () => "/local/home", checking: () => false,
-      spaces: () => spaces, machines: () => machines, props: () => ({ overlay: "picker" }),
+      spaces: () => spaces, machines: () => machines, props: () => ({ overlay: "picker", ...props }),
       closeOverlay() {}, run: (...args) => commands.push(plain(args)), theme() {}, settings() {},
       shared: key => key === "pbogut.projects.spaces" ? marked : null,
       exec: async (name, args, options) => {
@@ -62,6 +62,42 @@ test("machine choices skip disconnected and loading machines", () => {
     { name: null, layout: "ready" }, { name: "vps", layout: "ready" },
     { name: "offline", layout: "unavailable" }, { name: "loading", layout: "loading" },
   ]), [null, "vps"]);
+});
+
+test("New project retries on the original machine and opens the returned checkout once", async () => {
+  const app = await fixture("vps", { newProject: true });
+  assert.deepEqual(app.calls, [], "No project discovery is needed");
+  app.view.nameInput.value = () => "team/demo";
+  app.view.create(app.cx);
+  app.view.create(app.cx);
+  assert.equal(app.requests.length, 1);
+  assert.equal(app.requests[0].on, "vps");
+  app.requests[0].resolve({ code: 1, stderr: "Already exists", stdout: "" });
+  await settle();
+  assert.equal(app.view.createError, "Already exists");
+  assert.deepEqual(app.commands, []);
+  app.view.nameInput.value = () => "test";
+  app.view.create(app.cx);
+  const folder = "/storage/projects/github.com/pbogut/test/master";
+  app.requests[1].resolve(ok(JSON.stringify({ branch: "master", path: folder })));
+  await settle();
+  assert.equal(app.commands.length, 1);
+  assert.match(app.commands[0][0], /^pbogut-tabs\.project@/);
+  const project = JSON.parse(decodeURIComponent(app.commands[0][0].split("@")[1]));
+  assert.equal(project.folder, folder);
+  assert.equal(project.machine, "vps");
+  assert.equal(project.createdByGit, true);
+});
+
+test("dismissing New project prevents a late result from opening a space", async () => {
+  const app = await fixture(null, { newProject: true });
+  app.view.nameInput.value = () => "test";
+  app.view.create(app.cx);
+  assert.equal(app.requests[0].on, null);
+  app.view.close();
+  app.requests[0].resolve(ok(JSON.stringify({ path: "/test/master" })));
+  await settle();
+  assert.deepEqual(app.commands, []);
 });
 
 test("disconnect hides cached and late project rows and invalidates a pending selection", async () => {

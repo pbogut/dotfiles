@@ -7,6 +7,7 @@ import {
   machines,
   nextCommand,
   notify,
+  openOverlay,
   panes,
   readTextFile,
   run,
@@ -39,6 +40,7 @@ const HOUR = 60 * 60 * 1000;
 export default class NamedTabs extends View {
   init(_props, cx) {
     this.queue = [];
+    this.delayedProjects = new Set();
     this.setups = new Map();
     this.setupSerial = 0;
     this.closer = new ProjectClose();
@@ -132,6 +134,12 @@ export default class NamedTabs extends View {
           });
           continue;
         }
+        if (command === "new-project") {
+          openOverlay({
+            mod: "pbogut-projects", kind: "dialog", width: 540, props: { newProject: true },
+          });
+          continue;
+        }
         if (command === "new-child-worktree" || command === "new-sibling-worktree" ||
             command.startsWith("new-child-worktree@") || command.startsWith("create-child-worktree@")) {
           cx.spawn(async () => {
@@ -187,7 +195,7 @@ export default class NamedTabs extends View {
               continue;
             }
             if (
-              ![this.pending, ...this.queue].some(
+              ![this.pending, ...this.queue, ...this.delayedProjects].some(
                 (request) =>
                   request?.project &&
                   (request.project.machine ?? null) === (project.machine ?? null) &&
@@ -375,11 +383,19 @@ export default class NamedTabs extends View {
           cx.notify();
         } catch (error) {
           this.pending = null;
-          notify({
-            title: "Could not open project",
-            body: String(error.message ?? error),
-            level: "error",
-          });
+          const body = String(error.message ?? error);
+          if (project.createdByGit) {
+            openOverlay({
+              mod: "confirm", kind: "dialog", width: 560,
+              props: {
+                title: "Retry opening the new project?",
+                detail: `Git created the checkout on ${project.machine ?? "this computer"} at ${project.folder}.\n${body}`,
+                command: { name: `pbogut-tabs.project@${encodeURIComponent(JSON.stringify(project))}` },
+              },
+            });
+          } else {
+            notify({ title: "Could not open project", body, level: "error" });
+          }
           this.drain(cx);
         }
       }
@@ -416,6 +432,7 @@ export default class NamedTabs extends View {
       folderKey(space.folder) === folderKey(request.project.folder));
     const space = current();
     if (!space) return;
+    this.delayedProjects.delete(request);
     if (!request.project.parentOf) return this.projectReady(request, space, true, cx);
     request.loading = true;
     cx.spawn(async cx => {
@@ -719,6 +736,17 @@ export default class NamedTabs extends View {
     cx.timer.after(15000, (cx) => {
       if (this.pending !== request) return;
       this.pending = null;
+      if (request.created && request.project?.createdByGit) {
+        // The space already exists. Release the queue while waiting for its exact ID.
+        this.delayedProjects.add(request);
+        notify({ title: "Waiting for the new project space", body: request.project.folder, level: "info" });
+        cx.timer.after(600_000, () => {
+          if (this.delayedProjects.delete(request))
+            notify({ title: "The new project space did not appear", body: request.project.folder, level: "error" });
+        });
+        this.drain(cx);
+        return;
+      }
       this.closeInitial(
         request,
         spaces().find((space) => space.id === request.space),
@@ -866,6 +894,7 @@ export default class NamedTabs extends View {
       for (const m of startup) this.checkedStartup.add(m.name);
       this.checkIdle(cx, new Set(startup.map(m => m.name)));
     }
+    for (const request of this.delayedProjects) this.openedProject(request, cx);
     if (this.pending) {
       const request = this.pending;
       if (request.loading) return div().h(0);

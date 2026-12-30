@@ -3,6 +3,12 @@
   "title": "Named tabs",
   "palette": [
     {
+      "command": "pbogut-tabs.new-project",
+      "group": "Space",
+      "title": "New project",
+      "words": "git new create repository"
+    },
+    {
       "command": "pbogut-tabs.new-child-worktree",
       "group": "Space",
       "title": "New child worktree",

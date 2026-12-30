@@ -1,5 +1,21 @@
 export const folderKey = (folder) => (folder ?? "").replace(/\/+$/, "") || "/";
 
+export async function createProject(name, on, exec) {
+  if (!name.trim()) throw new Error("Enter a project name.");
+  const result = await exec("git", ["new", "--json", name], { on, timeout: 600_000 });
+  if (result.code !== 0)
+    throw new Error(result.stderr.trim() || result.stdout.trim() || "git new failed.");
+  let path;
+  try {
+    path = JSON.parse(result.stdout)?.path;
+  } catch {
+    throw new Error("git new returned invalid JSON.");
+  }
+  if (typeof path !== "string" || !path.startsWith("/") || path.includes("\0"))
+    throw new Error("git new did not return an absolute project path.");
+  return path;
+}
+
 export function projectLabel(folder, config) {
   const root = folderKey(config.root);
   const path = folderKey(folder);
@@ -66,7 +82,6 @@ export function openProject(row, spaces, marked = {}) {
     ];
   }
   if (row.id) return null; // A space closed while the picker was open.
-  return [
-    `pbogut-tabs.project@${encodeURIComponent(JSON.stringify({ folder: row.folder, label: row.label, machine }))}`,
-  ];
+  const project = { folder: row.folder, label: row.label, machine, createdByGit: row.createdByGit };
+  return [`pbogut-tabs.project@${encodeURIComponent(JSON.stringify(project))}`];
 }

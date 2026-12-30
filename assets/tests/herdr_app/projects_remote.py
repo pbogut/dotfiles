@@ -32,6 +32,16 @@ def main():
         for script in ("ls-project", "herdr-app-vim", "herdr-app-tab", "git-new-dated-worktree", "git-wt"):
             shutil.copyfile(ROOT / f"dot_scripts/executable_{script}", scripts / script)
             (scripts / script).chmod(0o700)
+        git_new = scripts / "git-new"
+        git_new.write_text("""#!/bin/sh
+set -eu
+test "$#" = 2 && test "$1" = --json && test "$2" = "team/test" || exit 1
+repo="$HOME/projects/example.org/team/test"
+git init -q --bare -b master "$repo/.bare"
+git -C "$repo/.bare" worktree add -q --orphan -b master "$repo/master"
+printf '{"bare_path":"%s/.bare","branch":"master","path":"%s/master"}\\n' "$repo" "$repo"
+""")
+        git_new.chmod(0o700)
         env["PATH"] = f"{scripts}:{env['PATH']}"
         return env
 
@@ -250,6 +260,26 @@ def main():
                 str(remote_app), str(worktree), str(worktree),
             ], "Remote teardown uses the remote fallback and worktree directory"
             assert space("fixture", remote_repo) and space(None, remote_repo) and space(None, local_repo)
+            app("do", "space.select", "--id", space("fixture", remote_repo)["id"])
+            key("ctrl+g", "shift+c")
+            wait(lambda: "pbogut-projects" in app("status")["overlays"], "Ctrl+G C opens New project")
+            call("herdr-app", "shot", str(root / "new-project.png"))
+            key("Escape")
+            wait(lambda: not app("status")["overlays"], "Escape dismisses New project")
+            key("ctrl+shift+p")
+            wait(lambda: "pbogut-palette" in app("status")["overlays"], "Command palette opens")
+            call("xdotool", "type", "--clearmodifiers", "new project")
+            key("Return")
+            wait(lambda: "pbogut-projects" in app("status")["overlays"], "Palette opens New project")
+            call("xdotool", "type", "--clearmodifiers", "team/test")
+            key("Return")
+            checkout = Path(remote["HOME"]) / "projects/example.org/team/test/master"
+            wait(lambda: space("fixture", checkout) and space("fixture", checkout)["active"],
+                 "New project focuses the exact checkout returned by remote git new")
+            wait(lambda: [t["name"] for t in space("fixture", checkout)["tabs"]] == ["nvim", "shell"],
+                 "New project runs normal project setup and opens configured tabs")
+            assert (remote_app / "setup.log").read_text().splitlines()[-1] == str(checkout)
+            assert not (Path(local["HOME"]) / "projects/example.org").exists()
             assert not app("status")["errors"], app("status")
             print("PASS: native machine picker, remote tasks and tabs, setup/teardown, dated worktrees, focus and errors.", flush=True)
     except Exception:

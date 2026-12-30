@@ -99,6 +99,7 @@ The controller shares `open-file.js` with `pbogut-links` the same way.
 | After Ctrl+G | Action |
 | --- | --- |
 | c | New tab |
+| C (Shift+C) | [New project](#new-project) |
 | q | Close current tab |
 | f | Open the shared folder filter |
 | v / s | Split right / down |
@@ -282,7 +283,7 @@ Project matching uses its configured folder, so changing a terminal's working
 directory does not cause duplicate spaces. Matching includes the machine, so
 identical paths on different hosts stay separate. Existing custom space names are shown.
 
-The project picker, its dated worktree action and **New child worktree** open marked
+The project picker, **New project** and the worktree actions open marked
 projects. The controller records their exact space IDs in the
 `pbogut-projects` document on the machine that runs the terminals.
 Existing unmarked spaces stay ordinary; there is no automatic conversion.
@@ -294,6 +295,23 @@ All `herdr-project.json` behavior applies only to marked projects: names,
 initial tabs, dev overrides, tasks, setup, teardown, and explicit config reloads.
 Ordinary spaces retain their native names and Git branches. Named-tab shortcuts
 still work there without reading either the project or fallback definition.
+
+### New project
+
+Press Ctrl+G, then Shift+C, choose **New project** in the command palette,
+or click **+** beside the folder controls in the Spaces header.
+Enter a name and press Enter or click **Create**. Herdr runs `git new --json`
+on the machine shown in the dialog and passes the name unchanged as one argument.
+That machine needs the `git new` wrapper on its PATH.
+
+Herdr opens the checkout in the JSON `path` field with the usual project setup
+and tabs. For example, entering `test` runs `git new --json test` and can open
+`/storage/projects/github.com/pbogut/test/master`. If Git fails, edit the name
+and retry in the dialog. If Git succeeds but Herdr cannot open the space,
+confirm the retry to open the same checkout without running `git new` again.
+If Herdr returns a space ID before the layout arrives, the app waits 15 seconds,
+then continues watching for that ID in the background for up to ten minutes.
+For an ordinary space, use **New space** or Ctrl+Shift+N.
 
 ### Sharing projects across devices
 

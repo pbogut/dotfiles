@@ -1,5 +1,6 @@
 export const prefixBindings = {
   c: ["tab.new"],
+  "shift-c": ["pbogut-tabs.new-project"],
   q: ["tab.close"],
   v: ["pane.split", { direction: "right" }],
   s: ["pane.split", { direction: "down" }],

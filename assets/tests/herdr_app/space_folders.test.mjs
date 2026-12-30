@@ -240,6 +240,12 @@ test("a retained layout leaves only the machine row until reconnection finishes"
   assert.ok(find(app.view.render(app.cx), "space-server/remote"));
 });
 
+test("the plus beside the folder controls opens New project", async () => {
+  const app = await sidebar([]);
+  find(app.view.render(app.cx), "new-project").attrs.on_click[0]();
+  assert.equal(app.state.commands.at(-1).command, "pbogut-tabs.new-project");
+});
+
 test("empty-folder toggle and folding persist across sidebar reloads", async () => {
   const spaces = [{ id: "notes", name: "notes", folder: "/notes", active: true }];
   const app = await sidebar(spaces);

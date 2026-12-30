@@ -23,15 +23,16 @@ import {
   theme,
 } from "herdr";
 import { machinePaths, pickerMachines } from "./machines.js";
-import { openProject, projectLabel, projectRows } from "./projects.js";
+import { createProject, openProject, projectLabel, projectRows } from "./projects.js";
 import { createDatedWorktree } from "./worktrees.js";
 
 export default class Projects extends View {
   init(_props, cx) {
     this.config = { root: "", aliases: {} };
     this.projects = [];
+    this.newProject = props()?.newProject;
     this.machine = spaces().find((space) => space.active)?.machine ?? null;
-    if (!this.available()) this.machine = null;
+    if (!this.newProject && !this.available()) this.machine = null;
     this.query = "";
     this.at = 0;
     this.scroll = VirtualListScrollHandle.new();
@@ -49,18 +50,21 @@ export default class Projects extends View {
       else this.open(row);
     });
     this.fork = props()?.fork;
-    const placeholder = props()?.sibling ? "Sibling worktree name…"
+    const placeholder = this.newProject ? "Project name…"
+      : props()?.sibling ? "Sibling worktree name…"
       : this.fork ? "Child worktree name…" : "New branch name…";
-    this.branchInput = InputState.new({ placeholder });
-    this.branchInput.on("submit", (_event, cx) => this.createWorktree(cx));
-    if (this.fork) {
-      this.machine = this.fork.machine ?? null;
-      this.worktree = this.fork.parent;
-      this.branchInput.on("change", (_event, cx) => {
-        this.worktreeError = null;
+    this.nameInput = InputState.new({ placeholder });
+    this.nameInput.on("submit", (_event, cx) => this.create(cx));
+    if (this.newProject || this.fork) {
+      if (this.fork) {
+        this.machine = this.fork.machine ?? null;
+        this.worktree = this.fork.parent;
+      }
+      this.nameInput.on("change", (_event, cx) => {
+        this.createError = null;
         cx.notify();
       });
-      this.branchInput.focus();
+      this.nameInput.focus();
       return;
     }
     // Override the native input's Tab action while the project list is shown.
@@ -150,18 +154,18 @@ export default class Projects extends View {
   newWorktree(row, cx) {
     if (!row || this.opened || (row.machine ?? null) !== this.machine || !this.available()) return;
     this.worktree = row;
-    this.worktreeError = null;
-    this.branchInput.set_value("");
-    this.branchInput.focus();
+    this.createError = null;
+    this.nameInput.set_value("");
+    this.nameInput.focus();
     cx.notify();
   }
 
-  createWorktree(cx) {
+  create(cx) {
     if (this.creating || this.opened || !this.available()) return;
     if (this.fork) {
       const name = this.forkName();
       if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name)) {
-        this.worktreeError = "Start with a letter or digit. Use letters, digits, hyphens or underscores.";
+        this.createError = "Start with a letter or digit. Use letters, digits, hyphens or underscores.";
         cx.notify();
         return;
       }
@@ -170,23 +174,30 @@ export default class Projects extends View {
       run(`pbogut-tabs.create-child-worktree@${encodeURIComponent(JSON.stringify(request))}`);
       return;
     }
-    const name = this.branchInput.value();
+    const name = this.nameInput.value();
+    const machine = this.machine;
     this.creating = true;
-    this.worktreeError = null;
+    this.createError = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const machine = this.worktree.machine ?? null;
-        const paths = await machinePaths(machine, exec, { home: home(), appHome: appHome() });
-        const folder = await createDatedWorktree(
-          this.worktree,
-          name,
-          exec,
-          `${paths.home}/.scripts/git-new-dated-worktree`,
-        );
-        if (!this.opened) this.open({ folder, machine, label: projectLabel(folder, this.config) });
+        let folder;
+        if (this.newProject) {
+          folder = await createProject(name, machine, exec);
+        } else {
+          const paths = await machinePaths(machine, exec, { home: home(), appHome: appHome() });
+          folder = await createDatedWorktree(
+            this.worktree,
+            name,
+            exec,
+            `${paths.home}/.scripts/git-new-dated-worktree`,
+          );
+        }
+        if (!this.opened) this.open({
+          folder, machine, label: projectLabel(folder, this.config), createdByGit: this.newProject,
+        });
       } catch (error) {
-        this.worktreeError = String(error.message ?? error);
+        this.createError = String(error.message ?? error);
       }
       this.creating = false;
       if (!this.opened) cx.notify();
@@ -194,22 +205,25 @@ export default class Projects extends View {
   }
 
   forkName() {
-    return this.branchInput.value().trim().replace(/\s+/g, "-");
+    return this.nameInput.value().trim().replace(/\s+/g, "-");
   }
 
   savedFork(name) {
     return props().children.find(fork => fork.name === name);
   }
 
-  renderWorktree() {
+  renderCreate() {
     const t = theme();
     const parent = this.fork?.parent;
-    const title = props()?.sibling ? "New sibling" : parent ? "New child worktree" : "New dated worktree";
+    const title = this.newProject ? "New project" : props()?.sibling ? "New sibling"
+      : parent ? "New child worktree" : "New dated worktree";
     const suffix = parent && (this.forkName() || "<name>");
     const reopen = parent && this.savedFork(suffix);
     let action = this.creating ? "Creating…" : "Create";
     let hint = "The script adds today's date. Spaces in the name become hyphens.";
-    if (reopen?.pending) {
+    if (this.newProject) {
+      hint = "Create a repository with git new and open its checkout.";
+    } else if (reopen?.pending) {
       action = "Retry";
       hint = `Retry creation from ${reopen.pending.slice(0, 10)}. Herdr will verify any existing checkout.`;
     } else if (reopen) {
@@ -232,7 +246,7 @@ export default class Projects extends View {
         .on_click(action)
         .child(text);
     return v_flex()
-      .id(parent ? "new-child-worktree" : "dated-worktree")
+      .id(this.newProject ? "new-project" : parent ? "new-child-worktree" : "dated-worktree")
       .track_focus(this.handle)
       .w_full()
       .p(18)
@@ -251,15 +265,15 @@ export default class Projects extends View {
           .text_size(15)
           .child(`${title} · ${this.machine ?? "This computer"}`),
       )
-      .child(
+      .when(!this.newProject, el => el.child(
         div()
           .text_color(t.muted)
           .truncate()
           .child(parent ? `Parent: ${parent.branch} · ${parent.head.slice(0, 10)}` :
             this.worktree.folder || this.worktree.label),
-      )
+      ))
       .child(
-        Input.new(this.branchInput)
+        Input.new(this.nameInput)
           .h(36)
           .px(10)
           .items_center()
@@ -277,8 +291,8 @@ export default class Projects extends View {
           .text_color(t.dim)
           .child(hint),
       )
-      .when(Boolean(this.worktreeError), (el) =>
-        el.child(div().text_color(t.blocked).child(this.worktreeError)),
+      .when(Boolean(this.createError), (el) =>
+        el.child(div().text_color(t.blocked).child(this.createError)),
       )
       .child(
         h_flex()
@@ -286,7 +300,7 @@ export default class Projects extends View {
           .gap(8)
           .child(button("worktree-cancel", "Cancel", () => this.close()))
           .child(
-            button("worktree-create", action, (_event, cx) => this.createWorktree(cx)),
+            button("worktree-create", action, (_event, cx) => this.create(cx)),
           ),
       );
   }
@@ -296,7 +310,7 @@ export default class Projects extends View {
       this.close();
       return div();
     }
-    if (this.worktree) return this.renderWorktree();
+    if (this.newProject || this.worktree) return this.renderCreate();
     const t = theme();
     const rows = this.rows();
     const height = Math.min(

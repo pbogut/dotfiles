@@ -1702,7 +1702,7 @@ export default class Spaces extends View {
           )
           .child(
             div()
-              .id("space-new")
+              .id("new-project")
               .size(26)
               .flex_none()
               .flex()
@@ -1710,7 +1710,8 @@ export default class Spaces extends View {
               .justify_center()
               .rounded(6)
               .hover((s) => s.bg(t.hover).text_color(t.foreground))
-              .on_click(() => run("space.new"))
+              .tooltip("New project (Ctrl+G, Shift+C)")
+              .on_click(() => run("pbogut-tabs.new-project"))
               .child(svg("mods/workspace-chrome/plus.svg").size(14)),
           ),
       )

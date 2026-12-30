@@ -170,6 +170,7 @@ test("cycling skips retained targets in both directions and follows the connecte
 test("prefix closes the native overlay before running each action", async () => {
   for (const [key, command, direction] of [
     ["c", "tab.new", undefined], ["v", "pane.split", "right"], ["s", "pane.split", "down"],
+    ["shift-c", "pbogut-tabs.new-project", undefined],
     ["q", "tab.close", undefined], ["x", "pbogut-tabs.close-project", undefined],
     ["n", "pbogut-tabs.new-child-worktree", undefined],
     ["shift-n", "pbogut-tabs.new-sibling-worktree", undefined],

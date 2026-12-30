@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { openProject, projectLabel, projectRows } from "../../../dot_config/herdr-app/mods/pbogut-projects/projects.js";
+import { createProject, openProject, projectLabel, projectRows } from "../../../dot_config/herdr-app/mods/pbogut-projects/projects.js";
 
 const config = { root: "/projects", aliases: { "github.com": "gh", pbogut: "pb" } };
 const path = "/projects/github.com/pbogut/project with spaces";
@@ -8,6 +8,27 @@ const projectRequest = (command) => {
   assert.ok(command[0].startsWith("pbogut-tabs.project@"));
   return JSON.parse(decodeURIComponent(command[0].slice("pbogut-tabs.project@".length)));
 };
+
+test("git new receives one literal argument and supplies the exact checkout path", async () => {
+  const name = "  team/project's name $HOME; *  ";
+  const folder = await createProject(name, "vps", async (command, args, options) => {
+    assert.equal(command, "git");
+    assert.deepEqual(args, ["new", "--json", name]);
+    assert.equal(options.on, "vps");
+    return { code: 0, stdout: JSON.stringify({ bare_path: "/repo/.bare", branch: "master", path }) + "\n" };
+  });
+  assert.equal(folder, path);
+});
+
+test("new project rejects blank names, command failures and unusable results", async () => {
+  await assert.rejects(createProject("  ", null, assert.fail), /Enter a project name/);
+  const run = (stdout, code = 0, stderr = "") =>
+    createProject("test", null, async () => ({ code, stdout, stderr }));
+  await assert.rejects(run(JSON.stringify({ path }), 1, "already exists\n"), /already exists/);
+  await assert.rejects(run("not json"), /invalid JSON/);
+  for (const value of [null, {}, { bare_path: "/repo/.bare" }, { path: "relative" }, { path: 3 }])
+    await assert.rejects(run(JSON.stringify(value)), /absolute project path/);
+});
 
 test("labels compact directory segments and retain the project name", () => {
   assert.equal(projectLabel(path, config), "gh󰿟pb󰿟project with spaces");

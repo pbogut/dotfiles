@@ -407,6 +407,7 @@ export default class Shortcuts extends View {
             .overflow_hidden()
             .child(hint("Ctrl+G", "send"))
             .child(hint("f", "folders"))
+            .child(hint("C", "new project"))
             .child(hint("n/N", "child/sibling"))
             .child(hint("D", "remove worktree + branch"))
             .child(hint("S", "snooze"))

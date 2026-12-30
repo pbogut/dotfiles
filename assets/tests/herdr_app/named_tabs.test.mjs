@@ -173,6 +173,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
   let view = new main.namespace.default();
   view.init({}, cx);
   return {
+    cx,
     calls, spaces, timers, sleeps, intervals, files, reads, overlays, failures, persisted, native, extraPanes, executions, setupChecks, coreResults, sends, creation,
     roles: modules["./roles.js"].namespace,
     snooze: modules["./snooze-state.js"].namespace, machines, screen,
@@ -691,6 +692,45 @@ test("pending children block the parent actions and archived checkouts require a
   await app.command("child-reopen@two");
   await app.confirm();
   assert.deepEqual(seen, ["archive", "reopen"]);
+});
+
+test("New project retries a failed space launch using the checkout Git already created", async () => {
+  const app = await fixture();
+  const folder = "/team/test/master";
+  const command = projectCommand({ folder, machine: "vps", label: "test", createdByGit: true });
+  app.failures.add("space.new");
+  await app.command(command);
+  const { props } = app.overlays.at(-1);
+  assert.match(props.detail, /vps.*\/team\/test\/master.*\nspace.new unavailable/);
+  assert.equal(props.command.name, `pbogut-tabs.${command}`);
+  app.failures.clear();
+  await app.confirm();
+  app.flush();
+  const space = app.spaces.find(s => s.folder === folder && s.machine === "vps");
+  assert.equal(app.persisted.get("pbogut.projects.spaces")[space.id], true);
+  assert.ok(!app.executions.some(([name, args]) => name === "git" && args[0] === "new"));
+});
+
+test("a late New project layout uses the returned ID without blocking tabs or duplicating the space", async () => {
+  const app = await fixture();
+  const folder = "/team/test/master";
+  app.files.set(`vps:${folder}/herdr-project.json`, '{"tabs":["shell"]}');
+  const command = projectCommand({ folder, machine: "vps", createdByGit: true });
+  await app.command(command);
+  app.spaces.push({ id: "vps/ordinary", machine: "vps", folder, tabs: [] });
+  app.timers.at(-1)(app.cx);
+  const expire = app.timers.at(-1);
+  await app.command(command);
+  await app.command("git@one");
+  assert.ok(app.calls.some(([name, args]) => name === "tab.new" && args.space === "one"));
+  app.flush();
+  const created = app.spaces.find(s => s.id.startsWith("vps/space-"));
+  assert.equal(app.calls.filter(([name]) => name === "space.new").length, 1);
+  assert.equal(app.persisted.get("pbogut.projects.spaces")[created.id], true);
+  assert.equal(app.persisted.get("pbogut.projects.spaces")["vps/ordinary"], undefined);
+  assert.deepEqual(created.tabs.map(tab => tab.name), ["shell"]);
+  expire();
+  assert.ok(!app.calls.some(([name, args]) => name === "notify" && args.level === "error"));
 });
 
 test("a failed space launch keeps the verified child worktree and retries with the returned space ID", async () => {
