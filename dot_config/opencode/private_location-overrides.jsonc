@@ -1,0 +1,15 @@
+{
+  // Rules follow real directories, from parent to child. Use ~ or absolute paths.
+  // Each rule applies disable first, then enable. Run /reload after applying edits.
+  // Leave the examples commented to keep OpenCode's usual MCPs everywhere.
+
+  // "~/Projects/company": {
+  //   "mcps": { "disable": ["server-a", "server-b"] }
+  // },
+  // "~/Projects/company/repo": {
+  //   "mcps": { "enable": ["server-b"] }
+  // },
+  // "~/Projects/other": {
+  //   "mcps": { "disable": "all", "enable": ["server-c"] }
+  // },
+}
