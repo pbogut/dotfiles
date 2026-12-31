@@ -1,4 +1,7 @@
-{{- if not (regexMatch `^[A-Za-z0-9][A-Za-z0-9_.-]*$` .) -}}
-    {{- fail (printf "Invalid chrome.extensions name: %q" .) -}}
+{{- $dir := ternary "extension" .profile (eq .profile nil) -}}
+{{- range $part := list .name $dir -}}
+    {{- if not (regexMatch `^[A-Za-z0-9][A-Za-z0-9_.-]*$` $part) -}}
+        {{- fail (printf "Invalid chrome.extensions name or profile: %q" $part) -}}
+    {{- end -}}
 {{- end -}}
-{{- printf ".local/share/%s/extension" . -}}
+{{- printf ".local/share/%s/%s" .name $dir -}}

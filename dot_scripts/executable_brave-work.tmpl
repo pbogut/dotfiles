@@ -22,7 +22,7 @@ exec "${launcher[@]}" \
     --class=brave-work \
     --user-data-dir="$HOME/.config/BraveSoftware/Work/" \
     --profile-directory=Work \
-{{- template "chrome-extension-flag" . }}
+{{- template "chrome-extension-flag" (dict "extensions" .chrome.extensions "profile" "work") }}
     --remote-debugging-address=127.0.0.1 \
     --remote-debugging-port=9224 \
     "$@"

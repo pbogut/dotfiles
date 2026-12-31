@@ -18,5 +18,5 @@ exec "${launcher[@]}" \
     --class=helium-personal \
     --user-data-dir="$HOME/.config/helium-personal" \
     --profile-directory=Default \
-{{- template "chrome-extension-flag" . }}
+{{- template "chrome-extension-flag" (dict "extensions" .chrome.extensions "profile" "personal") }}
     "$@"

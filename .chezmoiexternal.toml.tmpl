@@ -17,13 +17,26 @@
     stripComponents = 1
     refreshPeriod = "168h"
 
-{{ range $name, $url := .chrome.extensions -}}
-["{{ template "chrome-extension-path" $name }}"]
+{{ range $name, $extension := .chrome.extensions -}}
+{{ range $profile := dig "profiles" (list) $extension | uniq | default (list nil) -}}
+["{{ template "chrome-extension-path" (dict "name" $name "profile" $profile) }}"]
     type = "archive"
-    url = {{ $url | quote }}
-    exact = true
+    url = {{ $extension.url | quote }}
     refreshPeriod = "24h"
+    {{- with get $extension "exclude" }}
+    exclude = {{ . | toJson }}
+    {{- else }}
+    exact = true
+    {{- end }}
+    {{- if hasKey $extension "hostPermissions" }}
+    filter.command = "python3"
+    filter.args = [
+        {{ joinPath $.chezmoi.sourceDir "assets/chrome-extension-host-permissions.py" | quote }},
+        {{ $extension.hostPermissions | toJson | quote }},
+    ]
+    {{- end }}
 
+{{ end -}}
 {{ end -}}
 [".zshrc.d/plugins/zsh-autosuggestions"]
     type = "git-repo"

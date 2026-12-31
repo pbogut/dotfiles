@@ -1,5 +1,10 @@
-# Names must match ^[A-Za-z0-9][A-Za-z0-9_.-]*$. Quote names containing dots.
-# Each ZIP must contain manifest.json at its root.
-# Brave and Helium load these from ~/.local/share/<name>/extension.
+# Extension and profile names must match ^[A-Za-z0-9][A-Za-z0-9_.-]*$.
+# Quote extension names containing dots. ZIPs need manifest.json at the root.
+# With just reader.url = "https://example.org/reader.zip" or profiles = [],
+# all profiles share ~/.local/share/reader/extension.
+# Listed profiles each load their own copy from ~/.local/share/<name>/<profile>.
 [chrome.extensions]
-syncmark = "https://github.com/pbogut/syncmark/releases/latest/download/syncmark-chromium.zip"
+syncmark.url = "https://github.com/pbogut/syncmark/releases/latest/download/syncmark-chromium.zip"
+syncmark.profiles = ["work", "personal"]
+syncmark.exclude = ["config.json"]
+syncmark.hostPermissions = ["https://syncmark.pbogut.me/*"]

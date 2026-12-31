@@ -1,7 +1,12 @@
 {{- $paths := list -}}
-{{- range $name, $_ := .chrome.extensions -}}
-    {{- $path := includeTemplate "chrome-extension-path" $name -}}
-    {{- $paths = append $paths (printf "$HOME/%s" $path) -}}
+{{- range $name, $extension := .extensions -}}
+    {{- $profiles := dig "profiles" (list) $extension -}}
+    {{- $selected := has $.profile $profiles -}}
+    {{- if or $selected (not $profiles) -}}
+        {{- $profile := ternary $.profile nil $selected -}}
+        {{- $path := includeTemplate "chrome-extension-path" (dict "name" $name "profile" $profile) -}}
+        {{- $paths = append $paths (printf "$HOME/%s" $path) -}}
+    {{- end -}}
 {{- end -}}
 {{- with $paths }}
     --load-extension="{{ join "," . }}" \
