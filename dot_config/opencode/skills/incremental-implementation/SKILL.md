@@ -1,6 +1,6 @@
 ---
 name: incremental-implementation
-description: Delivers changes incrementally. Use when implementing any feature or change that touches more than one file. Use when you're about to write a large amount of code at once, or when a task feels too big to land in one step.
+description: Save the agreed plan in Project MCP and deliver changes incrementally. Use when starting or resuming a multi-file change, writing a large amount of code or tackling work too big to land in one step.
 ---
 
 # Incremental Implementation
@@ -37,18 +37,30 @@ Only change a saved setting when the user asks. Always honor explicit review
 requests and required approvals. Neither setting grants permission to start
 implementation, expand scope or push.
 
-## Implementation report
+## Start or resume implementation
 
-In **every review mode**, load `decision-review` before the first increment.
-Start or resume the task's `implementation-report` in Project MCP. Record
-the original agreement and starting revision so the final review covers
-the whole task. After a restart or compaction, read the full saved report
-before continuing.
+In every review mode, the main agent saves the agreed plan in Project MCP
+before the first edit. Repeat these steps on resume, including after compaction.
 
-Save each implementation decision as you make it, including assumptions
-and user decisions. Record confirmed issues before fixing them, then save
-the resolution and checks. Update the same report throughout the task.
-Saving a report requires no mode switch or extra approval.
+1. Call `plan_read` with `details: true`. On a default branch, if no task
+   is selected or the assignment changed, use `plan_list` and `plan_select`
+   to resume the matching task or choose a descriptive name. Read that
+   task's full plan. Other branches use one unnamed task.
+2. Call `plan_update` to create the plan or mark the agreed work in progress.
+   Copy `remote`, `branch`, `name` when present and `revision` from the read.
+   Give a brief `overview` of the goal, progress and next step. In `details`,
+   capture the agreed scope, starting commit, relevant pre-existing changes,
+   steps and checks. Preserve the original agreement and completed work on
+   resume. Skip unchanged writes. On a conflict, reread and reconcile.
+3. If the initial save is uncertain, reread the task. If you cannot confirm
+   the agreed plan is saved, stop before editing and report the blocker.
+4. Load `decision-review` and follow "Record decisions as you work". Give
+   implementing subagents the same task identity and those instructions.
+
+Continue approved work without another approval prompt. Saving a plan
+grants no approval. After scope changes and verified increments, update
+only the plan fields that changed. Read the full plan before replacing
+`details`. Generate `implementation-report` at handoff or on request.
 
 ## Review policy
 
@@ -61,9 +73,9 @@ Saving a report requires no mode switch or extra approval.
 Run automated agent checks as routine Build verification in every mode.
 Give reviewers the agreed scope, base and actual changes, including new and
 uncommitted files. Correct confirmed defects within the approved scope,
-verify them and update the report. Notify the user of routine
-fixes without pausing. A clean check needs no human handoff in `autonomous`
-or `decisions` mode.
+verify them and append the resolution to the decision log. Notify the user
+of routine fixes without pausing. A clean check needs no human handoff in
+`autonomous` or `decisions` mode.
 
 ## Commit policy
 
@@ -101,7 +113,7 @@ For each slice:
 4. **Agent review** as described in [Agent review](#agent-review).
 5. **Apply the [review policy](#review-policy)** for this increment.
 6. **Apply the [commit policy](#commit-policy)** for this increment.
-7. **Update the report** with the actual outcome, checks, commit ID or uncommitted changes.
+7. **Update the plan** with `plan_update`. Record the outcome, checks, commit ID or uncommitted changes and next step.
 8. Continue with the next slice or [finish the report](#final-report) after verification.
 
 ## Slicing Strategies
@@ -274,7 +286,7 @@ After each increment, verify with the repository's own commands (see the test-dr
 - [ ] The new functionality works as expected
 - [ ] Agent review is complete and the selected review policy is satisfied
 - [ ] The selected commit policy was followed and any commit contains only this increment
-- [ ] The cumulative report includes this increment's decisions, issues and outcome
+- [ ] The decision log records choices and corrections, and the plan reflects the verified outcome
 
 **Note:** Run each verification command after a change that could affect it. After a successful run, don't repeat the same command unless the code has changed since — re-running on unchanged code adds no information.
 
@@ -323,7 +335,9 @@ corrections under the same review and commit policies. If the implementation
 changes after this check, verify the corrections and repeat the independent
 review of the whole task before finalizing the report.
 
-Follow "Assemble the final report" in `decision-review` and save it in Project MCP.
+Finish the plan update before generating the report. Follow "Assemble the
+final report" in `decision-review` using the saved plan and decision log.
+Save only `implementation-report` during report generation.
 At final handoff, switch to Plan if enabled and still in Build. Read back the
 exact saved revision and print the entire report in chat, summary first.
 Follow `decision-review` if storage or verification fails.

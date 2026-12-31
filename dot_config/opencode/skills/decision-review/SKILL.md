@@ -1,13 +1,13 @@
 ---
 name: decision-review
-description: Record decisions throughout incremental implementation in every review mode. Use for decision reviews and implementation reports, including the final summary, plan drift and diagrams.
+description: Append decisions to the Project MCP log during implementation in every review mode. Use for decision reviews and for generating implementation reports from the saved plan and decision history.
 ---
 
 # Decision review
 
 Help the user understand what the implementation does, where the agent made
-choices and what those choices cost. Maintain one cumulative implementation
-report for the task. A standalone review is read-only apart from the report.
+choices and what those choices cost. Record decisions as they happen.
+Generate the report at handoff, for a standalone review or on request.
 
 ## Establish the scope
 
@@ -17,37 +17,45 @@ For a branch, compare the merge base with the reviewed tip. Include staged,
 unstaged and relevant untracked files for work in progress. Separate unrelated
 edits. Ask if the intended changes or requirements are ambiguous. A standalone
 review can only describe earlier mistakes when evidence survives in the
-report, commits or other available records.
+log, commits or other available records.
+
+Use the `project` MCP server in Plan or Build. Confirm the task with
+`plan_read` and `details: true`. On a default branch, use `plan_list` and
+`plan_select` when a task needs selecting. Other branches use one unnamed
+task. A standalone review can proceed without a plan. Never create a
+placeholder plan for a review.
 
 ## Record decisions as you work
 
-The main agent maintains one [Project MCP document](#save-and-present).
-At the start, save the agreed scope, starting revision and any existing local
-changes relevant to the task. On resume, read the full report and continue
-from it. Keep the original agreement visible when requirements change.
+At the start and after a restart or compaction, use `decisions_read` to
+read the current log for the task. Each implementing agent, including
+subagents, calls `decisions_append` independently on that task. Concurrent
+appends are fine. Send only the new Markdown entry. The first append
+creates the log.
 
-Save every implementation decision when made. Record who made the choice,
-what prompted it, its rationale, trade-offs and effect. Include assumptions,
-implicit defaults, alternatives considered and references to files or
-symbols. Append corrections as new entries. Identify the earlier decision
-and explain what superseded it.
+- Record each decision when made. Include who chose what, the reason,
+  alternatives considered, trade-offs and impact. Record user choices,
+  assumptions and implicit defaults. Cite relevant files or symbols.
+- Before fixing a confirmed issue, record the observed and expected
+  behaviour, location and consequence. Append the resolution and checks
+  with a reference to the issue, even if the final diff hides it.
+- Correct or reverse a decision by appending an entry that identifies
+  what changed and why. Leave earlier entries intact. Keep secrets out.
 
-Before correcting a confirmed issue, save the observed behaviour, expected
-behaviour, location and consequence. Append the resolution and verification
-with a reference to the issue. Keep the evidence even if the final diff hides it.
-After each increment, save what changed, review outcomes, checks and commit
-IDs or outstanding edits. Keep secrets out of the report.
+If an append's outcome is uncertain, read the log before retrying to avoid
+duplicates. Disclose missing tools or unsaved entries. Never write decisions
+through the document tools or use the report as a running log.
 
 ## Get an independent account
 
 For a standalone review, each `decisions` mode increment and the final check
 in every mode, ask a fresh read-only reviewer to examine the actual change.
-For the final check, reread the report and compare the entire task from its
-original base through the final working tree. Include earlier increments.
+For the final check, reread the plan and decision log and compare the entire
+task from its original base through the final working tree. Include earlier increments.
 Give the reviewer the agreement, recorded decisions, comparison and project
 conventions. Ask it to flag missing decisions and differences between the
-report, the request and the code. It should return findings
-to the main agent without editing files, writing documents or delegating again.
+log, the request and the code. It should return findings to the main agent
+without editing files, writing to Project MCP or delegating again.
 If independent review is unavailable, disclose that limitation.
 
 Have the reviewer trace callers and dependencies, compare similar existing
@@ -68,9 +76,15 @@ Include choices the reviewer agrees with. Check findings against the code.
 
 ## Assemble the final report
 
-Reconcile the saved record with the independent findings and actual changes.
-Keep the full history. Write the summary last and put it first. Save these
-sections together in the document's Markdown `details`:
+Report generation and standalone reviews leave the plan and decision log
+unchanged. Read the full plan and use `decisions_read` for the latest log
+after all implementing agents finish, or for a specific revision if requested.
+Cite the plan and log revisions used. Compare the entries with the agreement,
+independent findings, actual changes and verification results. If records are
+missing, say what is unavailable and distinguish evidence from inference.
+
+Write the summary last and put it first. Save these sections together in
+the report's Markdown `details`:
 
 1. **Executive summary.** In a few lines, highlight the biggest changes and
    their impact, key decisions, significant drift, open risks and test status.
@@ -82,19 +96,16 @@ sections together in the document's Markdown `details`:
    addition, omission, behaviour change or departure from convention, show
    what was planned, what happened, why and the impact. Distinguish approved
    changes from agent choices and unresolved differences. Say when none were found.
-4. **Decisions.** Include the complete decision record with evidence, including
-   decisions later revised. Label inferred reasons and unknowns.
+4. **Decisions.** Explain consequential choices and their effects. Include
+   important reversals and why they happened. Cite the evidence and label
+   inferred reasons and unknowns. Keep the raw log available separately.
 5. **Issues and verification.** Include resolved and open issues, checks that
    passed or failed, unverified behaviour, task commits with short descriptions
    and any uncommitted work. Only claim results supported by evidence.
 
 ## Save and present
 
-Use the `project` MCP server in Plan or Build. On a default branch, confirm the
-session's task with `plan_read`. Use `plan_list` and `plan_select` to resume
-or name the task when needed. Other branches normally use one unnamed task.
-A report can exist without a plan. Never create a placeholder plan.
-
+Only the main agent saves the generated `implementation-report`.
 When rereading, match the saved `remote`, `branch`, `name` and `key`. If
 the latest revision changed, check that `document_read` can still read
 the previous saved revision of that key and task with `details: false`.
@@ -103,23 +114,14 @@ fails, the identity differs or a previously missing report changed, stop
 and re-establish the task before writing. Never transfer an old draft to
 a new task.
 
-1. Start with `document_read` for `{"key":"implementation-report"}`. Pass
+1. Call `document_read` for `{"key":"implementation-report","details":true}`. Pass
    `name` for named tasks when needed. A null overview means no report.
-   On resume, request `details: true` and read the full report.
-2. Save quietly with `document_append`. Copy `remote`, `branch`, `name` if
-   present, `key` and `revision` from the last document response, even for
+2. Save the complete report with `document_update`. Copy `remote`, `branch`,
+   `name` if present, `key` and `revision` from the report read, even for
    a missing report. Include a nonempty `overview` of at most 2,000 characters
-   on creation. Send only the new Markdown in `details` for each decision,
-   issue, resolution or progress entry. Reuse the returned metadata for the
-   next append without rereading the report. If the outcome is uncertain,
-   check the saved text before retrying to avoid duplicate entries.
-3. To assemble the final report, call `document_read` with `details: true`
-   and check continuity as above. Use `document_update` with the verified
-   latest identity and revision, an updated `overview` and the complete
-   Markdown in `details`. If an older server lacks `document_append`, use
-   this full read and update for each save as well. On conflict, repeat
-   the checks and reconcile changes.
-4. When presenting, call `document_read` with the saved key, task name if
+   and the full Markdown in `details`. On conflict, reread the report, check
+   continuity as above and reconcile changes.
+3. When presenting, call `document_read` with the saved key, task name if
    present, exact saved `revision` and `details: true`. Verify the identity
    and revision, then print the complete Markdown in chat, including the
    summary and any diagram. Never silently substitute
