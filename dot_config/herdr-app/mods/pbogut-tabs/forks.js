@@ -89,10 +89,10 @@ export async function acceptAssignment(on, record, documents) {
   if (parent.head !== record.baseCommit || parent.identity !== record.parentIdentity ||
       parent.branch !== record.parentBranch) throw new Error("The parent changed. Review New child worktree to retry.");
   const request = { space: space.id, machine: on, parent, name: record.name, reopen: record.id };
-  await handleFork(`create-child-worktree@${encodeURIComponent(JSON.stringify(request))}`, documents, true);
+  await handleFork(`create-child-worktree@${encodeURIComponent(JSON.stringify(request))}`, documents, { background: true });
 }
 
-export async function handleFork(command, documents, background = false) {
+export async function handleFork(command, documents, { background = false, previewName, launch = openProject } = {}) {
   const [action, payload] = command.split("@");
   const request = action === "create-child-worktree" ? JSON.parse(decodeURIComponent(payload)) : null;
   const target = request?.space ?? payload;
@@ -115,7 +115,7 @@ export async function handleFork(command, documents, background = false) {
     throw new Error("The project closed or moved.");
   const parentSpace = bareId(space.id, on);
   requireParent(value, parent, parentSpace);
-  if (!request) {
+  if (!request && previewName === undefined) {
     const children = known.filter(f => f.parentIdentity === parent.identity && f.parentBranch === parent.branch)
       .map(({ id, name, identity, baseCommit }) => ({ id, name, pending: identity ? null : baseCommit }));
     openOverlay({
@@ -125,10 +125,28 @@ export async function handleFork(command, documents, background = false) {
     return;
   }
 
-  const name = request.name;
+  const name = previewName ?? request.name;
   let existing = known.find(f => f.folder === parent.prefix + name);
   if (existing && (existing.parentIdentity !== parent.identity || existing.parentBranch !== parent.branch))
     throw new Error(`Another worktree already uses this folder: ${existing.folder}. Choose a different name.`);
+  if (previewName !== undefined) {
+    const branch = `${parent.branch}--${name}`;
+    const folder = parent.prefix + name;
+    let head = existing?.baseCommit ?? parent.head;
+    if (existing?.identity) {
+      const current = await helper(paths, on, folder, "inspect");
+      if (!sameCheckout(existing, current) || current.branch !== branch) throw new Error(changed);
+      head = current.head;
+    }
+    return {
+      preview: { branch, folder, head, mode: existing?.identity ? "open" : existing ? "retry" : "create" },
+      request: { space: space.id, machine: on, parent, name, reopen: existing?.id,
+        confirmation: { folder: space.folder, identity: existing?.identity, baseCommit: existing?.baseCommit } },
+    };
+  }
+  const confirmed = request.confirmation;
+  if (confirmed && (confirmed.folder !== space.folder || confirmed.identity !== existing?.identity ||
+      confirmed.baseCommit !== existing?.baseCommit)) throw new Error(changed);
   if (existing?.id !== request.reopen) throw new Error(changed);
   if (!existing) {
     // A rebase can start and finish between two Core reads. Validate the
@@ -157,7 +175,7 @@ export async function handleFork(command, documents, background = false) {
   const project = { machine: on, folder: fork.folder, label: fork.branch };
   if (!fork.archived && fork.assignment?.task && fork.assignment.state !== "sent") project.assignment = fork.id;
   if (background) project.background = true;
-  openProject(project);
+  return launch(project);
 }
 
 export function childSession(space, paths, record, action, focus) {

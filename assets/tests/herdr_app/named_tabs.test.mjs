@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import vm from "node:vm";
@@ -57,7 +58,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
         persisted.set(key, { ...persisted.get(key), ...translate("forks", value.forks, null, on) });
         return value;
       }
-      busy() { return false; }
+      busy(space) { return failures.has(`claim:${space.id}`); }
       update() {}
       watch() {}
       close() {}
@@ -71,6 +72,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
       }
     } }),
     "gpui-kit": mock({ View: class {}, div: () => element }),
+    crypto: mock({ randomUUID }),
     net: mock({
       async connect(host, port) {
         let next;
@@ -246,6 +248,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
               } });
             }
             spaces.find((space) => space.id === args.space).tabs.push(tab);
+            creation.tabOpened?.(args);
           } else {
             const space = spaces.find((space) => space.tabs.some((tab) => tab.id === args.id));
             const index = space.tabs.findIndex((tab) => tab.id === args.id);
@@ -332,13 +335,261 @@ test("Pocket sends only resolved live rows and pane addresses after each indepen
 });
 
 test("Pocket disabled, checking and missing tokens never connect", async () => {
-  for (const app of [await fixture(), await fixture(true, undefined, true, {}), await fixture(false, undefined, true, {})]) {
+  for (const app of [await fixture(), await fixture(true, undefined, true, {})]) {
     app.render();
     await new Promise(setImmediate);
     assert.deepEqual(app.sockets, []);
-    assert.deepEqual(app.reads, app.timers.length ? Array(2).fill("/home/test/.local/state/opencode-pocket/plugin-token") : []);
+    assert.deepEqual(app.reads, []);
+    assert.deepEqual(app.timers, []);
     app.close();
   }
+  const missing = await fixture(false, undefined, true, {});
+  await new Promise(setImmediate);
+  assert.deepEqual(missing.reads, Array(2).fill("/home/test/.local/state/opencode-pocket/plugin-token"));
+  assert.deepEqual(missing.sockets, []);
+  missing.close();
+});
+
+async function pocket() {
+  const app = await fixture(false, undefined, true, { pocketTokenPath: "/token", pocketPorts: [12345, 12346] });
+  await new Promise(setImmediate);
+  for (const socket of app.sockets) await socket.send('{"type":"ready"}\n');
+  let serial = 0;
+  app.request = async (action, args = {}, socket = app.sockets[0]) => {
+    const id = String(++serial);
+    await socket.send(JSON.stringify({ type: "request", id, action, spaceId: "one", ...args }) + "\n");
+    const reply = socket.messages.find(m => m.id === id);
+    assert.equal(reply?.type, "result", action);
+    return reply;
+  };
+  return app;
+}
+
+test("Pocket coalesces queued slots, preserves focus, and rejects commands and stale targets", async () => {
+  const app = await pocket();
+  const socket = app.sockets[0];
+  assert.equal(socket.port, 12345);
+  const request = { type: "request", action: "open", spaceId: "one", slot: "oc-37" };
+  await socket.send([1, 2].map(n => JSON.stringify({ ...request, id: String(n + 50) }) + "\n").join(""));
+  assert.deepEqual(socket.messages.slice(-2).map(m => m.result), Array(2).fill({ spaceId: "one", slot: "oc-37" }));
+  app.flush();
+  assert.deepEqual((await app.request("open", { slot: "oc-37" })).result, { spaceId: "one", slot: "oc-37" });
+  assert.equal(creations(app).length, 1);
+  assert.equal(creations(app)[0].focus, false);
+  assert.deepEqual(creations(app)[0].argv.slice(-3), ["herdr-app-opencode", "--start", "oc-37"]);
+  for (const slot of ["shell", "oc-0", "oc-01", "oc-9007199254740992", "oc-1@two", ["oc-1"], "opencode"])
+    assert.match((await app.request("open", { slot })).error, /numbered/);
+  assert.match((await app.request("exec", { command: "ignored" })).error, /Unknown/);
+  assert.match((await app.request("open", { spaceId: "gone", slot: "oc-1" })).error, /available/);
+  app.spaces[1].machine = "vps";
+  app.spaces[1].id = "vps/two";
+  assert.match((await app.request("open", { spaceId: "vps/two", slot: "oc-3" })).error, /available/);
+  app.machines.push({ name: "vps", layout: "ready" });
+  assert.deepEqual((await app.request("open", { spaceId: "vps/two", slot: "oc-3" })).result,
+    { spaceId: "vps/two", slot: "oc-3" });
+  app.flush();
+  assert.ok(creations(app).at(-1).argv.includes("HERDR_APP_SPACE_ID=two"));
+  app.failures.add("tab.new");
+  assert.match((await app.request("open", { slot: "oc-2" })).error, /could not open/);
+  assert.ok(app.calls.every(([name]) => !name.endsWith(".select")));
+});
+
+test("Pocket waits for suspension data when the layout arrives first", async () => {
+  const app = await pocket();
+  app.persisted.set("pbogut.spaces.rows", [{ id: "one", name: "Home", folder: "personal" }]);
+  app.failures.add("sync:local");
+  app.render();
+  assert.deepEqual(app.sockets[0].messages.at(-1).spaces, []);
+  assert.match((await app.request("wake")).error, /available/);
+  assert.match((await app.request("open", { slot: "oc-3" })).error, /available/);
+  assert.equal(creations(app).length, 0);
+  app.snooze.saveSuspension("one", { tab: "original", machine: null });
+  app.failures.clear();
+  app.render();
+  assert.equal(app.sockets[0].messages.at(-1).spaces[0].suspended, true);
+});
+
+test("Pocket never executes a request before ready or replies to an old connection", async () => {
+  const app = await fixture(false, undefined, true, { pocketTokenPath: "/token", pocketPorts: [12345] });
+  await new Promise(setImmediate);
+  const socket = app.sockets[0];
+  await socket.send('{"type":"request","id":"early","spaceId":"one","action":"open","slot":"oc-3"}\n');
+  assert.equal(socket.closed, true);
+  assert.equal(socket.messages.length, 1);
+  assert.equal(creations(app).length, 0);
+  app.timers.pop()(app.cx);
+  await new Promise(setImmediate);
+  const next = app.sockets[1];
+  await next.send('{"type":"ready"}\n{"type":"request","id":"late","spaceId":"one","action":"open","slot":"oc-2"}\n');
+  assert.deepEqual(next.messages.map(m => m.type), ["hello", "spaces", "result"]);
+  assert.equal(next.messages.at(-1).id, "late");
+  assert.equal(socket.messages.length, 1);
+  app.close();
+});
+
+test("Pocket wake restores an active space without scheduling a desktop tab selection", async () => {
+  const app = await pocket();
+  app.spaces[0].tabs[0].active = true;
+  await app.command(suspendCommand(app));
+  await settle(app);
+  assert.match((await app.request("open", { slot: "oc-2" })).error, /Wake/);
+  assert.deepEqual((await app.request("wake")).result, { spaceId: "one" });
+  await settle(app);
+  assert.equal(app.snooze.suspended().one, undefined);
+  assert.deepEqual((await app.request("wake")).result, { spaceId: "one" });
+  assert.ok(app.calls.every(([name]) => !name.endsWith(".select")));
+  assert.ok(creations(app).every(tab => tab.focus === false));
+});
+
+async function pocketFork() {
+  const app = await pocket();
+  const parent = { folder: "/project one", prefix: "/feature--", identity: "parent", branch: "feature",
+    commonDir: "/.bare", head: "parent-head" };
+  const pending = { id: "uuid", name: "tax", folder: "/feature--tax", branch: "feature--tax",
+    parentIdentity: parent.identity, parentBranch: parent.branch, parentFolder: parent.folder,
+    commonDir: parent.commonDir, baseCommit: "base" };
+  const child = { ...pending, identity: "child", head: "child-head", parentSpace: "one", parentProject: parent.folder };
+  app.creation.fork = (action, input) => {
+    if (action === "inspect") return input === child.folder ? child : parent;
+    if (action === "prepare") return pending;
+    assert.equal(action, "create");
+    const request = JSON.parse(input);
+    assert.equal(request.name, "tax");
+    assert.deepEqual(request.parent, parent);
+    return child;
+  };
+  app.preview = async () => (await app.request("preview", { name: "tax" })).result;
+  return { app, child, pending };
+}
+
+test("Pocket keeps previews local to one connection, parent, reservation and confirmation", async () => {
+  const { app, pending, child } = await pocketFork();
+  for (const name of ["", "a/b", "-task", "bad name", "../x", ["tax"]])
+    assert.match((await app.request("preview", { name })).error, /letter/);
+  const preview = await app.preview();
+  assert.deepEqual(preview, { previewId: preview.previewId, branch: child.branch, folder: child.folder,
+    head: "parent-head", mode: "create" });
+  assert.equal(app.creation.pendingForks, undefined);
+  const confirmation = { previewId: preview.previewId, openCode: true };
+  assert.match((await app.request("create", { ...confirmation, spaceId: "two" })).error, /Preview/);
+  assert.match((await app.request("create", confirmation, app.sockets[1])).error, /Preview/);
+  assert.match((await app.request("create", { ...confirmation, openCode: "true" })).error, /Specify/);
+  app.creation.pendingForks = { [pending.folder]: pending };
+  assert.match((await app.request("create", confirmation)).error, /changed/);
+  const retry = await app.preview();
+  assert.equal(retry.mode, "retry");
+  assert.equal(retry.head, "base");
+  app.creation.pendingForks = {};
+  app.persisted.set("pbogut.projects.forks", { uuid: child });
+  assert.match((await app.request("create", { previewId: retry.previewId, openCode: false })).error, /changed/);
+  const reopen = await app.preview();
+  assert.equal(reopen.mode, "open");
+  assert.equal(reopen.head, "child-head");
+  app.screen.now += 300_000;
+  assert.match((await app.request("create", { previewId: reopen.previewId, openCode: false })).error, /Preview/);
+  assert.equal(app.calls.length, 0);
+  app.failures.add("space.new");
+  const fresh = await app.preview();
+  assert.match((await app.request("create", { previewId: fresh.previewId, openCode: false })).error, /create the child space/);
+});
+
+test("Pocket consumes an attempted confirmation even when the parent is asleep", async () => {
+  const { app } = await pocketFork();
+  const { previewId } = await app.preview();
+  const confirm = { previewId, openCode: true };
+  app.snooze.saveSuspension("one", { tab: "sleep" });
+  assert.match((await app.request("create", confirm)).error, /Wake/);
+  app.snooze.saveSuspension("one", null);
+  assert.match((await app.request("create", confirm)).error, /Preview/);
+  app.creation.fork = () => { throw new Error("Command failed: git ... sensitive input"); };
+  const reply = await app.request("preview", { name: "test" });
+  assert.match(reply.error, /could not complete/);
+  assert.doesNotMatch(reply.error, /git|sensitive/);
+});
+
+test("Pocket rechecks queued tabs and reports later suspension on the desktop", async () => {
+  const { app, child } = await pocketFork();
+  const { previewId } = await app.preview();
+  app.spaces[1].folder = child.folder;
+  await app.request("open", { slot: "oc-3" });
+  await app.request("open", { slot: "oc-4", spaceId: "two" });
+  const queued = await app.request("create", { previewId, openCode: true });
+  assert.equal(queued.result.branch, child.branch);
+  app.snooze.saveSuspension("two", { tab: "other", machine: null });
+  await settle(app);
+  assert.deepEqual(creations(app).map(t => t.name), ["oc-3"]);
+  assert.deepEqual(app.calls.filter(([name]) => name === "notify").map(([, o]) => o.title),
+    ["Could not open oc-4", "Could not open child"]);
+});
+
+test("Pocket returns the exact child ID and runs oc-1 only after setup succeeds", async () => {
+  for (const success of [true, false]) {
+    const { app, child } = await pocketFork();
+    app.files.set(`${child.folder}/herdr-project.json`, withSetup());
+    const { previewId } = await app.preview();
+    const request = { previewId, openCode: true, name: "ignored", parent: {}, folder: "/ignored" };
+    const { result } = await app.request("create", request);
+    assert.deepEqual(result, { spaceId: "space-1", slot: "oc-1" });
+    assert.match((await app.request("create", request)).error, /Preview/);
+    app.flush();
+    const space = app.spaces.find(s => s.id === result.spaceId);
+    assert.equal(space.folder, child.folder);
+    assert.equal(space.active, false);
+    // The user can visit the child while its setup check is in flight.
+    app.spaces[0].active = false;
+    space.active = true;
+    await settle(app);
+    assert.deepEqual(space.tabs.map(t => t.name), ["1", "setup"]);
+    space.active = false;
+    app.spaces[0].active = true;
+    setupResult(app, space, success ? "success" : "failed");
+    assert.deepEqual(space.tabs.map(t => t.name), success ? ["shell", "dev", "oc-1", "1"] : ["1", "setup"]);
+    assert.equal(space.tabs.find(t => t.active).id, `${space.id}-initial`);
+    assert.ok(app.calls.every(([name]) => !name.endsWith(".select")));
+    assert.deepEqual(app.overlays, []);
+  }
+});
+
+test("Pocket reports a suspended child while the configured layout is opening", async () => {
+  const { app, child } = await pocketFork();
+  app.files.set(`${child.folder}/herdr-project.json`, '{"tabs":["shell"]}');
+  const { previewId } = await app.preview();
+  const { result } = await app.request("create", { previewId, openCode: true });
+  app.creation.tabOpened = () =>
+    app.snooze.saveSuspension(result.spaceId, { tab: `${result.spaceId}-initial`, machine: null });
+  await settle(app);
+  assert.deepEqual(creations(app).map(t => t.name), ["shell"]);
+  assert.deepEqual(app.calls.filter(([name]) => name === "notify").map(([, o]) => o.title),
+    ["Could not open oc-1"]);
+});
+
+test("Pocket checks reconnects and competing child claims before a queued project can launch", async () => {
+  for (const problem of ["sync:local", "claim:two"]) {
+    const { app, child } = await pocketFork();
+    app.files.set(`${child.folder}/herdr-project.json`, withSetup());
+    if (problem === "claim:two") app.spaces[1].folder = child.folder;
+    const { previewId } = await app.preview();
+    await app.request("open", { slot: "oc-3" });
+    const queued = await app.request("create", { previewId, openCode: true });
+    assert.equal(queued.result.branch, child.branch);
+    app.failures.add(problem);
+    await settle(app);
+    assert.equal(app.calls.some(([name]) => name === "space.new"), false);
+    assert.equal(app.executions.some(([name]) => name === "bash"), false);
+    assert.ok(app.calls.some(([name, o]) => name === "notify" && o.title === "Could not open child"));
+  }
+});
+
+test("Pocket returns the branch while a different tab holds the queue", async () => {
+  const { app, child } = await pocketFork();
+  app.files.set(`${child.folder}/herdr-project.json`, '{"tabs":["shell"]}');
+  const { previewId } = await app.preview();
+  await app.request("open", { slot: "oc-9" });
+  assert.deepEqual((await app.request("create", { previewId, openCode: false })).result,
+    { branch: child.branch, slot: null });
+  await settle(app);
+  assert.deepEqual(app.spaces.find(s => s.folder === child.folder).tabs.map(t => t.name), ["shell"]);
+  assert.ok(app.spaces[0].active);
 });
 
 test("brief visits, repeated renders and background output do not refresh project activity", async () => {

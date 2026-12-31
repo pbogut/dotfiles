@@ -649,6 +649,12 @@ test("child worktrees follow the recorded parent, fold locally and reveal on sel
   app.view.render(app.cx);
   assert.equal(rows()[2].projectGit.ahead, 7);
   assert.equal(rows()[2].projectGit.branch, "cart--tax");
+  app.view.unsure.add(JSON.stringify([null, tax.folder]));
+  app.view.render(app.cx);
+  const unresolved = rows().find(r => r.id === "a");
+  assert.equal(unresolved.projectGit.ahead, 0);
+  assert.equal(unresolved.projectGit.branch, "");
+  app.view.unsure.clear();
   checkout.identity = "replacement";
   app.view.render(app.cx);
   assert.equal(rows().find(r => r.id === "a").canCreateChild, false);

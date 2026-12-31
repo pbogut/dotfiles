@@ -244,6 +244,71 @@ The App launcher clears inherited old-Herdr pane variables;
 OpenCode running in Herdr TUI continues using the existing official integration,
 title reporting, and workspace-local session caches.
 
+## OpenCode Pocket
+
+The `pbogut-tabs` controller connects to Pocket on `127.0.0.1:47654` and
+the development server on `127.0.0.1:47655`. Each connection retries after
+two seconds, including when `~/.local/state/opencode-pocket/plugin-token`
+is missing or empty. The controller reads the trimmed token on each attempt.
+Only use these ports on a trusted host. The token authenticates Herdr to
+Pocket. Any process that takes either listening port can receive the token
+and issue requests. The protocol does not authenticate the listener.
+
+Each message is one JSON object followed by a newline. Pocket sends ASCII
+with non-ASCII characters escaped. Herdr writes UTF-8. Herdr sends
+`{"type":"hello","version":1,"token":"..."}` and waits for `{"type":"ready"}`.
+It then sends `{"type":"spaces","spaces":[...]}` immediately and whenever
+the snapshot changes. Reconnecting sends the latest snapshot again.
+
+Spaces follow the sidebar's order before folding and filtering. The controller
+waits for each machine's layout and project document, omits disconnected
+machines and includes ordinary and suspended spaces.
+Each row contains `id`, `machine`, `name`, `folder`, `branch`, `color`,
+`projectId`, `parentSpaceId`, `childName`, `ahead`, `behind`, `suspended`,
+`snoozed`, optional `progress`, `canCreateChild` and `tabs`. Each live tab
+has `id`, `name` and `terminals`, the HC addresses of its panes in order.
+All addresses use the App's machine prefix for remote targets. Local
+`machine` is `null`. A suspended space shows its live placeholder.
+
+`folder` is a sidebar label. Marked projects use their configured checkout
+for branch and counts, even if a shell changes directories. `projectId`
+groups the branches under a project header. It uses the first root ID in
+lexical order and can change when group membership changes. `parentSpaceId`
+is set only for a visually nested row. `canCreateChild` is a hint. The
+worktree helper checks the checkout and Core record before creation.
+
+Pocket sends `{"type":"request","id":"...","action":"...","spaceId":"...",...}`.
+Herdr echoes the request ID in `{"type":"result","id":"...","result":{...}}`
+or `{"type":"result","id":"...","error":"..."}`. Replies can arrive out of
+order. These are the only actions:
+
+| Action | Additional fields | Result |
+| --- | --- | --- |
+| `open` | `slot`, such as `oc-3` | `spaceId`, `slot`. Reuses or queues the named OpenCode tab. |
+| `wake` | None | `spaceId`. Queues the usual restore if suspended. Wait for `suspended: false` before opening tabs. |
+| `preview` | `name`, the normalized child suffix | `previewId`, `branch`, checkout path `folder`, `head`, `mode`. The commit is the parent tip for `create`, the reserved base for `retry`, or the existing child tip for `open`. |
+| `create` | `previewId`, boolean `openCode` | Child `spaceId` or, while queued, `branch`. `slot` is `oc-1` when requested and `null` otherwise. |
+
+Confirm the preview on the same connection and parent within five minutes.
+Herdr keeps the latest 32 previews per connection. Each confirmation consumes
+its preview, even if the parent is unavailable. A retry needs a fresh preview.
+Opening an existing child preserves
+its commits. A requested `oc-1` joins the normal configured tabs after setup
+succeeds. These actions leave the desktop selection alone. If you select
+the child's initial shell during setup, Herdr keeps that shell open.
+
+Success can mean queued. Follow snapshots for the new space or tab. Herdr
+reports later launch, setup or restore failures on the desktop. A bad project
+configuration can still leave the child open with a shell. Accepted work can
+continue after disconnect. Check the new snapshot before retrying. Malformed JSON,
+request lines over 64 KiB or more than 64 outstanding requests and queued
+replies close that connection.
+
+For isolated tests, set `pocketTokenPath` and `pocketPorts` in the
+`pbogut-tabs` block's `content.props`. Set `pocketPorts` to `[]` to disable
+both clients. The native test below uses a disposable home, Core, Git checkout
+and display, a loopback test server and a stand-in OpenCode launcher.
+
 ## DMS agent status
 
 The `pbogut-agent-status` controller stays loaded in the `pbogut` layout.
@@ -1413,6 +1478,7 @@ node --test assets/tests/herdr_app/file_wraps.test.mjs
 node --test assets/tests/herdr_app/opencode_wraps.test.mjs
 node --test assets/tests/herdr_app/lazygit_wraps.test.mjs
 node --experimental-vm-modules --test assets/tests/herdr_app/named_tabs.test.mjs
+python3 -B assets/tests/herdr_app/pocket.py
 node --experimental-vm-modules --test assets/tests/herdr_app/{project_state,documents}.test.mjs
 python3 -B assets/tests/herdr_app/documents_remote.py
 node --experimental-vm-modules --test assets/tests/herdr_app/space_initials.test.mjs

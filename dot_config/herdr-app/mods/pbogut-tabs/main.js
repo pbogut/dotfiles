@@ -28,7 +28,7 @@ import ProjectClose from "./close.js";
 import ProjectTasks from "./tasks.js";
 import ProjectActivity from "./activity.js";
 import ProjectDocuments from "./documents.js";
-import Pocket from "./pocket.js";
+import Pocket, { PocketError } from "./pocket.js";
 import {
   acceptAssignment, attachWorktree, childAction, childSession, goToParent, handleFork, unlinkedProjects, verifyParent,
 } from "./forks.js";
@@ -54,7 +54,7 @@ export default class NamedTabs extends View {
     this.assignments = new Set();
     this.documents = new ProjectDocuments(this.activity);
     this.suspension = new Suspension(this.documents, this.activity);
-    this.pocket = new Pocket(cx);
+    this.pocket = new Pocket(this, cx);
     this.documents.update(cx);
     this.documents.watch(cx);
     this.syncTabs();
@@ -86,9 +86,7 @@ export default class NamedTabs extends View {
             const id = request ? request.id : command.slice(8);
             const space = spaces().find((s) => s.id === id);
             if (!space) continue;
-            if (this.setups.has(id) || this.closer.busy(id) ||
-                this.closer.hook(space, "setup", "running") || this.closer.hook(space, "teardown", "running"))
-              throw new Error("Wait for project setup or teardown to finish.");
+            this.checkHooks(space);
             this.suspension.start(id, request, cx);
           } catch (error) {
             notify({ title: "Could not change snooze", body: String(error.message ?? error), level: "error" });
@@ -196,17 +194,7 @@ export default class NamedTabs extends View {
                 });
               continue;
             }
-            if (
-              ![this.pending, ...this.queue, ...this.delayedProjects].some(
-                (request) =>
-                  request?.project &&
-                  (request.project.machine ?? null) === (project.machine ?? null) &&
-                  folderKey(request.project.folder) === folderKey(project.folder),
-              )
-            ) {
-              this.queue.push({ project, reload });
-            }
-            this.drain(cx);
+            this.queueProject({ project, reload }, cx);
           } catch (error) {
             notify({
               title: "Could not open project",
@@ -229,16 +217,63 @@ export default class NamedTabs extends View {
         if (!role || extra !== undefined) continue;
         const space = target === undefined ? spaces().find((space) => space.active)?.id : target;
         if (!space || this.asleep(space)) continue;
-        if (
-          ![this.pending, ...this.queue].some(
-            (request) => !request?.layout && request?.space === space && request.role === role,
-          )
-        ) {
-          this.queue.push({ role, space, explicit: target !== undefined });
-        }
-        this.drain(cx);
+        this.queueTab({ role, space, explicit: target !== undefined }, cx);
       }
     });
+  }
+
+  checkHooks(space) {
+    if (this.setups.has(space.id) || this.closer.busy(space.id) ||
+        this.closer.hook(space, "setup", "running") || this.closer.hook(space, "teardown", "running"))
+      throw new PocketError("Wait for project setup or teardown to finish.");
+  }
+
+  queueTab(request, cx) {
+    const queued = [this.pending, ...this.queue].find(next =>
+      !next?.layout && next?.space === request.space && next.role === request.role);
+    if (!queued) this.queue.push(request);
+    // A desktop shortcut can still focus a tab Pocket has started opening.
+    else if (queued.background && !request.background) Object.assign(queued, request, { background: false });
+    this.drain(cx);
+    if (request.error) throw request.error;
+  }
+
+  queueProject(request, cx) {
+    const { project } = request;
+    const queued = [this.pending, ...this.queue, ...this.delayedProjects].find(next =>
+      next?.project && (next.project.machine ?? null) === (project.machine ?? null) &&
+      folderKey(next.project.folder) === folderKey(project.folder));
+    if (!queued) this.queue.push(request);
+    else if (project.openCode) queued.project.openCode = true;
+    this.drain(cx);
+    return queued ?? request;
+  }
+
+  openPocketChild(project, cx) {
+    return new Promise((resolve, reject) => {
+      const request = { project, pocket: true, resolve, reject };
+      const queued = this.queueProject(request, cx);
+      // Another launch can hold the queue while waiting for a remote layout.
+      if (queued !== request || this.pending !== request) {
+        queued.pocket = true;
+        resolve(queued.created);
+      }
+    });
+  }
+
+  // The target may reconnect while waiting for the queue, config, layout or setup check.
+  pocketChildReady(request, space) {
+    if (!request.pocket) return true;
+    const machine = request.project.machine ?? null;
+    const ready = this.documents.ready(machine) &&
+      machines().some(m => m.name === machine && m.layout === "ready");
+    if (ready && (!space || (!suspended()[space.id] && !this.suspension.busy.has(space.id) &&
+        !this.documents.busy(space) && !this.closer.busy(space.id) && !this.closer.hook(space, "teardown", "running"))))
+      return true;
+    const message = ready ? "Wake the child and wait for it to be available." : "The child machine is unavailable.";
+    request.reject?.(new PocketError(message));
+    notify({ title: "Could not open child", body: message, level: "error" });
+    return false;
   }
 
   close() {
@@ -327,6 +362,7 @@ export default class NamedTabs extends View {
         );
       } catch (error) {
         request.failed = true;
+        request.reject?.(new PocketError("Could not load the child project configuration. Check Herdr for details."));
         request.config = { tabs: [] };
         notify({
           title: "Could not load project configuration",
@@ -344,9 +380,15 @@ export default class NamedTabs extends View {
             : (space.machine ?? null) === (project.machine ?? null) &&
               folderKey(space.folder) === folderKey(project.folder)),
       );
+      if (!this.pocketChildReady(request, existing)) {
+        this.pending = null;
+        this.drain(cx);
+        return;
+      }
       if (existing) {
         this.linkWorktree(existing, cx, request.paths);
         if (!request.reload && !project.background) run("space.select", { id: existing.id });
+        request.resolve?.(existing.id);
         // Selecting a sleeping project must not start setup or fill default tabs.
         if (project.parentOf || request.failed || suspended()[existing.id] || this.suspension.busy.has(existing.id)) {
           this.pending = null;
@@ -382,10 +424,12 @@ export default class NamedTabs extends View {
             throw new Error("Space creation returned no space ID.");
           if (this.pending !== request) return;
           request.created = space;
+          request.resolve?.(space);
           this.timeout(request, project.label || project.folder, cx);
           cx.notify();
         } catch (error) {
           this.pending = null;
+          request.reject?.(new PocketError("Herdr could not create the child space. Check Herdr for details."));
           const body = String(error.message ?? error);
           if (project.createdByGit) {
             openOverlay({
@@ -464,7 +508,7 @@ export default class NamedTabs extends View {
       this.drain(cx);
       return;
     }
-    if (this.closer.busy(space.id)) {
+    if (!this.pocketChildReady(request, space) || this.closer.busy(space.id)) {
       this.drain(cx);
       return;
     }
@@ -496,6 +540,8 @@ export default class NamedTabs extends View {
       });
     }
     const { config } = request;
+    if (!request.failed && request.project.openCode && !config.tabs.includes("oc-1"))
+      config.tabs.push("oc-1");
     if (!request.failed)
       run(
         `pbogut-spaces.reload@${encodeURIComponent(
@@ -506,7 +552,7 @@ export default class NamedTabs extends View {
         )}`,
       );
     this.sortTabs(space);
-    const layout = { initial: config.tabs.length ? request.initial : null };
+    const layout = { initial: config.tabs.length ? request.initial : null, background: request.project.background };
     if (request.project.parentOf) layout.parent = request.project;
     this.queue.unshift(
       ...config.tabs.map((role, index) => ({
@@ -527,7 +573,9 @@ export default class NamedTabs extends View {
       // The failed terminal can print its retry instructions before the
       // remote status label reaches this window.
       if (previous.request.project.assignment) previous.retry = request;
-      if (previous.tab && space.active && !request.reload) run("tab.select", { id: previous.tab });
+      if (request.project.openCode) previous.request.project.openCode = true;
+      if (previous.tab && space.active && !request.reload && !request.project.background)
+        run("tab.select", { id: previous.tab });
       return;
     }
     const setup = request.config.setup;
@@ -555,7 +603,7 @@ export default class NamedTabs extends View {
         if (request.project.parentOf) await verifyParent(request.project, request.paths, this.documents);
         if (this.setups.get(space.id) !== job) return;
         const current = spaces().find((candidate) => candidate.id === space.id);
-        if (!current) {
+        if (!current || !this.pocketChildReady(request, current)) {
           this.setups.delete(space.id);
           return;
         }
@@ -571,12 +619,16 @@ export default class NamedTabs extends View {
           const terminal = terminals().find((terminal) => terminal.address === pane?.terminal);
           const labels = terminal?.labels;
           if (!labels?.["pbogut.setup"]) continue;
-          if (labels["pbogut.setup.state"] === "failed") run("tab.close", { id: tab.id });
+          if (labels["pbogut.setup.state"] === "failed") {
+            if (request.project.background && current.active && tab.active)
+              throw new Error("Close the selected failed setup tab before retrying.");
+            run("tab.close", { id: tab.id });
+          }
           else if (labels["pbogut.setup.state"] === "running") {
             job.token = labels["pbogut.setup"];
             job.tab = tab.id;
             job.restart = labels["pbogut.setup.hash"] !== result.stdout.trim();
-            if (current.active) run("tab.select", { id: tab.id });
+            if (current.active && !request.project.background) run("tab.select", { id: tab.id });
             return;
           }
         }
@@ -622,7 +674,7 @@ export default class NamedTabs extends View {
       this.startSetup(job.request, space, cx);
       return;
     }
-    if (space.active && job.focused && space.tabs.some((tab) => tab.id === job.previousTab))
+    if (!job.request.project.background && space.active && job.focused && space.tabs.some((tab) => tab.id === job.previousTab))
       run("tab.select", { id: job.previousTab });
     job.request.setupDone = true;
     this.projectReady(job.request, space, false, cx);
@@ -635,6 +687,9 @@ export default class NamedTabs extends View {
         this.setups.delete(job.space);
         continue;
       }
+      if (job.request.project.background && space.active &&
+          space.tabs.some(tab => tab.id === job.request.initial && tab.active))
+        job.request.initial = null;
       const setupTab = space.tabs.find((tab) => tab.id === job.tab);
       if (setupTab) job.focused = space.active && setupTab.active;
       const terminal = terminals().find(
@@ -651,7 +706,7 @@ export default class NamedTabs extends View {
         );
         if (tab) {
           job.tab = tab.id;
-          if (space.active) run("tab.select", { id: tab.id });
+          if (space.active && !job.request.project.background) run("tab.select", { id: tab.id });
         }
       }
       if (job.tab && !space.tabs.some((tab) => tab.id === job.tab) && !job.checking) {
@@ -716,7 +771,7 @@ export default class NamedTabs extends View {
   complete(request, space, tab) {
     if (request.layout) {
       this.closeInitial(request, space);
-    } else if (space.active || request.explicit) {
+    } else if (!request.background && (space.active || request.explicit)) {
       run("tab.select", { id: tab.id });
       // Repeating a shortcut doesn't change selection, but its pin may be offscreen.
       if (space.active && tab.active) run("pbogut-tab-bar.reveal");
@@ -728,6 +783,7 @@ export default class NamedTabs extends View {
     const initial = space.tabs.find(
       (tab) => tab.id === request.layout.initial && !tab.named && tab.panes === 1,
     );
+    if (request.layout.background && space.active && initial?.active) return;
     const roles = request.config.tabs;
     if (initial && space.tabs.some((tab) => tab.named && roles.includes(roleOf(tab.name)))) {
       run("tab.close", { id: initial.id });
@@ -798,12 +854,25 @@ export default class NamedTabs extends View {
     while (!this.pending && this.queue.length) {
       const request = this.queue.shift();
       if (request.project) {
+        if (!this.pocketChildReady(request)) continue;
         this.pending = request;
         this.openProject(request, cx);
         continue;
       }
-      const space = spaces().find((space) => space.id === request.space);
-      if (!space || this.suspension.busy.has(space.id) || suspended()[space.id]) continue;
+      let space;
+      if (request.background || request.layout?.background) {
+        try {
+          space = this.pocket.target(request.space);
+        } catch (error) {
+          request.error = error;
+          if (request.layout) this.queue = this.queue.filter(next => next.layout !== request.layout);
+          notify({ title: `Could not open ${request.role}`, body: error.message, level: "error" });
+          continue;
+        }
+      } else {
+        space = spaces().find((space) => space.id === request.space);
+        if (!space || this.suspension.busy.has(space.id) || suspended()[space.id]) continue;
+      }
       // Setup and each previous tab can take arbitrarily long. Check the
       // parent again before starting each program, then refresh the live tabs.
       const parent = request.layout?.parent;
@@ -852,6 +921,7 @@ export default class NamedTabs extends View {
         });
       } catch (error) {
         this.pending = null;
+        if (request.background) request.error = error;
         this.closeInitial(request, space);
         notify({
           title: `Could not create ${request.role}`,

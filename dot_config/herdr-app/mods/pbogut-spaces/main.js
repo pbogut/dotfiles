@@ -1430,7 +1430,7 @@ export default class Spaces extends View {
             canCreateChild: !!(marked && w.folder && checkout?.branch && checkout.branch !== "(detached)" &&
               (!registered || (worktree && !worktree.archived && !worktree.operation &&
                 checkout.identity === worktree.identity && checkout.branch === worktree.branch))),
-            projectGit: marked && (checkout || worktree) ? {
+            projectGit: marked ? {
               branch: checkout?.branch ?? worktree?.branch ?? "",
               ahead: projectCounts?.ahead ?? 0,
               behind: projectCounts?.behind ?? 0,

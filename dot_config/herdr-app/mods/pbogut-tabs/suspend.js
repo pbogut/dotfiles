@@ -57,14 +57,17 @@ export default class Suspension {
     this.selection = new Map(shared(SELECTION) ?? []);
   }
 
-  start(id, request, cx, idle) {
+  start(id, request, cx, idle, background = false) {
     const active = this.busy.get(id);
     if (active) {
       // The placeholder offers Wake up while the hook is still stopping services.
-      if (!request) active.wake = true;
+      if (!request) {
+        active.background = active.wake ? active.background && background : background;
+        active.wake = true;
+      }
       return;
     }
-    const job = { wake: false, idle };
+    const job = { wake: false, restoring: !request, idle };
     this.busy.set(id, job);
     cx.spawn(async (cx) => {
       try {
@@ -73,7 +76,7 @@ export default class Suspension {
           const space = current(id);
           const saved = suspended()[id];
           if (request && !saved) await this.suspend(space, request, cx, idle, claim);
-          if (!request && saved) await this.restore(space, saved, claim, cx);
+          if (!request && saved) await this.restore(space, saved, claim, cx, background);
         } finally {
           await claim.release();
         }
@@ -84,7 +87,7 @@ export default class Suspension {
         });
       } finally {
         this.busy.delete(id);
-        if (request && job.wake) this.start(id, null, cx);
+        if (request && job.wake) this.start(id, null, cx, undefined, job.background);
         cx.notify();
       }
     });
@@ -185,7 +188,7 @@ export default class Suspension {
     }
   }
 
-  async restore(space, saved, claim, cx) {
+  async restore(space, saved, claim, cx, background) {
     const { id } = space;
     const paths = await machinePaths(space.machine, exec, { home: home(), appHome: appHome() });
     const config = saved.tabs.some((item) => item.role === "dev") ? await configFor(space, paths) : {};
@@ -216,7 +219,7 @@ export default class Suspension {
       current(id);
     }
     const selected = saved.tabs.find((item) => item.active);
-    if (selected) {
+    if (selected && !background) {
       this.selection.set(id, { tab: selected.id, machine: saved.machine });
       setShared(SELECTION, [...this.selection]);
     }
