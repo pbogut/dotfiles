@@ -28,6 +28,7 @@ import ProjectClose from "./close.js";
 import ProjectTasks from "./tasks.js";
 import ProjectActivity from "./activity.js";
 import ProjectDocuments from "./documents.js";
+import Pocket from "./pocket.js";
 import {
   acceptAssignment, attachWorktree, childAction, childSession, goToParent, handleFork, unlinkedProjects, verifyParent,
 } from "./forks.js";
@@ -53,6 +54,7 @@ export default class NamedTabs extends View {
     this.assignments = new Set();
     this.documents = new ProjectDocuments(this.activity);
     this.suspension = new Suspension(this.documents, this.activity);
+    this.pocket = new Pocket(cx);
     this.documents.update(cx);
     this.documents.watch(cx);
     this.syncTabs();
@@ -240,6 +242,7 @@ export default class NamedTabs extends View {
   }
 
   close() {
+    this.pocket?.close();
     this.hourly?.cancel();
     this.activity?.leave(Date.now());
     this.activity?.save();
@@ -869,6 +872,7 @@ export default class NamedTabs extends View {
     this.updateSetups(cx);
     this.suspension.update(this.closer, cx);
     this.documents.update(cx);
+    this.pocket.update(cx);
     const ready = machines().filter(m => m.layout === "ready" && this.documents.ready(m.name));
     for (const { name } of ready) {
       const pending = this.documents.documents?.get(name)?.snapshot?.value.pendingForks;

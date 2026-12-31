@@ -138,7 +138,8 @@ async function sidebar(spaces, storage = new Map(), shared = new Map()) {
       openOverlay: options => state.overlays.push(options), closeOverlay() {}, keys: () => [], props: () => state.props,
       shared: key => shared.get(key), setShared: (key, value) => shared.set(key, value),
       watchFolder() {}, notify: value => state.notices.push(value),
-      hc: async () => ({ code: 0, stdout: '{"machines":[]}' }), checking: () => true, nextCommand() {},
+      hc: async () => ({ code: 0, stdout: '{"machines":[]}' }), checking: () => false,
+      nextCommand: () => new Promise(() => {}),
       appHome: () => "/app", readTextFile: async path => path === "/app/folders.json" ? state.config : null,
       exec: (...args) => state.exec(...args),
     }),
@@ -163,7 +164,8 @@ async function sidebar(spaces, storage = new Map(), shared = new Map()) {
   const cx = { spawn: callback => tasks.push(callback(cx)), notify() {}, stop_propagation() {}, bind_keys() {},
     focus_handle: () => ({ focus() {} }), timer: { every() {} } };
   const view = new main.namespace.default();
-  view.init({}, cx);
+  // The controller's nextCommand loop stays alive for the lifetime of the view.
+  view.init({}, { ...cx, spawn: fn => fn(cx) });
   const flush = async () => { while (tasks.length) await Promise.all(tasks.splice(0)); };
   const reload = async () => { view.reloadFolders(cx); await flush(); };
   await reload();
@@ -376,6 +378,12 @@ test("projects group at their first worktree and fold independently of registere
   const snapshot = app.shared.get("pbogut.spaces.rows");
   assert.deepEqual(Array.from(snapshot, r => r.id), spaces.map(s => s.id));
   assert.equal(snapshot[1].depth, 1, "The picker has no extra header");
+  assert.equal(snapshot[1].parentSpaceId, "feature");
+  assert.equal(snapshot[1].canCreateChild, true);
+  assert.ok(snapshot[0].projectId);
+  assert.equal(snapshot[1].projectId, snapshot[0].projectId);
+  assert.equal(snapshot[2].projectId, snapshot[0].projectId);
+  assert.equal(snapshot[3].projectId, null);
   const toggle = find(rows[2], "toggle-children-feature");
   header.attrs["on_mouse_down:left"](null, app.cx);
   toggle.attrs["on_mouse_up:left"](null, app.cx);
@@ -398,6 +406,9 @@ test("projects group at their first worktree and fold independently of registere
     ["space-feature", 0, "P", "PMS", "↑2", "feature"], ["space-tax", 22, "tax-fix"],
   ]);
   assert.ok(!render().some(el => el.attrs.id[0].startsWith("project-")));
+  app.shared.set("pbogut.spaces.snoozes", { '[null,"/repo/tax"]': null });
+  render();
+  assert.equal(app.shared.get("pbogut.spaces.rows").find(r => r.id === "tax").parentSpaceId, null);
 });
 
 test("a missing or uncertain checkout never overwrites the owner's worktree order", async () => {
@@ -634,6 +645,15 @@ test("child worktrees follow the recorded parent, fold locally and reveal on sel
   assert.equal(rows()[2].branch, "");
   const checkout = app.view.git[JSON.stringify([null, tax.folder])];
   checkout.ahead = 7;
+  app.view.git['[null,"/tmp"]'] = { branch: "elsewhere", ahead: 90 };
+  app.view.render(app.cx);
+  assert.equal(rows()[2].projectGit.ahead, 7);
+  assert.equal(rows()[2].projectGit.branch, "cart--tax");
+  checkout.identity = "replacement";
+  app.view.render(app.cx);
+  assert.equal(rows().find(r => r.id === "a").canCreateChild, false);
+  checkout.identity = "a";
+  delete app.view.git['[null,"/tmp"]'];
   checkout.parentCounts = { ahead: 4, behind: 6 };
   tax.status = "blocked";
   tree = app.view.render(app.cx);

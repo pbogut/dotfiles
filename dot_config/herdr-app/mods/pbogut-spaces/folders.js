@@ -191,14 +191,15 @@ export function nestWorktrees(rows, forks, projects) {
     }
   }
   const ordered = [], seen = new Set();
-  function visit(r, project = null, ancestors = [], tree = null) {
+  function visit(r, project = null, ancestors = [], tree = null, parentSpaceId = null) {
     if (seen.has(r.w.id)) return;
     seen.add(r.w.id);
-    ordered.push({ ...r, project, tree, ancestors, worktreeSearchText: r.worktree && searchText(r.worktree) });
+    ordered.push({ ...r, project, tree, ancestors, parentSpaceId, registered: records.has(r.w.id),
+      worktreeSearchText: r.worktree && searchText(r.worktree) });
     const kids = groups.get(r.w.id) ?? [];
     if (r.childrenKey) kids.sort((a, b) => Number(!!b.childOf) - Number(!!a.childOf));
     kids.forEach((kid, i) => visit(kid, project, kid.childOf ? [...ancestors, kid.childOf] : [],
-      i === kids.length - 1 ? "└─" : "├─"));
+      i === kids.length - 1 ? "└─" : "├─", r.w.id));
   }
   for (const peers of roots.values()) for (const root of peers) visit(root, root.project);
   // Keep every row reachable even if a damaged document contains a cycle.

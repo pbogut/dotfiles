@@ -7,9 +7,12 @@ import { bareId, translate } from "../../../dot_config/herdr-app/mods/pbogut-tab
 const root = new URL("../../../dot_config/herdr-app/mods/pbogut-tabs/", import.meta.url);
 const setupHash = "a".repeat(64);
 
-async function fixture(checking = false, initialTabs = [{ id: "original", name: "1", named: false }], marked = true) {
+async function fixture(checking = false, initialTabs = [{ id: "original", name: "1", named: false }], marked = true,
+    options = { pocketPorts: [] }) {
   const calls = [], commands = [], operations = [], timers = [], intervals = [], reads = [], overlays = [];
   const files = new Map(), persisted = new Map();
+  const sockets = [];
+  if (options.pocketTokenPath) files.set(options.pocketTokenPath, "  test-token\n");
   files.set("/config/herdr-app/herdr-project.json", '{"tabs":["nvim"]}');
   const failures = new Set();
   const native = [], extraPanes = [], executions = [], setupChecks = new Map(), coreResults = new Map(), sends = [];
@@ -68,7 +71,28 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
       }
     } }),
     "gpui-kit": mock({ View: class {}, div: () => element }),
+    net: mock({
+      async connect(host, port) {
+        let next;
+        const socket = {
+          host, port, messages: [],
+          read: () => new Promise(resolve => { next = resolve; }),
+          async send(text) {
+            next(Buffer.from(text));
+            await new Promise(setImmediate);
+          },
+          async write(text) {
+            assert.ok(text.endsWith("\n"));
+            socket.messages.push(JSON.parse(text));
+          },
+          close() { socket.closed = true; next?.(null); },
+        };
+        sockets.push(socket);
+        return socket;
+      },
+    }),
     herdr: mock({
+      props: () => options,
       checking: () => checking, spaces: () => structuredClone(spaces), terminals: () => structuredClone(native),
       machines: () => machines, window: () => screen,
       focused: () => screen.focus, agents: () => screen.agents,
@@ -122,7 +146,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
           ?? { code: 75, stdout: `${setupHash}\n`, stderr: "" };
         return { code: 0, stdout: name === "sh" ? "/remote/home\n/remote/app\n" : `${options.cwd}/.bare\n` };
       },
-      readTextFile: async (path, { on }) => {
+      readTextFile: async (path, { on } = {}) => {
         reads.push(path);
         return files.get(on ? `${on}:${path}` : path) ?? null;
       },
@@ -148,6 +172,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
     "./close.js": new vm.SourceTextModule(await readFile(new URL("close.js", root), "utf8"), { context }),
     "./tasks.js": new vm.SourceTextModule(await readFile(new URL("tasks.js", root), "utf8"), { context }),
     "./forks.js": new vm.SourceTextModule(await readFile(new URL("forks.js", root), "utf8"), { context }),
+    "./pocket.js": new vm.SourceTextModule(await readFile(new URL("pocket.js", root), "utf8"), { context }),
     "./activity.js": new vm.SourceTextModule(await readFile(new URL("activity.js", root), "utf8"), { context }),
     "./project-state.js": new vm.SourceTextModule(await readFile(new URL("project-state.js", root), "utf8"), { context }),
     "./idle.js": new vm.SourceTextModule(await readFile(new URL("idle.js", root), "utf8"), { context }),
@@ -173,7 +198,7 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
   let view = new main.namespace.default();
   view.init({}, cx);
   return {
-    cx,
+    cx, sockets, close: () => view.close(),
     calls, spaces, timers, sleeps, intervals, files, reads, overlays, failures, persisted, native, extraPanes, executions, setupChecks, coreResults, sends, creation,
     roles: modules["./roles.js"].namespace,
     snooze: modules["./snooze-state.js"].namespace, machines, screen,
@@ -247,6 +272,74 @@ async function fixture(checking = false, initialTabs = [{ id: "original", name: 
     },
   };
 }
+
+test("Pocket sends only resolved live rows and pane addresses after each independent handshake", async () => {
+  const app = await fixture(false, undefined, true, { pocketTokenPath: "/token" });
+  const { spaces, persisted, sockets, machines, extraPanes } = app;
+  const row = { folder: "personal", branch: "main", color: "#abc", ahead: 1, behind: 0,
+    projectId: "group", canCreateChild: true, worktreeTip: "private details" };
+  persisted.set("pbogut.spaces.rows", [
+    { ...row, id: "desk/a", name: "Łódź", parentSpaceId: "desk/b", childName: "tax",
+      projectGit: { branch: "main--tax", ahead: 4, behind: 3 }, worktreeProgress: "Working" },
+    { ...row, id: "one", name: "Home", folder: "snoozed" },
+    { ...row, id: "gone", name: "Closed" },
+    { ...row, id: "old/a", name: "Disconnected" },
+  ]);
+  spaces.push({ id: "desk/a", machine: "desk", tabs: [
+    { id: "desk/tab", name: "oc-3", terminal: "desk/t", argv: ["sensitive"] },
+    { id: "desk/mod", name: "Other" },
+  ] }, { id: "old/a", machine: "old", tabs: [] });
+  machines.push({ name: "desk", layout: "ready" }, { name: "old", layout: "loading" });
+  extraPanes.push({ tab: "desk/tab", terminal: "desk/t2", cwd: "/private" });
+  persisted.set("pbogut.spaces.suspended", { one: { tabs: [{ argv: ["secret"] }] } });
+  await new Promise(setImmediate);
+  assert.deepEqual(sockets.map(s => [s.host, s.port]), [["127.0.0.1", 47654], ["127.0.0.1", 47655]]);
+  const [prod, dev] = sockets;
+  await prod.send('{"type":"rea');
+  for (const socket of sockets) assert.deepEqual(socket.messages, [{ type: "hello", version: 1, token: "test-token" }]);
+  await prod.send('dy"}\n');
+  const initial = prod.messages[1];
+  assert.deepEqual(initial, { type: "spaces", spaces: [
+    { id: "desk/a", machine: "desk", name: "Łódź", folder: "personal", branch: "main--tax", color: "#abc",
+      projectId: "one", parentSpaceId: "desk/b", childName: "tax", ahead: 4, behind: 3, suspended: false,
+      snoozed: false, progress: "Working", canCreateChild: true, tabs: [
+        { id: "desk/tab", name: "oc-3", terminals: ["desk/t", "desk/t2"] },
+        { id: "desk/mod", name: "Other", terminals: [] },
+      ] },
+    { id: "one", machine: null, name: "Home", folder: "snoozed", branch: "main", color: "#abc",
+      projectId: "one", parentSpaceId: null, childName: null, ahead: 1, behind: 0, suspended: true,
+      snoozed: true, canCreateChild: false, tabs: [{ id: "original", name: "1", terminals: [] }] },
+  ] });
+  await dev.send('{"type":"ready"}\n');
+  assert.deepEqual(dev.messages[1], initial);
+  app.render();
+  assert.equal(prod.messages.length, 2);
+  prod.close();
+  await new Promise(setImmediate);
+  machines[1].layout = "unavailable";
+  app.render();
+  assert.deepEqual(dev.messages.at(-1).spaces, initial.spaces.slice(1));
+  app.files.set("/token", "new-token");
+  app.timers.pop()(app.cx);
+  await new Promise(setImmediate);
+  assert.equal(sockets[2].messages[0].token, "new-token");
+  await sockets[2].send('{"type":"ready"}\n');
+  assert.deepEqual(sockets[2].messages[1], dev.messages.at(-1));
+  app.close();
+  await new Promise(setImmediate);
+  assert.ok(sockets.every(s => s.closed));
+  assert.deepEqual(app.timers, []);
+});
+
+test("Pocket disabled, checking and missing tokens never connect", async () => {
+  for (const app of [await fixture(), await fixture(true, undefined, true, {}), await fixture(false, undefined, true, {})]) {
+    app.render();
+    await new Promise(setImmediate);
+    assert.deepEqual(app.sockets, []);
+    assert.deepEqual(app.reads, app.timers.length ? Array(2).fill("/home/test/.local/state/opencode-pocket/plugin-token") : []);
+    app.close();
+  }
+});
 
 test("brief visits, repeated renders and background output do not refresh project activity", async () => {
   const app = await fixture(false, [{ id: "dev", name: "dev", active: true, named: true }]);

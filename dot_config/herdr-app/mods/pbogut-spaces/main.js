@@ -281,7 +281,7 @@ export default class Spaces extends View {
     this.childrenFolded = foldedGroups(childFolds);
     this.showEmptyFolders = localStorage.getItem("pbogut.folders.show-empty") === "true";
     this.folderConfig = DEFAULT_FOLDERS;
-    if (!shared("pbogut.folders.snoozed-initialized")) {
+    if (!checking() && !shared("pbogut.folders.snoozed-initialized")) {
       const hidden = new Set(shared("pbogut.folders.hidden") ?? []);
       hidden.add(SNOOZED);
       setShared("pbogut.folders.hidden", [...hidden]);
@@ -290,12 +290,10 @@ export default class Spaces extends View {
     if (!checking()) {
       this.reloadFolders(cx);
       cx.timer.every(5000, (cx) => this.reloadFolders(cx));
-    }
-    this.refreshMachines(cx);
-    cx.timer.every(15000, (cx) => this.refreshMachines(cx));
-    // Refresh Git only when needed (see `due`).
-    cx.timer.every(250, (cx) => this.checkNew(cx));
-    if (!checking())
+      this.refreshMachines(cx);
+      cx.timer.every(15000, (cx) => this.refreshMachines(cx));
+      // Refresh Git only when needed (see `due`).
+      cx.timer.every(250, (cx) => this.checkNew(cx));
       cx.spawn(async (cx) => {
         for (;;) {
           const command = await nextCommand();
@@ -314,6 +312,7 @@ export default class Spaces extends View {
           } catch {}
         }
       });
+    }
   }
 
   close() {
@@ -1417,25 +1416,42 @@ export default class Spaces extends View {
     const snapshot = [null, ...remote].flatMap((machine) =>
       rows
         .filter((r) => (r.w.machine ?? null) === machine)
-        .map(({ w, g, counts, tree, folder, snooze, worktree, worktreeProgress, worktreeTip, worktreeSearchText, ancestors }) => ({
-          id: w.id,
-          name: this.name(w),
-          ...(worktree ? {
-            childName: worktree.name,
-            worktreeProgress,
-            depth: ancestors.length,
-            worktreeSearchText,
-            worktreeTip,
-          } : {}),
-          folder,
-          ...(snooze === RETURNED ? { returned: true } : {}),
-          ...(isSnoozed(snooze) ? { snoozeTip: snoozeTooltip(snooze) } : {}),
-          tree,
-          icon: this.icon(w, tree, t),
-          branch: g?.branch ?? "",
-          ahead: counts?.ahead ?? 0,
-          behind: counts?.behind ?? 0,
-        })),
+        .map(({ w, g, checkout, counts, tree, folder, snooze, worktree, worktreeProgress,
+          worktreeTip, worktreeSearchText, ancestors, project, parentSpaceId, registered }) => {
+          const icon = this.icon(w, null, t);
+          const marked = isProject(w);
+          const projectCounts = (worktree && checkout?.parentCounts) ?? checkout;
+          return {
+            id: w.id,
+            name: this.name(w),
+            projectId: project,
+            parentSpaceId,
+            color: icon.color,
+            canCreateChild: !!(marked && w.folder && checkout?.branch && checkout.branch !== "(detached)" &&
+              (!registered || (worktree && !worktree.archived && !worktree.operation &&
+                checkout.identity === worktree.identity && checkout.branch === worktree.branch))),
+            projectGit: marked && (checkout || worktree) ? {
+              branch: checkout?.branch ?? worktree?.branch ?? "",
+              ahead: projectCounts?.ahead ?? 0,
+              behind: projectCounts?.behind ?? 0,
+            } : undefined,
+            ...(worktree ? {
+              childName: worktree.name,
+              worktreeProgress,
+              depth: ancestors.length,
+              worktreeSearchText,
+              worktreeTip,
+            } : {}),
+            folder,
+            ...(snooze === RETURNED ? { returned: true } : {}),
+            ...(isSnoozed(snooze) ? { snoozeTip: snoozeTooltip(snooze) } : {}),
+            tree,
+            icon: tree ? this.icon(w, tree, t) : icon,
+            branch: g?.branch ?? "",
+            ahead: counts?.ahead ?? 0,
+            behind: counts?.behind ?? 0,
+          };
+        }),
     );
     if (JSON.stringify(shared("pbogut.spaces.rows")) !== JSON.stringify(snapshot)) {
       setShared("pbogut.spaces.rows", snapshot);
@@ -1604,6 +1620,7 @@ export default class Spaces extends View {
   }
 
   render(cx) {
+    if (checking()) return div();
     if (this.popup) return this.popup.render(cx);
     const t = theme();
     const collapsed = narrow();
